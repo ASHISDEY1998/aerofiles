@@ -2,9 +2,11 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../models/storage_info.dart';
+import '../../models/usb_drive_info.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/security/safe_vault_service.dart';
 import '../../services/storage_analyzer_service.dart';
+import '../../services/usb_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/apple_card.dart';
@@ -69,6 +71,7 @@ class _LocalTabState extends State<LocalTab> {
 
   Future<void> _fetchStorage() async {
     final info = await _analyzer.analyze(widget.localVfs.rootPath);
+    await UsbService.instance.refresh();
     if (mounted) {
       setState(() {
         _storageInfo = info;
@@ -350,6 +353,43 @@ class _LocalTabState extends State<LocalTab> {
                 ),
 
                 const SizedBox(height: 10),
+
+                // USB Drive(s) Tile(s) - Appears directly above Recycle Bin when USB/OTG storage is connected
+                ValueListenableBuilder<List<UsbDriveInfo>>(
+                  valueListenable: UsbService.instance.usbDrives,
+                  builder: (context, drives, _) {
+                    if (drives.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final drive in drives) ...[
+                          _buildTile(
+                            icon: CupertinoIcons.circle_grid_hex_fill,
+                            iconColor: AppleColors.systemTeal,
+                            title: drive.name,
+                            subtitle: drive.subtitle,
+                            isDark: isDark,
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                CupertinoPageRoute(
+                                  builder: (_) => DirectoryBrowserScreen(
+                                    vfs: widget.localVfs,
+                                    initialPath: drive.path,
+                                    title: drive.name,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 10),
+                        ],
+                      ],
+                    );
+                  },
+                ),
 
                 // Recycle Bin Tile
                 _buildTile(

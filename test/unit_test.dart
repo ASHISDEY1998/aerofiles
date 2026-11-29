@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:aerofiles/models/usb_drive_info.dart';
 import 'package:aerofiles/models/vfs_node.dart';
 import 'package:aerofiles/services/security/biometric_service.dart';
 import 'package:aerofiles/services/settings_service.dart';
@@ -12,11 +13,11 @@ import 'package:aerofiles/screens/network/aerolink_about_sheet.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.2.9 > v2.2.8', () {
+    test('Detects newer remote version v2.3.0 > v2.2.9', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.2.9',
-        localVersion: '2.2.8',
-        localBuildNumber: '34',
+        remoteTag: 'v2.3.0',
+        localVersion: '2.2.9',
+        localBuildNumber: '35',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -24,23 +25,48 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.2.9',
-        localVersion: '2.2.9',
-        localBuildNumber: '35',
+        remoteTag: 'v2.3.0',
+        localVersion: '2.3.0',
+        localBuildNumber: '36',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.2.9 (Build 35)',
+        releaseTitle: 'AeroFiles v2.3.0 (Build 36)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.2.9+36',
-        localVersion: '2.2.9',
-        localBuildNumber: '35',
+        remoteTag: 'v2.3.0+37',
+        localVersion: '2.3.0',
+        localBuildNumber: '36',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
+    });
+  });
+
+  group('UsbDriveInfo Model Tests', () {
+    test('Correctly serializes and formats storage strings', () {
+      const drive = UsbDriveInfo(
+        path: '/storage/1234-ABCD',
+        name: 'SanDisk Ultra',
+        uuid: '1234-ABCD',
+        isRemovable: true,
+        totalBytes: 32 * 1024 * 1024 * 1024,
+        freeBytes: 16 * 1024 * 1024 * 1024,
+        usedBytes: 16 * 1024 * 1024 * 1024,
+      );
+
+      expect(drive.formattedTotal, '32.0 GB');
+      expect(drive.formattedFree, '16.0 GB');
+      expect(drive.formattedUsed, '16.0 GB');
+      expect(drive.subtitle.contains('16.0 GB free of 32.0 GB'), isTrue);
+
+      final map = drive.toMap();
+      final revived = UsbDriveInfo.fromMap(map);
+      expect(revived.name, 'SanDisk Ultra');
+      expect(revived.path, '/storage/1234-ABCD');
+      expect(revived.uuid, '1234-ABCD');
     });
   });
 

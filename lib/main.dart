@@ -7,6 +7,7 @@ import 'services/log_service.dart';
 import 'services/security/biometric_service.dart';
 import 'services/security/safe_vault_service.dart';
 import 'services/settings_service.dart';
+import 'services/usb_service.dart';
 import 'theme/apple_theme.dart';
 import 'widgets/app_lock_overlay.dart';
 import 'widgets/transfer_progress_bubble.dart';
@@ -38,6 +39,9 @@ void main() async {
 
   // Initialize persistent user settings
   await SettingsService.instance.init();
+
+  // Initialize USB & external storage service
+  await UsbService.instance.init();
 
   runApp(const AeroFilesApp());
 }

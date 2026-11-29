@@ -4,6 +4,8 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../services/app_update_service.dart';
 import '../services/recycle_bin_service.dart';
+import '../services/security/biometric_service.dart';
+import '../services/usb_service.dart';
 import '../services/vfs/local_vfs.dart';
 import '../theme/apple_theme.dart';
 import 'library/library_tab.dart';
@@ -39,6 +41,28 @@ class _HomeShellState extends State<HomeShell> {
     await _recycleBinService.init();
 
     _localVfs = LocalVfs(recycleBinService: _recycleBinService);
+
+    UsbService.instance.onUsbDriveOpenRequested = (drive) async {
+      if (BiometricService.instance.isAppLockEnabled) {
+        BiometricService.instance.lock();
+        final unlocked = await BiometricService.instance.authenticate(
+          reason: 'Authenticate to access USB Drive',
+        );
+        if (!unlocked) return;
+      }
+
+      if (mounted) {
+        Navigator.of(context).push(
+          CupertinoPageRoute(
+            builder: (_) => DirectoryBrowserScreen(
+              vfs: _localVfs,
+              initialPath: drive.path,
+              title: drive.name,
+            ),
+          ),
+        );
+      }
+    };
 
     // Request full storage management permission on Android
     try {

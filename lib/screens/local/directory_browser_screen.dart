@@ -1362,7 +1362,8 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
             // Breadcrumbs
             BreadcrumbBar(
               currentPath: _currentPath,
-              rootPath: widget.vfs.rootPath,
+              rootPath: widget.initialPath,
+              rootName: widget.title,
               onPathSelected: (targetPath) => _navigateTo(targetPath, recordHistory: true),
             ),
 
