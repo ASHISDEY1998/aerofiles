@@ -1141,58 +1141,93 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     showCupertinoModalPopup(
       context: context,
-      builder: (modalCtx) => Container(
-        height: MediaQuery.of(context).size.height * 0.85,
-        decoration: BoxDecoration(
-          color: isDark ? AppleColors.darkElevated : AppleColors.lightCard,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  CupertinoButton(
-                    padding: EdgeInsets.zero,
-                    onPressed: () => Navigator.pop(modalCtx),
-                    child: const Text('Close'),
-                  ),
-                  const Text('Live Diagnostics Log', style: TextStyle(fontWeight: FontWeight.w600)),
-                  CupertinoButton(
-                    padding: EdgeInsets.zero,
-                    onPressed: () async {
-                      await Clipboard.setData(ClipboardData(text: content));
-                      if (modalCtx.mounted) {
-                        Navigator.pop(modalCtx);
-                      }
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Log copied to clipboard')),
-                        );
-                      }
-                    },
-                    child: const Text('Copy All'),
-                  ),
-                ],
-              ),
+      builder: (modalCtx) => Material(
+        color: Colors.transparent,
+        child: DefaultTextStyle(
+          style: TextStyle(
+            color: isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight,
+            decoration: TextDecoration.none,
+            fontFamily: '.SF Pro Text',
+          ),
+          child: Container(
+            height: MediaQuery.of(context).size.height * 0.85,
+            decoration: BoxDecoration(
+              color: isDark ? AppleColors.darkElevated : AppleColors.lightCard,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
             ),
-            const Divider(height: 1),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: SelectableText(
-                  content.isEmpty ? 'No log entries recorded yet.' : content,
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 11,
-                    height: 1.4,
+            child: Column(
+              children: [
+                const SizedBox(height: 8),
+                Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: isDark ? Colors.white24 : Colors.black26,
+                    borderRadius: BorderRadius.circular(2),
                   ),
                 ),
-              ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      CupertinoButton(
+                        padding: EdgeInsets.zero,
+                        onPressed: () => Navigator.pop(modalCtx),
+                        child: const Text(
+                          'Close',
+                          style: TextStyle(decoration: TextDecoration.none),
+                        ),
+                      ),
+                      Text(
+                        'Live Diagnostics Log',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 16,
+                          color: isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight,
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
+                      CupertinoButton(
+                        padding: EdgeInsets.zero,
+                        onPressed: () async {
+                          await Clipboard.setData(ClipboardData(text: content));
+                          if (modalCtx.mounted) {
+                            Navigator.pop(modalCtx);
+                          }
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Log copied to clipboard')),
+                            );
+                          }
+                        },
+                        child: const Text(
+                          'Copy All',
+                          style: TextStyle(decoration: TextDecoration.none),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: SelectableText(
+                      content.isEmpty ? 'No log entries recorded yet.' : content,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                        height: 1.45,
+                        color: isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

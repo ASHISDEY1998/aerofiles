@@ -127,9 +127,14 @@ class MediaPlayerService {
 
   Future<void> openMedia(String uri, {bool autoPlay = true}) async {
     try {
-      LogService.instance.info('PLAYER', 'media_kit opening media uri: $uri');
+      String effectiveUri = uri;
+      // Local or USB path: normalize via file URI if path has special characters like # or ?
+      if (uri.startsWith('/') && (uri.contains('#') || uri.contains('?'))) {
+        effectiveUri = Uri.file(uri).toString();
+      }
+      LogService.instance.info('PLAYER', 'media_kit opening media uri: $effectiveUri');
       await player.open(
-        Media(uri),
+        Media(effectiveUri),
         play: autoPlay,
       );
       if (autoPlay) {

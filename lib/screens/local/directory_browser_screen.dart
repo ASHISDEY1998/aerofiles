@@ -16,6 +16,7 @@ import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/breadcrumb_bar.dart';
 import '../../widgets/file_tile.dart';
+import '../../widgets/media_quick_preview_modal.dart';
 import '../common/destination_picker_screen.dart';
 import '../player/image_viewer_screen.dart';
 import '../player/universal_audio_player_screen.dart';
@@ -264,7 +265,10 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       _toggleSelection(node);
       return;
     }
+    await _openNode(node);
+  }
 
+  Future<void> _openNode(VfsNode node) async {
     if (node.isDirectory) {
       _navigateTo(node.path, recordHistory: true);
     } else if (node.isVideo) {
@@ -324,6 +328,53 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
         await OpenFilex.open(node.path);
       } catch (_) {}
     }
+  }
+
+  Future<void> _handleNodeLongPress(VfsNode node) async {
+    HapticFeedback.mediumImpact();
+    if (node.isImage || node.isVideo) {
+      final isSelected = _selectedPaths.contains(node.path);
+      final action = await MediaQuickPreviewModal.show(
+        context,
+        node: node,
+        vfs: widget.vfs,
+        isSelected: isSelected,
+        readOnly: _isReadOnly,
+      );
+      if (!mounted || action == null) return;
+      switch (action) {
+        case MediaQuickPreviewAction.toggleSelect:
+          setState(() {
+            if (!_isSelectionMode) {
+              _isSelectionMode = true;
+              _selectedPaths.add(node.path);
+            } else {
+              _toggleSelection(node);
+            }
+          });
+          break;
+        case MediaQuickPreviewAction.openFullscreen:
+          await _openNode(node);
+          break;
+        case MediaQuickPreviewAction.delete:
+          setState(() {
+            _selectedPaths.clear();
+            _selectedPaths.add(node.path);
+          });
+          await _handleBatchDelete();
+          break;
+      }
+      return;
+    }
+
+    setState(() {
+      if (!_isSelectionMode) {
+        _isSelectionMode = true;
+        _selectedPaths.add(node.path);
+      } else {
+        _toggleSelection(node);
+      }
+    });
   }
 
   void _showSortMenu() {
@@ -1434,53 +1485,33 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                               final node = displayedItems[index];
                               final isSelected = _selectedPaths.contains(node.path);
 
-                              return FileTile(
-                                node: node,
-                                isGrid: true,
-                                isSelectable: _isSelectionMode,
-                                isSelected: isSelected,
-                                vfs: widget.vfs,
-                                onTap: () => _handleNodeTap(node),
-                                onLongPress: () {
-                                  HapticFeedback.mediumImpact();
-                                  setState(() {
-                                    if (!_isSelectionMode) {
-                                      _isSelectionMode = true;
-                                      _selectedPaths.add(node.path);
-                                    } else {
-                                      _toggleSelection(node);
-                                    }
-                                  });
-                                },
-                              );
-                            },
-                          )
-                        : ListView.builder(
-                            itemCount: displayedItems.length,
-                            itemBuilder: (context, index) {
-                              final node = displayedItems[index];
-                              final isSelected = _selectedPaths.contains(node.path);
+                                return FileTile(
+                                  node: node,
+                                  isGrid: true,
+                                  isSelectable: _isSelectionMode,
+                                  isSelected: isSelected,
+                                  vfs: widget.vfs,
+                                  onTap: () => _handleNodeTap(node),
+                                  onLongPress: () => _handleNodeLongPress(node),
+                                );
+                              },
+                            )
+                          : ListView.builder(
+                              itemCount: displayedItems.length,
+                              itemBuilder: (context, index) {
+                                final node = displayedItems[index];
+                                final isSelected = _selectedPaths.contains(node.path);
 
-                              return FileTile(
-                                node: node,
-                                isGrid: false,
-                                isSelectable: _isSelectionMode,
-                                isSelected: isSelected,
-                                vfs: widget.vfs,
-                                onTap: () => _handleNodeTap(node),
-                                onLongPress: () {
-                                  HapticFeedback.mediumImpact();
-                                  setState(() {
-                                    if (!_isSelectionMode) {
-                                      _isSelectionMode = true;
-                                      _selectedPaths.add(node.path);
-                                    } else {
-                                      _toggleSelection(node);
-                                    }
-                                  });
-                                },
-                                onMenuPressed: () => _showNodeOptions(node),
-                              );
+                                return FileTile(
+                                  node: node,
+                                  isGrid: false,
+                                  isSelectable: _isSelectionMode,
+                                  isSelected: isSelected,
+                                  vfs: widget.vfs,
+                                  onTap: () => _handleNodeTap(node),
+                                  onLongPress: () => _handleNodeLongPress(node),
+                                  onMenuPressed: () => _showNodeOptions(node),
+                                );
                             },
                           ),
           ),

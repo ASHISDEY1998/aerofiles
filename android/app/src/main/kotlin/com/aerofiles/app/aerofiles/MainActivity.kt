@@ -28,9 +28,8 @@ import android.util.Size
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import android.os.Bundle
-import android.os.storage.StorageManager
-import android.os.storage.StorageVolume
-import android.hardware.usb.UsbManager
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.util.Log
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -53,20 +52,31 @@ class MainActivity : FlutterFragmentActivity() {
     private var becomingNoisyReceiver: BroadcastReceiver? = null
     private var methodChannel: MethodChannel? = null
     private var videoMethodChannel: MethodChannel? = null
+    private var usbMethodChannel: MethodChannel? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var mediaSession: MediaSession? = null
     private var videoEditorHelper: VideoEditorHelper? = null
 
-    private val USB_CHANNEL_ID = "aerofiles_usb_storage"
-    private val USB_NOTIFICATION_ID = 3001
-    private var usbReceiver: BroadcastReceiver? = null
-    private var storageVolumeCallback: Any? = null
     private var initialUsbIntentData: Map<String, String>? = null
+    private var initialViewIntentData: Map<String, String>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        registerUsbReceivers()
+        UsbMonitor.register(applicationContext)
+        UsbMonitor.setStateChangedListener {
+            runOnUiThread {
+                usbMethodChannel?.invokeMethod("onUsbStateChanged", null)
+            }
+        }
         handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        UsbMonitor.register(applicationContext)
+        runOnUiThread {
+            usbMethodChannel?.invokeMethod("onUsbStateChanged", null)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -75,287 +85,122 @@ class MainActivity : FlutterFragmentActivity() {
         handleIncomingIntent(intent)
     }
 
-    private fun createUsbNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                USB_CHANNEL_ID,
-                "USB & OTG Storage",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Prompts when an external USB drive or storage device is connected"
-                setShowBadge(true)
+    private fun resolveUriToLocalPath(uri: android.net.Uri): String? {
+        try {
+            if ("file".equals(uri.scheme, ignoreCase = true)) {
+                return uri.path
             }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            nm?.createNotificationChannel(channel)
-        }
-    }
-
-    private fun showUsbConnectedNotification(path: String, name: String) {
-        try {
-            createUsbNotificationChannel()
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-
-            val intent = Intent(this, MainActivity::class.java).apply {
-                action = "com.aerofiles.app.OPEN_USB"
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra("route", "usb_drive")
-                putExtra("usb_path", path)
-                putExtra("usb_name", name)
-            }
-
-            val pendingIntent = android.app.PendingIntent.getActivity(
-                this,
-                USB_NOTIFICATION_ID,
-                intent,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-                } else {
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT
-                }
-            )
-
-            val stat = try { StatFs(path) } catch (_: Exception) { null }
-            val freeBytes = stat?.let { it.availableBlocksLong * it.blockSizeLong } ?: 0L
-            val totalBytes = stat?.let { it.blockCountLong * it.blockSizeLong } ?: 0L
-            val formattedSpace = if (totalBytes > 0) {
-                val freeGb = freeBytes / (1024.0 * 1024.0 * 1024.0)
-                val totalGb = totalBytes / (1024.0 * 1024.0 * 1024.0)
-                String.format("%.1f GB free of %.1f GB • ", freeGb, totalGb)
-            } else ""
-
-            val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Notification.Builder(this, USB_CHANNEL_ID)
-            } else {
-                @Suppress("DEPRECATION")
-                Notification.Builder(this)
-            }.apply {
-                setContentTitle("USB Drive Connected")
-                setContentText("${formattedSpace}Tap to open and browse in AeroFiles")
-                setSmallIcon(R.mipmap.launcher_icon)
-                setContentIntent(pendingIntent)
-                setAutoCancel(true)
-                setOngoing(false)
-                setCategory(Notification.CATEGORY_STATUS)
-            }.build()
-
-            nm.notify(USB_NOTIFICATION_ID, notification)
-        } catch (e: Exception) {
-            Log.e("AeroFiles", "Failed to show USB notification", e)
-        }
-    }
-
-    private fun dismissUsbNotification() {
-        try {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            nm?.cancel(USB_NOTIFICATION_ID)
-        } catch (_: Exception) {}
-    }
-
-    fun getExternalStorageVolumes(): List<Map<String, Any>> {
-        val volumes = mutableListOf<Map<String, Any>>()
-        try {
-            val storageManager = getSystemService(Context.STORAGE_SERVICE) as? StorageManager
-            if (storageManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                for (vol in storageManager.storageVolumes) {
-                    val isRemovable = vol.isRemovable
-                    val state = vol.state
-                    if (state == Environment.MEDIA_MOUNTED || state == Environment.MEDIA_MOUNTED_READ_ONLY) {
-                        var path: String? = null
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            path = vol.directory?.absolutePath
+            if ("content".equals(uri.scheme, ignoreCase = true)) {
+                // 1. Try ExternalStorageProvider document ID (e.g. primary:... or 1234-ABCD:...)
+                val authority = uri.authority ?: ""
+                if (authority == "com.android.externalstorage.documents") {
+                    try {
+                        val docId = if (DocumentsContract.isDocumentUri(this, uri)) {
+                            DocumentsContract.getDocumentId(uri)
                         } else {
-                            try {
-                                val getPathMethod = vol.javaClass.getMethod("getPath")
-                                path = getPathMethod.invoke(vol) as? String
-                            } catch (_: Exception) {}
+                            uri.lastPathSegment
                         }
-                        if (path == null) {
-                            val uuid = vol.uuid
-                            if (uuid != null) {
-                                val candidate = File("/storage/$uuid")
-                                if (candidate.exists() && candidate.canRead()) {
-                                    path = candidate.absolutePath
-                                }
-                            }
-                        }
-                        if (path != null && path != "/storage/emulated/0" && !path.startsWith("/storage/emulated")) {
-                            val file = File(path)
-                            if (file.exists() && file.canRead()) {
-                                val description = vol.getDescription(this) ?: "USB Drive"
-                                var totalBytes = 0L
-                                var freeBytes = 0L
-                                try {
-                                    val stat = StatFs(path)
-                                    totalBytes = stat.blockCountLong * stat.blockSizeLong
-                                    freeBytes = stat.availableBlocksLong * stat.blockSizeLong
-                                } catch (_: Exception) {}
-
-                                volumes.add(mapOf(
-                                    "path" to path,
-                                    "name" to description,
-                                    "uuid" to (vol.uuid ?: "usb"),
-                                    "isRemovable" to isRemovable,
-                                    "totalBytes" to totalBytes,
-                                    "freeBytes" to freeBytes,
-                                    "usedBytes" to (totalBytes - freeBytes)
-                                ))
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.e("AeroFiles", "Error querying storage volumes", e)
-        }
-
-        try {
-            val storageDir = File("/storage")
-            if (storageDir.exists() && storageDir.isDirectory) {
-                val children = storageDir.listFiles()
-                if (children != null) {
-                    for (child in children) {
-                        val name = child.name
-                        if (name != "emulated" && name != "self" && name != "knox" && child.isDirectory && child.canRead()) {
-                            if (volumes.none { it["path"] == child.absolutePath }) {
-                                var totalBytes = 0L
-                                var freeBytes = 0L
-                                try {
-                                    val stat = StatFs(child.absolutePath)
-                                    totalBytes = stat.blockCountLong * stat.blockSizeLong
-                                    freeBytes = stat.availableBlocksLong * stat.blockSizeLong
-                                } catch (_: Exception) {}
-
-                                volumes.add(mapOf(
-                                    "path" to child.absolutePath,
-                                    "name" to (if (name.matches(Regex("^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$"))) "USB Drive ($name)" else "USB Drive"),
-                                    "uuid" to name,
-                                    "isRemovable" to true,
-                                    "totalBytes" to totalBytes,
-                                    "freeBytes" to freeBytes,
-                                    "usedBytes" to (totalBytes - freeBytes)
-                                ))
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {}
-
-        return volumes
-    }
-
-    private fun registerUsbReceivers() {
-        if (usbReceiver != null) return
-
-        usbReceiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                val action = intent?.action ?: return
-                when (action) {
-                    Intent.ACTION_MEDIA_MOUNTED,
-                    "android.hardware.usb.action.USB_DEVICE_ATTACHED" -> {
-                        val volumes = getExternalStorageVolumes()
-                        if (volumes.isNotEmpty()) {
-                            val firstDrive = volumes.first()
-                            val path = firstDrive["path"] as? String ?: ""
-                            val name = firstDrive["name"] as? String ?: "USB Drive"
-                            showUsbConnectedNotification(path, name)
-                        }
-                        runOnUiThread {
-                            methodChannel?.invokeMethod("onUsbStateChanged", null)
-                        }
-                    }
-                    Intent.ACTION_MEDIA_UNMOUNTED,
-                    Intent.ACTION_MEDIA_EJECT,
-                    Intent.ACTION_MEDIA_REMOVED,
-                    "android.hardware.usb.action.USB_DEVICE_DETACHED" -> {
-                        dismissUsbNotification()
-                        runOnUiThread {
-                            methodChannel?.invokeMethod("onUsbStateChanged", null)
-                        }
-                    }
-                }
-            }
-        }
-
-        try {
-            val filter = IntentFilter().apply {
-                addAction(Intent.ACTION_MEDIA_MOUNTED)
-                addAction(Intent.ACTION_MEDIA_UNMOUNTED)
-                addAction(Intent.ACTION_MEDIA_EJECT)
-                addAction(Intent.ACTION_MEDIA_REMOVED)
-                addDataScheme("file")
-            }
-            registerReceiver(usbReceiver, filter)
-
-            val usbFilter = IntentFilter().apply {
-                addAction("android.hardware.usb.action.USB_DEVICE_ATTACHED")
-                addAction("android.hardware.usb.action.USB_DEVICE_DETACHED")
-            }
-            registerReceiver(usbReceiver, usbFilter)
-        } catch (e: Exception) {
-            Log.e("AeroFiles", "Failed to register USB broadcast receivers", e)
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                val sm = getSystemService(Context.STORAGE_SERVICE) as? StorageManager
-                val cb = object : StorageManager.StorageVolumeCallback() {
-                    override fun onStateChanged(volume: StorageVolume) {
-                        if (volume.isRemovable) {
-                            if (volume.state == Environment.MEDIA_MOUNTED) {
-                                val path = volume.directory?.absolutePath ?: ""
-                                val name = volume.getDescription(this@MainActivity) ?: "USB Drive"
-                                if (path.isNotEmpty()) {
-                                    showUsbConnectedNotification(path, name)
-                                }
+                        if (!docId.isNullOrEmpty() && docId.contains(":")) {
+                            val parts = docId.split(":", limit = 2)
+                            val vol = parts[0]
+                            val rel = parts[1]
+                            val directPath = if (vol.equals("primary", ignoreCase = true)) {
+                                "/storage/emulated/0/$rel"
                             } else {
-                                dismissUsbNotification()
+                                "/storage/$vol/$rel"
                             }
-                            runOnUiThread {
-                                methodChannel?.invokeMethod("onUsbStateChanged", null)
+                            val f = File(directPath)
+                            if (f.exists() && f.canRead()) {
+                                return f.absolutePath
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+
+                // 2. Query _data column if exposed
+                var displayName = "shared_media_${System.currentTimeMillis()}"
+                try {
+                    contentResolver.query(uri, arrayOf("_data", OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val dataIdx = cursor.getColumnIndex("_data")
+                            if (dataIdx != -1) {
+                                val dataPath = cursor.getString(dataIdx)
+                                if (!dataPath.isNullOrEmpty() && File(dataPath).canRead()) {
+                                    return dataPath
+                                }
+                            }
+                            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIdx != -1) {
+                                val nameVal = cursor.getString(nameIdx)
+                                if (!nameVal.isNullOrBlank()) {
+                                    displayName = nameVal.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
+                                }
                             }
                         }
                     }
-                }
-                sm?.registerStorageVolumeCallback(mainExecutor, cb)
-                storageVolumeCallback = cb
-            } catch (_: Exception) {}
-        }
-    }
+                } catch (_: Exception) {}
 
-    private fun unregisterUsbReceivers() {
-        try {
-            if (usbReceiver != null) {
-                unregisterReceiver(usbReceiver)
-                usbReceiver = null
+                // 3. Fallback: stream safely to cache directory so in-app viewers/players render identically
+                val viewCacheDir = File(cacheDir, "external_view").apply {
+                    if (!exists()) mkdirs()
+                    // Keep cache bounded to recent files
+                    listFiles()?.sortedBy { it.lastModified() }?.dropLast(10)?.forEach {
+                        try { it.delete() } catch (_: Exception) {}
+                    }
+                }
+                val outFile = File(viewCacheDir, displayName)
+                contentResolver.openInputStream(uri)?.use { input ->
+                    outFile.outputStream().use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                    }
+                }
+                if (outFile.exists() && outFile.length() > 0) {
+                    return outFile.absolutePath
+                }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && storageVolumeCallback != null) {
-                val sm = getSystemService(Context.STORAGE_SERVICE) as? StorageManager
-                sm?.unregisterStorageVolumeCallback(storageVolumeCallback as StorageManager.StorageVolumeCallback)
-                storageVolumeCallback = null
-            }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.e("AeroFiles", "Error resolving ACTION_VIEW uri: $uri", e)
+        }
+        return null
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         val action = intent.action
         if (action == "com.aerofiles.app.OPEN_USB" || intent.getStringExtra("route") == "usb_drive") {
-            val path = intent.getStringExtra("usb_path") ?: ""
-            val name = intent.getStringExtra("usb_name") ?: "USB Drive"
+            var path = intent.getStringExtra("usb_path") ?: ""
+            var name = intent.getStringExtra("usb_name") ?: "USB Drive"
+            if (path.isEmpty()) {
+                val volumes = UsbMonitor.getExternalStorageVolumes(applicationContext)
+                if (volumes.isNotEmpty()) {
+                    path = volumes.first()["path"] as? String ?: ""
+                    name = volumes.first()["name"] as? String ?: name
+                }
+            }
             if (path.isNotEmpty()) {
                 val data = mapOf("path" to path, "name" to name)
                 initialUsbIntentData = data
                 runOnUiThread {
-                    methodChannel?.invokeMethod("onUsbIntent", data)
+                    usbMethodChannel?.invokeMethod("onUsbIntent", data)
                 }
             }
         } else if (action == Intent.ACTION_VIEW) {
             val uri = intent.data
             if (uri != null) {
-                val data = mapOf("uri" to uri.toString(), "type" to (intent.type ?: ""))
-                runOnUiThread {
-                    methodChannel?.invokeMethod("onViewIntent", data)
+                val mimeType = intent.type ?: contentResolver.getType(uri) ?: ""
+                thumbnailExecutor.execute {
+                    val resolvedPath = resolveUriToLocalPath(uri)
+                    if (!resolvedPath.isNullOrEmpty()) {
+                        val data = mapOf(
+                            "path" to resolvedPath,
+                            "uri" to uri.toString(),
+                            "type" to mimeType
+                        )
+                        initialViewIntentData = data
+                        runOnUiThread {
+                            usbMethodChannel?.invokeMethod("onViewIntent", data)
+                        }
+                    }
                 }
             }
         }
@@ -768,22 +613,6 @@ class MainActivity : FlutterFragmentActivity() {
                 }
                 "releaseMulticastLock" -> {
                     releaseMulticastLock()
-                    result.success(true)
-                }
-                "getUsbDrives" -> {
-                    try {
-                        val volumes = getExternalStorageVolumes()
-                        result.success(volumes)
-                    } catch (e: Exception) {
-                        result.error("ERROR", e.message ?: "Failed to get USB drives", null)
-                    }
-                }
-                "getInitialUsbIntent" -> {
-                    result.success(initialUsbIntentData)
-                    initialUsbIntentData = null
-                }
-                "dismissUsbNotification" -> {
-                    dismissUsbNotification()
                     result.success(true)
                 }
                 "getStorageStats" -> {
@@ -1405,11 +1234,43 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
         }
+
+        usbMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.aerofiles.app/usb")
+        usbMethodChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getUsbDrives" -> {
+                    try {
+                        val volumes = UsbMonitor.getExternalStorageVolumes(applicationContext)
+                        result.success(volumes)
+                    } catch (e: Exception) {
+                        result.error("ERROR", e.message ?: "Failed to get USB drives", null)
+                    }
+                }
+                "getInitialUsbIntent" -> {
+                    result.success(initialUsbIntentData)
+                    initialUsbIntentData = null
+                }
+                "getInitialViewIntent" -> {
+                    result.success(initialViewIntentData)
+                    initialViewIntentData = null
+                }
+                "dismissUsbNotification" -> {
+                    UsbMonitor.dismissUsbNotification(applicationContext)
+                    result.success(true)
+                }
+                "checkUsbAndNotify" -> {
+                    UsbMonitor.checkAndNotifyUsb(applicationContext)
+                    result.success(true)
+                }
+                else -> {
+                    result.notImplemented()
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
-        unregisterUsbReceivers()
-        dismissUsbNotification()
+        UsbMonitor.setStateChangedListener(null)
         abandonAudioFocus()
         releaseMediaSession()
         videoEditorHelper?.cancel()

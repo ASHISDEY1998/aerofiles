@@ -275,13 +275,17 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
   void _showQueueSheet() {
     showCupertinoModalPopup(
       context: context,
-      builder: (ctx) => Container(
-        height: MediaQuery.of(context).size.height * 0.65,
-        decoration: const BoxDecoration(
-          color: Color(0xFF161618),
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        child: Column(
+      builder: (ctx) => Material(
+        color: Colors.transparent,
+        child: DefaultTextStyle(
+          style: const TextStyle(decoration: TextDecoration.none, color: Colors.white),
+          child: Container(
+            height: MediaQuery.of(context).size.height * 0.65,
+            decoration: const BoxDecoration(
+              color: Color(0xFF161618),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+            ),
+            child: Column(
           children: [
             const SizedBox(height: 10),
             Container(
@@ -375,7 +379,9 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
           ],
         ),
       ),
-    );
+    ),
+  ),
+);
   }
 
   void _showMoreMenu() {

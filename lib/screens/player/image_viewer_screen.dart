@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
@@ -28,13 +29,19 @@ class ImageViewerScreen extends StatefulWidget {
   State<ImageViewerScreen> createState() => _ImageViewerScreenState();
 }
 
-class _ImageViewerScreenState extends State<ImageViewerScreen> {
+class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTickerProviderStateMixin {
   late final PageController _pageController;
   late int _currentIndex;
   late List<VfsNode> _imageList;
   bool _showBars = true;
   bool _hasDeletedAny = false;
   final Map<int, TransformationController> _transformControllers = {};
+
+  late final AnimationController _zoomAnimController;
+  Animation<Matrix4>? _zoomAnimation;
+  TapDownDetails? _doubleTapDetails;
+  bool _isZoomed = false;
+  int _activePointers = 0;
 
   bool get _isReadOnly {
     if (widget.vfs is AeroLinkVfs) return true;
@@ -347,10 +354,15 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
     _imageList = List.from(widget.images);
     _currentIndex = widget.initialIndex.clamp(0, _imageList.isEmpty ? 0 : _imageList.length - 1);
     _pageController = PageController(initialPage: _currentIndex);
+    _zoomAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    );
   }
 
   @override
   void dispose() {
+    _zoomAnimController.dispose();
     _pageController.dispose();
     for (final c in _transformControllers.values) {
       c.dispose();
@@ -366,15 +378,46 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
     setState(() => _showBars = !_showBars);
   }
 
-  void _handleDoubleTap(int index) {
-    final controller = _getController(index);
-    if (controller.value != Matrix4.identity()) {
-      controller.value = Matrix4.identity();
-    } else {
-      // ignore: deprecated_member_use
-      controller.value = Matrix4.identity()..scale(2.5, 2.5, 1.0);
+  void _animateZoomMatrix(
+    TransformationController controller,
+    Matrix4 begin,
+    Matrix4 end,
+    bool targetZoomed,
+  ) {
+    _zoomAnimController.stop();
+    _zoomAnimation = Matrix4Tween(begin: begin, end: end).animate(
+      CurvedAnimation(parent: _zoomAnimController, curve: Curves.easeOutCubic),
+    );
+    void listener() {
+      controller.value = _zoomAnimation!.value;
     }
-    setState(() {});
+
+    _zoomAnimController.removeListener(listener);
+    _zoomAnimController.addListener(listener);
+    setState(() => _isZoomed = targetZoomed);
+    _zoomAnimController.forward(from: 0.0).whenComplete(() {
+      _zoomAnimController.removeListener(listener);
+    });
+  }
+
+  void _handleDoubleTap(int index, Size viewportSize) {
+    final controller = _getController(index);
+    final currentScale = controller.value.getMaxScaleOnAxis();
+    if (currentScale > 1.05) {
+      _animateZoomMatrix(controller, controller.value, Matrix4.identity(), false);
+    } else {
+      const targetScale = 2.5;
+      final tapPos = _doubleTapDetails?.localPosition ??
+          Offset(viewportSize.width / 2, viewportSize.height / 2);
+      final maxTx = viewportSize.width * (targetScale - 1.0);
+      final maxTy = viewportSize.height * (targetScale - 1.0);
+      final tx = (-tapPos.dx * (targetScale - 1.0)).clamp(-maxTx, 0.0);
+      final ty = (-tapPos.dy * (targetScale - 1.0)).clamp(-maxTy, 0.0);
+
+      final endMatrix = Matrix4.diagonal3Values(targetScale, targetScale, 1.0)
+        ..setTranslationRaw(tx, ty, 0.0);
+      _animateZoomMatrix(controller, controller.value, endMatrix, true);
+    }
   }
 
   Widget _buildImageWidget(VfsNode node) {
@@ -471,28 +514,50 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
             // Image PageView with Zoom and Smooth Horizontal Paging
             PageView.builder(
               controller: _pageController,
+              physics: (_isZoomed || _activePointers >= 2)
+                  ? const NeverScrollableScrollPhysics()
+                  : const BouncingScrollPhysics(),
               itemCount: _imageList.length,
               onPageChanged: (index) {
-                setState(() => _currentIndex = index);
+                final zoomed = _getController(index).value.getMaxScaleOnAxis() > 1.02;
+                setState(() {
+                  _currentIndex = index;
+                  _isZoomed = zoomed;
+                });
               },
               itemBuilder: (context, index) {
                 final node = _imageList[index];
                 final controller = _getController(index);
 
-                return GestureDetector(
-                  onTap: _toggleBars,
-                  onDoubleTap: () => _handleDoubleTap(index),
-                  child: Center(
-                    child: InteractiveViewer(
-                      transformationController: controller,
-                      minScale: 1.0,
-                      maxScale: 4.5,
-                      panEnabled: true,
-                      scaleEnabled: true,
-                      clipBehavior: Clip.none,
-                      child: _buildImageWidget(node),
-                    ),
-                  ),
+                return LayoutBuilder(
+                  builder: (context, constraints) {
+                    return _ZoomableImagePage(
+                      key: ValueKey('zoom_page_${node.path}'),
+                      controller: controller,
+                      viewportSize: constraints.biggest,
+                      onSingleTap: _toggleBars,
+                      onDoubleTapDown: (details) => _doubleTapDetails = details,
+                      onDoubleTap: () => _handleDoubleTap(index, constraints.biggest),
+                      onPointerCountChanged: (count) {
+                        if (mounted) {
+                          setState(() => _activePointers = count);
+                        }
+                      },
+                      onZoomChanged: (zoomed) {
+                        if (mounted && zoomed != _isZoomed && index == _currentIndex) {
+                          setState(() => _isZoomed = zoomed);
+                        }
+                      },
+                      onSnapReset: () {
+                        _animateZoomMatrix(controller, controller.value, Matrix4.identity(), false);
+                      },
+                      child: SizedBox(
+                        width: constraints.maxWidth,
+                        height: constraints.maxHeight,
+                        child: Center(child: _buildImageWidget(node)),
+                      ),
+                    );
+                  },
                 );
               },
             ),
@@ -620,6 +685,171 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
                 ),
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SmartZoomScaleRecognizer extends ScaleGestureRecognizer {
+  final bool Function() canPanWithSingleFinger;
+  final int Function() getPointerCount;
+
+  _SmartZoomScaleRecognizer({
+    required this.canPanWithSingleFinger,
+    required this.getPointerCount,
+  });
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerMoveEvent &&
+        getPointerCount() < 2 &&
+        !canPanWithSingleFinger()) {
+      resolve(GestureDisposition.rejected);
+      return;
+    }
+    super.handleEvent(event);
+  }
+}
+
+class _ZoomableImagePage extends StatefulWidget {
+  final TransformationController controller;
+  final Size viewportSize;
+  final VoidCallback onSingleTap;
+  final GestureTapDownCallback onDoubleTapDown;
+  final VoidCallback onDoubleTap;
+  final ValueChanged<int> onPointerCountChanged;
+  final ValueChanged<bool> onZoomChanged;
+  final VoidCallback onSnapReset;
+  final Widget child;
+
+  const _ZoomableImagePage({
+    super.key,
+    required this.controller,
+    required this.viewportSize,
+    required this.onSingleTap,
+    required this.onDoubleTapDown,
+    required this.onDoubleTap,
+    required this.onPointerCountChanged,
+    required this.onZoomChanged,
+    required this.onSnapReset,
+    required this.child,
+  });
+
+  @override
+  State<_ZoomableImagePage> createState() => _ZoomableImagePageState();
+}
+
+class _ZoomableImagePageState extends State<_ZoomableImagePage> {
+  final Set<int> _activePointerIds = {};
+  double _scaleStart = 1.0;
+  Offset _referenceFocalPoint = Offset.zero;
+
+  bool get _isZoomed => widget.controller.value.getMaxScaleOnAxis() > 1.02;
+
+  void _onScaleStart(ScaleStartDetails details) {
+    _scaleStart = widget.controller.value.getMaxScaleOnAxis();
+    _referenceFocalPoint = widget.controller.toScene(details.localFocalPoint);
+  }
+
+  void _onScaleUpdate(ScaleUpdateDetails details) {
+    final w = widget.viewportSize.width;
+    final h = widget.viewportSize.height;
+    final currentScale = widget.controller.value.getMaxScaleOnAxis();
+
+    final desiredScale = details.pointerCount >= 2 || details.scale != 1.0
+        ? (_scaleStart * details.scale).clamp(1.0, 5.0)
+        : currentScale;
+
+    final rawTx = details.localFocalPoint.dx - _referenceFocalPoint.dx * desiredScale;
+    final rawTy = details.localFocalPoint.dy - _referenceFocalPoint.dy * desiredScale;
+
+    final minTx = -(w * (desiredScale - 1.0));
+    final minTy = -(h * (desiredScale - 1.0));
+    final tx = desiredScale <= 1.0 ? 0.0 : rawTx.clamp(minTx, 0.0);
+    final ty = desiredScale <= 1.0 ? 0.0 : rawTy.clamp(minTy, 0.0);
+
+    widget.controller.value = Matrix4.diagonal3Values(desiredScale, desiredScale, 1.0)
+      ..setTranslationRaw(tx, ty, 0.0);
+
+    // Re-anchor focal point if translation hit a viewport boundary
+    if ((tx - rawTx).abs() > 0.5 || (ty - rawTy).abs() > 0.5) {
+      _referenceFocalPoint = widget.controller.toScene(details.localFocalPoint);
+    }
+
+    widget.onZoomChanged(desiredScale > 1.02);
+  }
+
+  void _onScaleEnd(ScaleEndDetails details) {
+    final scale = widget.controller.value.getMaxScaleOnAxis();
+    if (scale <= 1.02) {
+      if (widget.controller.value != Matrix4.identity()) {
+        widget.onSnapReset();
+      } else {
+        widget.onZoomChanged(false);
+      }
+    } else {
+      widget.onZoomChanged(true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      onPointerDown: (e) {
+        _activePointerIds.add(e.pointer);
+        widget.onPointerCountChanged(_activePointerIds.length);
+      },
+      onPointerUp: (e) {
+        _activePointerIds.remove(e.pointer);
+        widget.onPointerCountChanged(_activePointerIds.length);
+      },
+      onPointerCancel: (e) {
+        _activePointerIds.remove(e.pointer);
+        widget.onPointerCountChanged(_activePointerIds.length);
+      },
+      child: ClipRect(
+        child: RawGestureDetector(
+          behavior: HitTestBehavior.opaque,
+          gestures: <Type, GestureRecognizerFactory>{
+            _SmartZoomScaleRecognizer: GestureRecognizerFactoryWithHandlers<_SmartZoomScaleRecognizer>(
+              () => _SmartZoomScaleRecognizer(
+                canPanWithSingleFinger: () => _isZoomed,
+                getPointerCount: () => _activePointerIds.length,
+              ),
+              (_SmartZoomScaleRecognizer instance) {
+                instance
+                  ..onStart = _onScaleStart
+                  ..onUpdate = _onScaleUpdate
+                  ..onEnd = _onScaleEnd;
+              },
+            ),
+            DoubleTapGestureRecognizer: GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
+              () => DoubleTapGestureRecognizer(),
+              (DoubleTapGestureRecognizer instance) {
+                instance
+                  ..onDoubleTapDown = widget.onDoubleTapDown
+                  ..onDoubleTap = widget.onDoubleTap;
+              },
+            ),
+            TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+              () => TapGestureRecognizer(),
+              (TapGestureRecognizer instance) {
+                instance.onTap = widget.onSingleTap;
+              },
+            ),
+          },
+          child: AnimatedBuilder(
+            animation: widget.controller,
+            builder: (context, child) {
+              return Transform(
+                key: const ValueKey('zoom_transform'),
+                transform: widget.controller.value,
+                child: child,
+              );
+            },
+            child: widget.child,
+          ),
         ),
       ),
     );

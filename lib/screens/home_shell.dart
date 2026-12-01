@@ -1,7 +1,11 @@
+import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
+import '../models/vfs_node.dart';
 import '../services/app_update_service.dart';
 import '../services/recycle_bin_service.dart';
 import '../services/security/biometric_service.dart';
@@ -14,6 +18,9 @@ import 'local/local_tab.dart';
 import 'local/recycle_bin_screen.dart';
 import 'local/storage_analysis_screen.dart';
 import 'network/network_tab.dart';
+import 'player/image_viewer_screen.dart';
+import 'player/universal_audio_player_screen.dart';
+import 'player/universal_video_player_screen.dart';
 import 'settings/settings_screen.dart';
 
 class HomeShell extends StatefulWidget {
@@ -64,7 +71,64 @@ class _HomeShellState extends State<HomeShell> {
       }
     };
 
-    // Request full storage management permission on Android
+    UsbService.instance.onExternalViewRequested = (req) async {
+      if (BiometricService.instance.isAppLockEnabled) {
+        BiometricService.instance.lock();
+        final unlocked = await BiometricService.instance.authenticate(
+          reason: 'Authenticate to view file in AeroFiles',
+        );
+        if (!unlocked) return;
+      }
+
+      final file = File(req.path);
+      final stat = await file.stat();
+      final node = VfsNode(
+        path: req.path,
+        name: p.basename(req.path),
+        size: stat.size,
+        isDirectory: false,
+        modified: stat.modified,
+        customMimeType: req.mimeType.isNotEmpty ? req.mimeType : null,
+      );
+
+      if (!mounted) return;
+      if (node.isVideo) {
+        Navigator.of(context).push(
+          CupertinoPageRoute(
+            builder: (_) => UniversalVideoPlayerScreen(
+              title: node.name,
+              playbackUri: node.path,
+              playlist: [node],
+              initialIndex: 0,
+              vfs: _localVfs,
+            ),
+          ),
+        );
+      } else if (node.isImage) {
+        Navigator.of(context).push(
+          CupertinoPageRoute(
+            builder: (_) => ImageViewerScreen(
+              images: [node],
+              initialIndex: 0,
+              vfs: _localVfs,
+            ),
+          ),
+        );
+      } else if (node.isAudio) {
+        Navigator.of(context).push(
+          CupertinoPageRoute(
+            builder: (_) => UniversalAudioPlayerScreen(
+              playlist: [node],
+              initialIndex: 0,
+            ),
+          ),
+        );
+      } else {
+        await OpenFilex.open(req.path);
+      }
+    };
+
+    // Request storage & notification permissions on Android (for USB alerts & transfers)
     try {
       if (await Permission.manageExternalStorage.isRestricted) {
         await Permission.manageExternalStorage.request();
@@ -72,6 +136,7 @@ class _HomeShellState extends State<HomeShell> {
         await [
           Permission.storage,
           Permission.manageExternalStorage,
+          Permission.notification,
         ].request();
       }
     } catch (_) {}

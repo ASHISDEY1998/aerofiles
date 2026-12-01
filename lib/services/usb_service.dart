@@ -4,43 +4,110 @@ import 'package:flutter/services.dart';
 import '../models/usb_drive_info.dart';
 import 'log_service.dart';
 
+class ExternalViewRequest {
+  final String path;
+  final String mimeType;
+  const ExternalViewRequest({required this.path, required this.mimeType});
+}
+
 class UsbService {
   static final UsbService instance = UsbService._();
   UsbService._();
 
-  static const MethodChannel _channel = MethodChannel('com.aerofiles.app/storage');
+  // Dedicated channel prevents collision with MediaPlayerService audio/storage handlers
+  static const MethodChannel _channel = MethodChannel('com.aerofiles.app/usb');
 
   final ValueNotifier<List<UsbDriveInfo>> usbDrives = ValueNotifier<List<UsbDriveInfo>>([]);
-  
-  Function(UsbDriveInfo drive)? onUsbDriveOpenRequested;
+
+  UsbDriveInfo? _pendingUsbDrive;
+  ExternalViewRequest? _pendingViewRequest;
+
+  Function(UsbDriveInfo drive)? _onUsbDriveOpenRequested;
+  Function(ExternalViewRequest req)? _onExternalViewRequested;
+
+  set onUsbDriveOpenRequested(Function(UsbDriveInfo drive)? callback) {
+    _onUsbDriveOpenRequested = callback;
+    if (callback != null && _pendingUsbDrive != null) {
+      final drive = _pendingUsbDrive!;
+      _pendingUsbDrive = null;
+      Future.microtask(() => callback(drive));
+    }
+  }
+
+  Function(UsbDriveInfo drive)? get onUsbDriveOpenRequested => _onUsbDriveOpenRequested;
+
+  set onExternalViewRequested(Function(ExternalViewRequest req)? callback) {
+    _onExternalViewRequested = callback;
+    if (callback != null && _pendingViewRequest != null) {
+      final req = _pendingViewRequest!;
+      _pendingViewRequest = null;
+      Future.microtask(() => callback(req));
+    }
+  }
+
+  Function(ExternalViewRequest req)? get onExternalViewRequested => _onExternalViewRequested;
 
   Future<void> init() async {
     _channel.setMethodCallHandler(_handleMethodCall);
     await refresh();
-    _checkInitialIntent();
+    await _checkInitialIntents();
   }
 
-  Future<void> _checkInitialIntent() async {
+  Future<void> _checkInitialIntents() async {
     try {
       if (Platform.isAndroid) {
-        final initial = await _channel.invokeMethod<Map<dynamic, dynamic>>('getInitialUsbIntent');
-        if (initial != null && initial['path'] != null) {
-          final path = initial['path'] as String;
-          final name = (initial['name'] as String?) ?? 'USB Drive';
-          final drive = UsbDriveInfo(
-            path: path,
-            name: name,
-            uuid: 'usb',
-            isRemovable: true,
-            totalBytes: 0,
-            freeBytes: 0,
-            usedBytes: 0,
-          );
-          onUsbDriveOpenRequested?.call(drive);
+        final initialUsb = await _channel.invokeMethod<Map<dynamic, dynamic>>('getInitialUsbIntent');
+        if (initialUsb != null && initialUsb['path'] != null) {
+          final path = initialUsb['path'] as String;
+          final name = (initialUsb['name'] as String?) ?? 'USB Drive';
+          if (path.isNotEmpty) {
+            final drive = _findOrCreateDrive(path, name);
+            _dispatchUsbOpen(drive);
+          }
+        }
+
+        final initialView = await _channel.invokeMethod<Map<dynamic, dynamic>>('getInitialViewIntent');
+        if (initialView != null && initialView['path'] != null) {
+          final path = initialView['path'] as String;
+          final type = (initialView['type'] as String?) ?? '';
+          if (path.isNotEmpty) {
+            _dispatchExternalView(ExternalViewRequest(path: path, mimeType: type));
+          }
         }
       }
     } catch (e) {
-      LogService.instance.warn('USB', 'Error checking initial USB intent: $e');
+      LogService.instance.warn('USB', 'Error checking initial USB/view intents: $e');
+    }
+  }
+
+  UsbDriveInfo _findOrCreateDrive(String path, String name) {
+    return usbDrives.value.firstWhere(
+      (d) => d.path == path,
+      orElse: () => UsbDriveInfo(
+        path: path,
+        name: name,
+        uuid: 'usb',
+        isRemovable: true,
+        totalBytes: 0,
+        freeBytes: 0,
+        usedBytes: 0,
+      ),
+    );
+  }
+
+  void _dispatchUsbOpen(UsbDriveInfo drive) {
+    if (_onUsbDriveOpenRequested != null) {
+      _onUsbDriveOpenRequested!(drive);
+    } else {
+      _pendingUsbDrive = drive;
+    }
+  }
+
+  void _dispatchExternalView(ExternalViewRequest req) {
+    if (_onExternalViewRequested != null) {
+      _onExternalViewRequested!(req);
+    } else {
+      _pendingViewRequest = req;
     }
   }
 
@@ -52,19 +119,19 @@ class UsbService {
       if (args != null && args['path'] != null) {
         final path = args['path'] as String;
         final name = (args['name'] as String?) ?? 'USB Drive';
-        final drive = usbDrives.value.firstWhere(
-          (d) => d.path == path,
-          orElse: () => UsbDriveInfo(
-            path: path,
-            name: name,
-            uuid: 'usb',
-            isRemovable: true,
-            totalBytes: 0,
-            freeBytes: 0,
-            usedBytes: 0,
-          ),
-        );
-        onUsbDriveOpenRequested?.call(drive);
+        if (path.isNotEmpty) {
+          await refresh();
+          _dispatchUsbOpen(_findOrCreateDrive(path, name));
+        }
+      }
+    } else if (call.method == 'onViewIntent') {
+      final args = call.arguments as Map<dynamic, dynamic>?;
+      if (args != null && args['path'] != null) {
+        final path = args['path'] as String;
+        final type = (args['type'] as String?) ?? '';
+        if (path.isNotEmpty) {
+          _dispatchExternalView(ExternalViewRequest(path: path, mimeType: type));
+        }
       }
     }
   }
@@ -72,7 +139,7 @@ class UsbService {
   Future<void> refresh() async {
     final List<UsbDriveInfo> list = [];
 
-    // 1. Query native storage volumes over method channel
+    // 1. Query native storage volumes over dedicated USB method channel
     try {
       if (Platform.isAndroid) {
         final res = await _channel.invokeMethod<List<dynamic>>('getUsbDrives');
@@ -88,7 +155,7 @@ class UsbService {
       LogService.instance.error('USB', 'Native getUsbDrives failed: $e');
     }
 
-    // 2. Direct check on Linux / Android /storage directory for any mounted OTG block
+    // 2. Direct check on Android /storage directory for any mounted OTG block
     try {
       if (Platform.isAndroid) {
         final storageDir = Directory('/storage');
@@ -118,6 +185,14 @@ class UsbService {
 
     usbDrives.value = list;
     LogService.instance.info('USB', 'Discovered ${list.length} external USB/OTG storage device(s)');
+  }
+
+  Future<void> checkAndNotify() async {
+    try {
+      if (Platform.isAndroid) {
+        await _channel.invokeMethod('checkUsbAndNotify');
+      }
+    } catch (_) {}
   }
 
   Future<void> dismissNotification() async {

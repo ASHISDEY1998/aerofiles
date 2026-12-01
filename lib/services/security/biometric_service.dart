@@ -24,6 +24,7 @@ class BiometricService {
   final ValueNotifier<bool> isAppLocked = ValueNotifier<bool>(false);
   bool _isLockEnabled = false;
   AppLockTimeout _lockTimeout = AppLockTimeout.immediately;
+  Future<bool>? _inFlightAuth;
 
   bool get isAppLockEnabled => _isLockEnabled;
   AppLockTimeout get lockTimeout => _lockTimeout;
@@ -73,7 +74,22 @@ class BiometricService {
   }
 
   /// Prompts user to authenticate using Fingerprint, Face ID, or Device PIN.
-  Future<bool> authenticate({String reason = 'Authenticate to access AeroFiles'}) async {
+  /// Coalesces concurrent calls so Android BiometricPrompt never throws auth_in_progress.
+  Future<bool> authenticate({String reason = 'Authenticate to access AeroFiles'}) {
+    if (_inFlightAuth != null) {
+      return _inFlightAuth!;
+    }
+    final future = _performAuthenticate(reason);
+    _inFlightAuth = future;
+    future.whenComplete(() {
+      if (identical(_inFlightAuth, future)) {
+        _inFlightAuth = null;
+      }
+    });
+    return future;
+  }
+
+  Future<bool> _performAuthenticate(String reason) async {
     try {
       final authenticated = await _auth.authenticate(
         localizedReason: reason,

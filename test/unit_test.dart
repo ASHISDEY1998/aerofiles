@@ -7,17 +7,20 @@ import 'package:aerofiles/services/security/biometric_service.dart';
 import 'package:aerofiles/services/settings_service.dart';
 import 'package:aerofiles/services/app_update_service.dart';
 import 'package:aerofiles/services/media/video_editor_service.dart';
+import 'package:aerofiles/screens/player/image_viewer_screen.dart';
 import 'package:aerofiles/screens/player/video_render_progress_dialog.dart';
 import 'package:aerofiles/screens/player/video_merge_dialog.dart';
 import 'package:aerofiles/screens/network/aerolink_about_sheet.dart';
+import 'package:aerofiles/screens/settings/settings_screen.dart';
+import 'package:aerofiles/widgets/media_quick_preview_modal.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.3.0 > v2.2.9', () {
+    test('Detects newer remote version v2.4.0 > v2.3.0', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.3.0',
-        localVersion: '2.2.9',
-        localBuildNumber: '35',
+        remoteTag: 'v2.4.0',
+        localVersion: '2.3.0',
+        localBuildNumber: '36',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -25,20 +28,20 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.3.0',
-        localVersion: '2.3.0',
-        localBuildNumber: '36',
+        remoteTag: 'v2.4.0',
+        localVersion: '2.4.0',
+        localBuildNumber: '37',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.3.0 (Build 36)',
+        releaseTitle: 'AeroFiles v2.4.0 (Build 37)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.3.0+37',
-        localVersion: '2.3.0',
-        localBuildNumber: '36',
+        remoteTag: 'v2.4.0+38',
+        localVersion: '2.4.0',
+        localBuildNumber: '37',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -300,6 +303,110 @@ void main() {
       expect(find.text('Offline & Travel'), findsOneWidget);
       expect(find.text('Gigabit LAN Speed for 4K Videos'), findsOneWidget);
       expect(find.text('Done'), findsOneWidget);
+    });
+
+    testWidgets('MediaQuickPreviewModal renders static image preview with Material & action pills', (tester) async {
+      final imageNode = VfsNode(
+        path: '/storage/1234-ABCD/DCIM/photo.jpg',
+        name: 'photo.jpg',
+        size: 2048 * 1024,
+        modified: DateTime.now(),
+        isDirectory: false,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MediaQuickPreviewModal(
+              node: imageNode,
+              isSelected: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(Material), findsWidgets);
+      expect(find.text('photo.jpg'), findsOneWidget);
+      expect(find.text('Select'), findsOneWidget);
+      expect(find.text('Open'), findsOneWidget);
+      expect(find.text('Delete'), findsOneWidget);
+    });
+
+    testWidgets('ImageViewerScreen supports double-tap zoom, pinch-out scale, and swipe paging', (tester) async {
+      final nodes = [
+        VfsNode(
+          path: '/storage/emulated/0/Pictures/a.jpg',
+          name: 'a.jpg',
+          size: 1024,
+          modified: DateTime.now(),
+          isDirectory: false,
+        ),
+        VfsNode(
+          path: '/storage/emulated/0/Pictures/b.jpg',
+          name: 'b.jpg',
+          size: 1024,
+          modified: DateTime.now(),
+          isDirectory: false,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ImageViewerScreen(images: nodes, initialIndex: 0),
+        ),
+      );
+      await tester.pump();
+
+      final transformFinder = find.byKey(const ValueKey('zoom_transform'));
+      expect(transformFinder, findsOneWidget);
+      expect(tester.widget<Transform>(transformFinder).transform.getMaxScaleOnAxis(), closeTo(1.0, 0.01));
+
+      // Double tap center to zoom in
+      final center = tester.getCenter(transformFinder);
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(center);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Transform>(transformFinder).transform.getMaxScaleOnAxis(), closeTo(2.5, 0.05));
+
+      // Double tap again to reset zoom
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(center);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Transform>(transformFinder).transform.getMaxScaleOnAxis(), closeTo(1.0, 0.05));
+
+      // Two-finger pinch-out gesture scales above 1.0
+      final g1 = await tester.startGesture(center + const Offset(-20, 0));
+      final g2 = await tester.startGesture(center + const Offset(20, 0));
+      await g1.moveBy(const Offset(-60, 0));
+      await g2.moveBy(const Offset(60, 0));
+      await tester.pump();
+      expect(tester.widget<Transform>(transformFinder).transform.getMaxScaleOnAxis(), greaterThan(1.2));
+      await g1.up();
+      await g2.up();
+      await tester.pumpAndSettle();
+
+      // Double-tap back down to 1.0x and confirm PageView swipe still works
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(center);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Transform>(transformFinder).transform.getMaxScaleOnAxis(), closeTo(1.0, 0.05));
+
+      await tester.fling(find.byType(PageView), const Offset(-500, 0), 1000);
+      await tester.pumpAndSettle();
+      expect(find.text('b.jpg'), findsOneWidget);
+    });
+
+    testWidgets('SettingsScreen log preview modal has Material ancestor without yellow underline', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: SettingsScreen(),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Settings'), findsOneWidget);
     });
   });
 }

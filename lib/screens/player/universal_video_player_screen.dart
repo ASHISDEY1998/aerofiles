@@ -56,7 +56,9 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   StreamSubscription? _completedSubscription;
   StreamSubscription? _positionSubscription;
   StreamSubscription? _videoParamsSubscription;
+  StreamSubscription? _errorSubscription;
   bool _isSwitchingVideo = false;
+  String? _playbackError;
   bool _hasDeletedAny = false;
   bool _hasModifiedAny = false;
 
@@ -116,6 +118,16 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _mediaService.openMedia(_currentPlaybackUri);
     _startHideTimer();
     _checkSavedPlaybackPosition();
+
+    _errorSubscription = _mediaService.player.stream.error.listen((err) {
+      if (mounted && err.trim().isNotEmpty) {
+        LogService.instance.error('PLAYER', 'Playback error for "$_currentTitle": $err');
+        setState(() {
+          _playbackError = err;
+          _showControls = true;
+        });
+      }
+    });
 
     // Auto-pause when Bluetooth audio disconnects or call arrives (AudioFocus loss / Noisy)
     _mediaService.onAudioFocusInterrupted = () {
@@ -282,6 +294,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _currentIndex = index;
       _currentTitle = node.name;
       _isSwitchingVideo = true;
+      _playbackError = null;
       _showResumeBanner = false;
       _scale = 1.0;
       _panOffset = Offset.zero;
@@ -779,6 +792,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _completedSubscription?.cancel();
     _positionSubscription?.cancel();
     _videoParamsSubscription?.cancel();
+    _errorSubscription?.cancel();
     _resumeBannerTimer?.cancel();
     _seekRippleTimer?.cancel();
 
@@ -1376,6 +1390,67 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 child: CupertinoActivityIndicator(
                   radius: 20,
                   color: AppleColors.systemBlue,
+                ),
+              ),
+
+            // Friendly error banner if video stream fails to open (e.g. unsupported codec or disconnected USB)
+            if (_playbackError != null && !_isSwitchingVideo)
+              Center(
+                child: Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 32),
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: const Color(0xE61C1C1E),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: Colors.white24, width: 0.8),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(CupertinoIcons.exclamationmark_triangle_fill, color: AppleColors.systemOrange, size: 36),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Unable to Play Video',
+                        style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold, decoration: TextDecoration.none),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _playbackError!,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white70, fontSize: 12, decoration: TextDecoration.none),
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            color: AppleColors.systemBlue,
+                            borderRadius: BorderRadius.circular(12),
+                            onPressed: () {
+                              setState(() => _playbackError = null);
+                              _mediaService.openMedia(_currentPlaybackUri);
+                            },
+                            child: const Text('Retry', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                          ),
+                          const SizedBox(width: 10),
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            color: Colors.white12,
+                            borderRadius: BorderRadius.circular(12),
+                            onPressed: () {
+                              if (_playlist.isNotEmpty && _currentIndex >= 0 && _currentIndex < _playlist.length) {
+                                FileOperationService.instance.openWith(_playlist[_currentIndex]);
+                              }
+                            },
+                            child: const Text('Open With...', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
 

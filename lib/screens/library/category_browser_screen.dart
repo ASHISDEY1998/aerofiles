@@ -17,6 +17,7 @@ import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/apple_card.dart';
 import '../../widgets/file_tile.dart';
+import '../../widgets/media_quick_preview_modal.dart';
 import '../common/destination_picker_screen.dart';
 import '../player/image_viewer_screen.dart';
 import '../player/universal_audio_player_screen.dart';
@@ -236,7 +237,10 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       _toggleSelection(node);
       return;
     }
+    await _openNode(node);
+  }
 
+  Future<void> _openNode(VfsNode node) async {
     if (node.isVideo) {
       final videoItems = _displayItems.where((e) => e.isVideo).toList();
       final index = videoItems.indexWhere((e) => e.path == node.path);
@@ -294,6 +298,52 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
         await OpenFilex.open(node.path);
       } catch (_) {}
     }
+  }
+
+  Future<void> _handleNodeLongPress(VfsNode node) async {
+    HapticFeedback.mediumImpact();
+    if (node.isImage || node.isVideo) {
+      final isSelected = _selectedPaths.contains(node.path);
+      final action = await MediaQuickPreviewModal.show(
+        context,
+        node: node,
+        vfs: widget.localVfs,
+        isSelected: isSelected,
+      );
+      if (!mounted || action == null) return;
+      switch (action) {
+        case MediaQuickPreviewAction.toggleSelect:
+          setState(() {
+            if (!_isSelectionMode) {
+              _isSelectionMode = true;
+              _selectedPaths.add(node.path);
+            } else {
+              _toggleSelection(node);
+            }
+          });
+          break;
+        case MediaQuickPreviewAction.openFullscreen:
+          await _openNode(node);
+          break;
+        case MediaQuickPreviewAction.delete:
+          setState(() {
+            _selectedPaths.clear();
+            _selectedPaths.add(node.path);
+          });
+          await _handleBatchDelete();
+          break;
+      }
+      return;
+    }
+
+    setState(() {
+      if (!_isSelectionMode) {
+        _isSelectionMode = true;
+        _selectedPaths.add(node.path);
+      } else {
+        _toggleSelection(node);
+      }
+    });
   }
 
   void _showSortMenu() {
@@ -1638,17 +1688,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
                                   isSelected: isSelected,
                                   vfs: widget.localVfs,
                                   onTap: () => _handleNodeTap(node),
-                                  onLongPress: () {
-                                    HapticFeedback.mediumImpact();
-                                    setState(() {
-                                      if (!_isSelectionMode) {
-                                        _isSelectionMode = true;
-                                        _selectedPaths.add(node.path);
-                                      } else {
-                                        _toggleSelection(node);
-                                      }
-                                    });
-                                  },
+                                  onLongPress: () => _handleNodeLongPress(node),
                                 );
                               },
                             )
@@ -1666,17 +1706,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
                                   isSelected: isSelected,
                                   vfs: widget.localVfs,
                                   onTap: () => _handleNodeTap(node),
-                                  onLongPress: () {
-                                    HapticFeedback.mediumImpact();
-                                    setState(() {
-                                      if (!_isSelectionMode) {
-                                        _isSelectionMode = true;
-                                        _selectedPaths.add(node.path);
-                                      } else {
-                                        _toggleSelection(node);
-                                      }
-                                    });
-                                  },
+                                  onLongPress: () => _handleNodeLongPress(node),
                                   onMenuPressed: () => _showSingleNodeOptions(node),
                                 );
                               },
