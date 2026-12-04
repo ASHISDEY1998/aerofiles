@@ -105,6 +105,11 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   bool _showRightSeekRipple = false;
   Timer? _seekRippleTimer;
 
+  // Compact elevated toast (positioned cleanly above timeline bar)
+  String? _statusToastMessage;
+  bool _statusToastIsTrash = true;
+  Timer? _statusToastTimer;
+
   @override
   void initState() {
     super.initState();
@@ -738,25 +743,12 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       LogService.instance.info('PLAYER', 'Successfully deleted "${node.name}" from storage');
 
       if (mounted) {
-        final messenger = ScaffoldMessenger.of(context);
-        messenger.removeCurrentSnackBar();
-        messenger.showSnackBar(
-          SnackBar(
-            backgroundColor: AppleColors.darkCard,
-            behavior: SnackBarBehavior.floating,
-            dismissDirection: DismissDirection.down,
-            duration: const Duration(seconds: 4),
-            content: Text(
-              moveToTrash
-                  ? '"${node.name}" moved to Recycle Bin'
-                  : '"${node.name}" permanently deleted',
-              style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-            ),
-          ),
+        _showCompactPlayerToast(
+          moveToTrash
+              ? 'Moved "${node.name}" to Recycle Bin'
+              : 'Deleted "${node.name}" permanently',
+          isTrash: moveToTrash,
         );
-        Timer(const Duration(seconds: 4), () {
-          messenger.hideCurrentSnackBar();
-        });
       }
 
       // Remove from playlist
@@ -795,6 +787,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _errorSubscription?.cancel();
     _resumeBannerTimer?.cancel();
     _seekRippleTimer?.cancel();
+    _statusToastTimer?.cancel();
 
     _mediaService.onMediaNext = null;
     _mediaService.onMediaPrevious = null;
@@ -827,6 +820,19 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         if (mounted) setState(() => _showResumeBanner = false);
       });
     }
+  }
+
+  void _showCompactPlayerToast(String message, {bool isTrash = true}) {
+    _statusToastTimer?.cancel();
+    setState(() {
+      _statusToastMessage = message;
+      _statusToastIsTrash = isTrash;
+    });
+    _statusToastTimer = Timer(const Duration(milliseconds: 2800), () {
+      if (mounted) {
+        setState(() => _statusToastMessage = null);
+      }
+    });
   }
 
   void _resumeFromSavedPosition() {
@@ -2112,6 +2118,66 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 ),
               ),
             ],
+
+            // Compact elevated pill toast — stays cleanly above the timeline bar
+            if (_statusToastMessage != null)
+              AnimatedPositioned(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                bottom: MediaQuery.of(context).padding.bottom + (_showControls ? 116 : 44),
+                left: 24,
+                right: 24,
+                child: IgnorePointer(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 320),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xDD1C1C1E),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: Colors.white24, width: 0.7),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.45),
+                              blurRadius: 14,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _statusToastIsTrash
+                                  ? CupertinoIcons.trash_fill
+                                  : CupertinoIcons.checkmark_circle_fill,
+                              size: 14,
+                              color: _statusToastIsTrash
+                                  ? AppleColors.systemOrange
+                                  : AppleColors.systemRed,
+                            ),
+                            const SizedBox(width: 7),
+                            Flexible(
+                              child: Text(
+                                _statusToastMessage!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  decoration: TextDecoration.none,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
       ),

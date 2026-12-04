@@ -18,6 +18,7 @@ import '../../theme/apple_theme.dart';
 import '../../widgets/apple_card.dart';
 import '../../widgets/file_tile.dart';
 import '../../widgets/media_quick_preview_modal.dart';
+import '../common/archive_unpack_dialog.dart';
 import '../common/destination_picker_screen.dart';
 import '../player/image_viewer_screen.dart';
 import '../player/universal_audio_player_screen.dart';
@@ -293,10 +294,28 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       if (deleted == true && mounted) {
         _refreshCategory(folderHint: p.dirname(node.path));
       }
+    } else if (node.isArchive) {
+      await _openArchiveUnpack(node);
     } else {
       try {
         await OpenFilex.open(node.path);
       } catch (_) {}
+    }
+  }
+
+  Future<void> _openArchiveUnpack(VfsNode node) async {
+    final outcome = await ArchiveUnpackSheet.show(
+      context,
+      archiveNode: node,
+      sourceVfs: widget.localVfs,
+      localVfs: widget.localVfs,
+    );
+    if (outcome != null && outcome.success && mounted) {
+      setState(() {
+        _isSelectionMode = false;
+        _selectedPaths.clear();
+      });
+      _refreshCategory(folderHint: p.dirname(node.path));
     }
   }
 
@@ -972,6 +991,28 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
                   Flexible(
                     child: Text(
                       'Open with...',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (node.isArchive)
+            CupertinoActionSheetAction(
+              onPressed: () {
+                Navigator.pop(ctx);
+                _openArchiveUnpack(node);
+              },
+              child: const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(CupertinoIcons.archivebox_fill, size: 18, color: AppleColors.systemIndigo),
+                  SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      'Unpack / Extract...',
+                      style: TextStyle(color: AppleColors.systemIndigo),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
@@ -1743,6 +1784,14 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
                           label: 'Open with',
                           enabled: true,
                           onTap: () => FileOperationService.instance.openWith(_selectedNodes.first),
+                          isDark: isDark,
+                        ),
+                      if (_selectedNodes.length == 1 && _selectedNodes.first.isArchive)
+                        _toolbarButton(
+                          icon: CupertinoIcons.archivebox_fill,
+                          label: 'Unpack',
+                          enabled: true,
+                          onTap: () => _openArchiveUnpack(_selectedNodes.first),
                           isDark: isDark,
                         ),
                       if (_selectedNodes.length == 1 && _selectedNodes.first.isVideo)

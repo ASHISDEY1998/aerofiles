@@ -1,12 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:archive/archive_io.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:aerofiles/models/usb_drive_info.dart';
 import 'package:aerofiles/models/vfs_node.dart';
+import 'package:aerofiles/services/archive_service.dart';
 import 'package:aerofiles/services/security/biometric_service.dart';
 import 'package:aerofiles/services/settings_service.dart';
 import 'package:aerofiles/services/app_update_service.dart';
 import 'package:aerofiles/services/media/video_editor_service.dart';
+import 'package:aerofiles/services/vfs/local_vfs.dart';
+import 'package:aerofiles/screens/common/archive_unpack_dialog.dart';
 import 'package:aerofiles/screens/player/image_viewer_screen.dart';
 import 'package:aerofiles/screens/player/video_render_progress_dialog.dart';
 import 'package:aerofiles/screens/player/video_merge_dialog.dart';
@@ -16,11 +23,11 @@ import 'package:aerofiles/widgets/media_quick_preview_modal.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.4.0 > v2.3.0', () {
+    test('Detects newer remote version v2.5.0 > v2.4.0', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.4.0',
-        localVersion: '2.3.0',
-        localBuildNumber: '36',
+        remoteTag: 'v2.5.0',
+        localVersion: '2.4.0',
+        localBuildNumber: '37',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -28,20 +35,20 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.4.0',
-        localVersion: '2.4.0',
-        localBuildNumber: '37',
+        remoteTag: 'v2.5.0',
+        localVersion: '2.5.0',
+        localBuildNumber: '38',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.4.0 (Build 37)',
+        releaseTitle: 'AeroFiles v2.5.0 (Build 38)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.4.0+38',
-        localVersion: '2.4.0',
-        localBuildNumber: '37',
+        remoteTag: 'v2.5.0+39',
+        localVersion: '2.5.0',
+        localBuildNumber: '38',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -407,6 +414,98 @@ void main() {
       );
       await tester.pump();
       expect(find.text('Settings'), findsOneWidget);
+    });
+
+    testWidgets('ArchiveUnpackSheet renders with Material ancestor, location selector & subfolder toggle', (tester) async {
+      late String zipPath;
+      late Directory tempDir;
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('aerofiles_sheet_test_');
+        zipPath = p.join(tempDir.path, 'bundle.zip');
+        final encoder = ZipFileEncoder();
+        encoder.create(zipPath);
+        encoder.addArchiveFile(ArchiveFile.bytes('hello.txt', utf8.encode('hi')));
+        encoder.closeSync();
+      });
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      final archiveNode = VfsNode(
+        path: zipPath,
+        name: 'bundle.zip',
+        size: 1024,
+        modified: DateTime.now(),
+        isDirectory: false,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ArchiveUnpackSheet(
+              archiveNode: archiveNode,
+              localVfs: LocalVfs(),
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 250));
+      });
+      await tester.pump();
+
+      expect(find.byType(Material), findsWidgets);
+      expect(find.text('bundle.zip'), findsOneWidget);
+      expect(find.text('Choose...'), findsOneWidget);
+      expect(find.text('Unpack Here'), findsOneWidget);
+    });
+  });
+
+  group('ArchiveService Extraction Tests', () {
+    test('Detects extensions and suggests clean folder names', () {
+      expect(ArchiveService.isSupportedArchive('photos.zip'), isTrue);
+      expect(ArchiveService.isSupportedArchive('backup.tar.gz'), isTrue);
+      expect(ArchiveService.isSupportedArchive('logs.tgz'), isTrue);
+      expect(ArchiveService.isSupportedArchive('data.tar.xz'), isTrue);
+      expect(ArchiveService.suggestFolderName('photos.zip'), 'photos');
+      expect(ArchiveService.suggestFolderName('backup.tar.gz'), 'backup');
+    });
+
+    test('Inspects and unpacks ZIP archive into user-selected folder', () async {
+      final tempRoot = await Directory.systemTemp.createTemp('aerofiles_zip_test_');
+      addTearDown(() async {
+        if (await tempRoot.exists()) await tempRoot.delete(recursive: true);
+      });
+
+      final zipPath = p.join(tempRoot.path, 'sample_pack.zip');
+      final encoder = ZipFileEncoder();
+      encoder.create(zipPath);
+      encoder.addArchiveFile(ArchiveFile.bytes('hello.txt', utf8.encode('Hello AeroFiles')));
+      encoder.addArchiveFile(ArchiveFile.bytes('sub/nested.txt', utf8.encode('Nested content')));
+      // Zip-Slip entry check
+      encoder.addArchiveFile(ArchiveFile.bytes('../outside.txt', utf8.encode('Blocked traversal')));
+      encoder.closeSync();
+
+      final inspection = await ArchiveService.instance.inspectArchive(zipPath);
+      expect(inspection.isSupported, isTrue);
+      expect(inspection.fileCount, 3);
+
+      final customDest = p.join(tempRoot.path, 'wanted_location');
+      await Directory(customDest).create(recursive: true);
+
+      final result = await ArchiveService.instance.extractArchive(
+        archivePath: zipPath,
+        destinationDir: customDest,
+        createSubfolder: true,
+      );
+
+      expect(result.success, isTrue);
+      expect(result.outputPath, p.join(customDest, 'sample_pack'));
+      expect(File(p.join(result.outputPath, 'hello.txt')).readAsStringSync(), 'Hello AeroFiles');
+      expect(File(p.join(result.outputPath, 'sub', 'nested.txt')).readAsStringSync(), 'Nested content');
+      // Must NOT escape into customDest or tempRoot
+      expect(File(p.join(customDest, 'outside.txt')).existsSync(), isFalse);
+      expect(File(p.join(tempRoot.path, 'outside.txt')).existsSync(), isFalse);
     });
   });
 }

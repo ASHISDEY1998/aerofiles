@@ -2,8 +2,10 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import '../../models/network_connection.dart';
+import '../../models/usb_drive_info.dart';
 import '../../models/vfs_node.dart';
 import '../../services/settings_service.dart';
+import '../../services/usb_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/sftp_vfs.dart';
 import '../../services/vfs/smb_vfs.dart';
@@ -32,6 +34,8 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
   int _selectedTab = 0; // 0: Local Storage, 1: Network Storage
   late VfsProvider _currentVfs;
   late String _currentPath;
+  late String _localRootPath;
+  String _localRootName = 'Main';
   List<VfsNode> _folders = [];
   bool _isLoading = true;
   bool _isReturningTarget = false;
@@ -47,8 +51,10 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
   void initState() {
     super.initState();
     _currentVfs = widget.localVfs;
-    _currentPath = widget.localVfs.rootPath;
+    _localRootPath = widget.localVfs.rootPath;
+    _currentPath = _localRootPath;
     _selectedConnection = _availableConnections.isNotEmpty ? _availableConnections.first : null;
+    UsbService.instance.refresh();
     _loadDirectory();
   }
 
@@ -290,6 +296,80 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
             ),
           ),
 
+          // Quick Local / Downloads / USB Drive location switcher pills
+          if (_selectedTab == 0)
+            ValueListenableBuilder<List<UsbDriveInfo>>(
+              valueListenable: UsbService.instance.usbDrives,
+              builder: (context, drives, _) {
+                return FutureBuilder<String>(
+                  future: widget.localVfs.getDownloadsPath(),
+                  builder: (context, dlSnap) {
+                    final dlPath = dlSnap.data;
+                    final mainRoot = widget.localVfs.rootPath;
+                    final isOnMain = _localRootPath == mainRoot && _currentPath != dlPath;
+                    final isOnDl = dlPath != null && _currentPath.startsWith(dlPath);
+
+                    return SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                      child: Row(
+                        children: [
+                          _locationChip(
+                            icon: CupertinoIcons.device_phone_portrait,
+                            label: 'Main Storage',
+                            selected: isOnMain,
+                            isDark: isDark,
+                            onTap: () {
+                              setState(() {
+                                _localRootPath = mainRoot;
+                                _localRootName = 'Main';
+                                _currentPath = mainRoot;
+                              });
+                              _loadDirectory();
+                            },
+                          ),
+                          if (dlPath != null) ...[
+                            const SizedBox(width: 8),
+                            _locationChip(
+                              icon: CupertinoIcons.arrow_down_circle_fill,
+                              label: 'Downloads',
+                              selected: isOnDl,
+                              isDark: isDark,
+                              onTap: () {
+                                setState(() {
+                                  _localRootPath = mainRoot;
+                                  _localRootName = 'Main';
+                                  _currentPath = dlPath;
+                                });
+                                _loadDirectory();
+                              },
+                            ),
+                          ],
+                          for (final drive in drives) ...[
+                            const SizedBox(width: 8),
+                            _locationChip(
+                              icon: CupertinoIcons.circle_grid_hex_fill,
+                              label: drive.name,
+                              selected: _localRootPath == drive.path,
+                              isDark: isDark,
+                              onTap: () {
+                                setState(() {
+                                  _localRootPath = drive.path;
+                                  _localRootName = drive.name;
+                                  _currentPath = drive.path;
+                                });
+                                _loadDirectory();
+                              },
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+
           // Network Connection Info Bar when on SMB tab
           if (_selectedTab == 1)
             Padding(
@@ -352,7 +432,8 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
           // Breadcrumbs
           BreadcrumbBar(
             currentPath: _currentPath,
-            rootPath: _currentVfs.rootPath,
+            rootPath: _selectedTab == 0 ? _localRootPath : _currentVfs.rootPath,
+            rootName: _selectedTab == 0 ? _localRootName : _currentVfs.displayName,
             onPathSelected: _navigateTo,
           ),
 
@@ -502,6 +583,51 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _locationChip({
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required bool isDark,
+    required VoidCallback onTap,
+  }) {
+    final activeColor = isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected
+              ? activeColor.withValues(alpha: 0.2)
+              : (isDark ? AppleColors.darkCard : AppleColors.lightCard),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected
+                ? activeColor
+                : (isDark ? AppleColors.borderStroke : AppleColors.lightBorderStroke),
+            width: selected ? 1.0 : 0.6,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: selected ? activeColor : AppleColors.systemTeal),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: selected
+                    ? activeColor
+                    : (isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
