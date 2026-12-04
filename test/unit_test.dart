@@ -14,6 +14,7 @@ import 'package:aerofiles/services/app_update_service.dart';
 import 'package:aerofiles/services/media/video_editor_service.dart';
 import 'package:aerofiles/services/vfs/local_vfs.dart';
 import 'package:aerofiles/screens/common/archive_unpack_dialog.dart';
+import 'package:aerofiles/screens/local/directory_browser_screen.dart';
 import 'package:aerofiles/screens/player/image_viewer_screen.dart';
 import 'package:aerofiles/screens/player/video_render_progress_dialog.dart';
 import 'package:aerofiles/screens/player/video_merge_dialog.dart';
@@ -23,11 +24,11 @@ import 'package:aerofiles/widgets/media_quick_preview_modal.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.5.0 > v2.4.0', () {
+    test('Detects newer remote version v2.6.0 > v2.5.0', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.5.0',
-        localVersion: '2.4.0',
-        localBuildNumber: '37',
+        remoteTag: 'v2.6.0',
+        localVersion: '2.5.0',
+        localBuildNumber: '38',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -35,20 +36,20 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.5.0',
-        localVersion: '2.5.0',
-        localBuildNumber: '38',
+        remoteTag: 'v2.6.0',
+        localVersion: '2.6.0',
+        localBuildNumber: '39',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.5.0 (Build 38)',
+        releaseTitle: 'AeroFiles v2.6.0 (Build 39)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.5.0+39',
-        localVersion: '2.5.0',
-        localBuildNumber: '38',
+        remoteTag: 'v2.6.0+40',
+        localVersion: '2.6.0',
+        localBuildNumber: '39',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -506,6 +507,118 @@ void main() {
       // Must NOT escape into customDest or tempRoot
       expect(File(p.join(customDest, 'outside.txt')).existsSync(), isFalse);
       expect(File(p.join(tempRoot.path, 'outside.txt')).existsSync(), isFalse);
+    });
+  });
+
+  group('Quick File Category Filter Tests', () {
+    test('DirectoryBrowserScreen.applyFilters filters videos, photos, ZIP, docs, and audio accurately', () {
+      final now = DateTime.now();
+      final nodes = [
+        VfsNode(path: '/Folder', name: 'Folder', size: 0, isDirectory: true, modified: now),
+        VfsNode(path: '/movie.mkv', name: 'movie.mkv', size: 100, isDirectory: false, modified: now),
+        VfsNode(path: '/photo.jpg', name: 'photo.jpg', size: 100, isDirectory: false, modified: now),
+        VfsNode(path: '/archive.zip', name: 'archive.zip', size: 100, isDirectory: false, modified: now),
+        VfsNode(path: '/report.pdf', name: 'report.pdf', size: 100, isDirectory: false, modified: now),
+        VfsNode(path: '/track.mp3', name: 'track.mp3', size: 100, isDirectory: false, modified: now),
+        VfsNode(path: '/.hidden.mkv', name: '.hidden.mkv', size: 100, isDirectory: false, modified: now),
+      ];
+
+      expect(
+        DirectoryBrowserScreen.applyFilters(nodes, showHiddenFiles: false).length,
+        6,
+      );
+      expect(
+        DirectoryBrowserScreen.applyFilters(
+          nodes,
+          showHiddenFiles: false,
+          categoryFilter: FileCategory.video,
+        ).map((e) => e.name),
+        ['movie.mkv'],
+      );
+      expect(
+        DirectoryBrowserScreen.applyFilters(
+          nodes,
+          showHiddenFiles: false,
+          categoryFilter: FileCategory.image,
+        ).map((e) => e.name),
+        ['photo.jpg'],
+      );
+      expect(
+        DirectoryBrowserScreen.applyFilters(
+          nodes,
+          showHiddenFiles: false,
+          categoryFilter: FileCategory.archive,
+        ).map((e) => e.name),
+        ['archive.zip'],
+      );
+      expect(
+        DirectoryBrowserScreen.applyFilters(
+          nodes,
+          showHiddenFiles: false,
+          categoryFilter: FileCategory.document,
+        ).map((e) => e.name),
+        ['report.pdf'],
+      );
+      expect(
+        DirectoryBrowserScreen.applyFilters(
+          nodes,
+          showHiddenFiles: false,
+          categoryFilter: FileCategory.audio,
+        ).map((e) => e.name),
+        ['track.mp3'],
+      );
+    });
+
+    testWidgets('DirectoryBrowserScreen displays category filter pills and filters files live', (tester) async {
+      late Directory tempDir;
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('aerofiles_filter_ui_');
+        await Directory(p.join(tempDir.path, 'SubFolder')).create();
+        await File(p.join(tempDir.path, 'clip.mp4')).writeAsBytes([1, 2, 3]);
+        await File(p.join(tempDir.path, 'backup.zip')).writeAsBytes([1, 2, 3]);
+        await File(p.join(tempDir.path, 'pic.png')).writeAsBytes([1, 2, 3]);
+        await File(p.join(tempDir.path, 'notes.pdf')).writeAsBytes([1, 2, 3]);
+      });
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DirectoryBrowserScreen(
+            vfs: LocalVfs(),
+            initialPath: tempDir.path,
+            title: 'Filter Test',
+          ),
+        ),
+      );
+      await tester.runAsync(() async {
+        await Future.delayed(const Duration(milliseconds: 250));
+      });
+      await tester.pump();
+
+      expect(find.textContaining('All · 5'), findsOneWidget);
+      expect(find.textContaining('Videos · 1'), findsOneWidget);
+      expect(find.textContaining('Photos · 1'), findsOneWidget);
+      expect(find.textContaining('ZIP · 1'), findsOneWidget);
+      expect(find.textContaining('Docs · 1'), findsOneWidget);
+
+      await tester.tap(find.textContaining('ZIP · 1'));
+      await tester.pump();
+
+      expect(find.text('backup.zip'), findsOneWidget);
+      expect(find.text('clip.mp4'), findsNothing);
+      expect(find.text('pic.png'), findsNothing);
+      expect(find.text('SubFolder'), findsNothing);
+
+      // Tapping active ZIP pill again clears filter back to All
+      await tester.tap(find.textContaining('ZIP · 1'));
+      await tester.pump();
+      expect(find.text('clip.mp4'), findsOneWidget);
+      expect(find.text('SubFolder'), findsOneWidget);
+
+      // Drain ThumbnailService's 4-second timeout timer created by clip.mp4's FileTile
+      await tester.pump(const Duration(seconds: 5));
     });
   });
 }

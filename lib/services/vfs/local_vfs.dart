@@ -167,13 +167,57 @@ class LocalVfs implements VfsProvider {
       final isDir = await FileSystemEntity.isDirectory(sourcePath);
       if (isDir) {
         await _copyDirectory(Directory(sourcePath), Directory(destPath));
-      } else {
+        onProgress?.call(1.0);
+      } else if (onProgress == null) {
         await File(sourcePath).copy(destPath);
+      } else {
+        await _copyFileWithProgress(File(sourcePath), File(destPath), onProgress);
       }
       return true;
     } catch (_) {
       return false;
     }
+  }
+
+  Future<void> _copyFileWithProgress(
+    File source,
+    File dest,
+    void Function(double) onProgress,
+  ) async {
+    final totalBytes = await source.length();
+    if (totalBytes <= 0) {
+      await source.copy(dest.path);
+      onProgress(1.0);
+      return;
+    }
+
+    await dest.parent.create(recursive: true);
+    final sink = dest.openWrite();
+    int copied = 0;
+    int lastNotified = 0;
+    const int notifyStep = 262144; // 256 KB chunks
+
+    try {
+      await for (final chunk in source.openRead()) {
+        sink.add(chunk);
+        copied += chunk.length;
+        if (copied - lastNotified >= notifyStep && copied < totalBytes) {
+          lastNotified = copied;
+          onProgress((copied / totalBytes).clamp(0.0, 0.99));
+        }
+      }
+      await sink.flush();
+    } catch (_) {
+      try {
+        await sink.close();
+      } catch (_) {}
+      if (await dest.exists()) {
+        await dest.delete().catchError((_) => dest);
+      }
+      rethrow;
+    }
+    await sink.close();
+    onProgress(1.0);
   }
 
   Future<void> _copyDirectory(Directory source, Directory destination) async {

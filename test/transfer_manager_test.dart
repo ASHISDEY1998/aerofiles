@@ -1,7 +1,12 @@
+import 'dart:io';
 import 'package:aerofiles/models/network_connection.dart';
+import 'package:aerofiles/screens/transfer/transfer_progress_screen.dart';
 import 'package:aerofiles/services/transfer_manager_service.dart';
+import 'package:aerofiles/services/vfs/local_vfs.dart';
 import 'package:aerofiles/services/vfs/smb_vfs.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   group('TransferTask Model Tests', () {
@@ -264,6 +269,75 @@ void main() {
       expect(t1.status, TransferStatus.pending);
       expect(t1.errorMessage, isNull);
       expect(t2.status, TransferStatus.failed); // unchanged
+    });
+  });
+
+  group('Per-File Live Progress Tests', () {
+    testWidgets('TransferProgressScreen updates single task row live on progressTick', (tester) async {
+      final mgr = TransferManagerService.instance;
+      final task = TransferTask(
+        id: 'live_1',
+        name: 'Movie.mkv',
+        sourcePath: '/src/Movie.mkv',
+        destPath: '/dst/Movie.mkv',
+        totalBytes: 100 * 1024 * 1024, // 100 MB
+        transferredBytes: 0,
+        status: TransferStatus.transferring,
+        isMove: true,
+      );
+
+      mgr.tasks.value = [task];
+      mgr.isTransferring.value = true;
+      addTearDown(() {
+        mgr.tasks.value = [];
+        mgr.isTransferring.value = false;
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: TransferProgressScreen(),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.textContaining('0 B / 100.0 MB • 0%'), findsOneWidget);
+
+      // Simulate mid-transfer chunk progress WITHOUT reassigning mgr.tasks.value
+      task.transferredBytes = 50 * 1024 * 1024;
+      task.speedBytesPerSec = 10 * 1024 * 1024;
+      task.progressTick.value++;
+      await tester.pump();
+
+      expect(find.textContaining('50.0 MB / 100.0 MB • 50% • 10.0 MB/s'), findsOneWidget);
+      final indicator = tester.widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator).last);
+      expect(indicator.value, closeTo(0.5, 0.01));
+    });
+
+    test('LocalVfs.copy invokes onProgress incrementally across chunks', () async {
+      final tempDir = await Directory.systemTemp.createTemp('aerofiles_copy_prog_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      final src = File(p.join(tempDir.path, 'large.bin'));
+      final dst = File(p.join(tempDir.path, 'sub', 'large_copy.bin'));
+      // Write ~1.2 MB so multiple 256 KB progress steps emit
+      final bytes = List<int>.generate(1200 * 1024, (i) => i % 251);
+      await src.writeAsBytes(bytes);
+
+      final progressEvents = <double>[];
+      final ok = await LocalVfs().copy(
+        src.path,
+        dst.path,
+        onProgress: progressEvents.add,
+      );
+
+      expect(ok, isTrue);
+      expect(await dst.exists(), isTrue);
+      expect(await dst.length(), bytes.length);
+      expect(progressEvents.length, greaterThanOrEqualTo(3));
+      expect(progressEvents.any((p) => p > 0.0 && p < 1.0), isTrue);
+      expect(progressEvents.last, 1.0);
     });
   });
 }

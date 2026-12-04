@@ -34,6 +34,10 @@ class TransferTask {
   String? errorMessage;
   double speedBytesPerSec;
 
+  /// Incremented whenever this task's transferred bytes, speed, or status changes
+  /// so individual transfer rows rebuild live without cloning the entire task list.
+  final ValueNotifier<int> progressTick = ValueNotifier<int>(0);
+
   TransferTask({
     required this.id,
     required this.name,
@@ -222,8 +226,12 @@ class TransferManagerService {
 
         current.status = TransferStatus.transferring;
         current.errorMessage = null;
+        current.speedBytesPerSec = 0;
+        _lastBytesSnapshot = current.transferredBytes;
+        _lastSnapshotTime = DateTime.now();
+        current.progressTick.value++;
         tasks.value = List.from(tasks.value);
-        _updateProgressMetrics();
+        _updateProgressMetrics(activeTask: current);
 
         try {
           final success = await _executeTransfer(
@@ -269,6 +277,7 @@ class TransferManagerService {
           }
         }
 
+        current.progressTick.value++;
         tasks.value = List.from(tasks.value);
         _updateProgressMetrics();
       }
@@ -508,7 +517,7 @@ class TransferManagerService {
 
     final now = DateTime.now();
     final elapsedMs = now.difference(_lastSnapshotTime).inMilliseconds;
-    if (elapsedMs >= 250) {
+    if (elapsedMs >= 200 || sent >= total) {
       final bytesDiff = sent - _lastBytesSnapshot;
       if (bytesDiff > 0 && elapsedMs > 0) {
         task.speedBytesPerSec = (bytesDiff / (elapsedMs / 1000.0));
@@ -516,6 +525,7 @@ class TransferManagerService {
       _lastBytesSnapshot = sent;
       _lastSnapshotTime = now;
       _updateProgressMetrics(activeTask: task);
+      task.progressTick.value++;
     }
   }
 
@@ -572,6 +582,7 @@ class TransferManagerService {
     for (final t in tasks.value) {
       if (t.id == id) {
         t.status = TransferStatus.canceled;
+        t.progressTick.value++;
         break;
       }
     }
@@ -590,6 +601,7 @@ class TransferManagerService {
           t.status == TransferStatus.transferring ||
           t.status == TransferStatus.paused) {
         t.status = TransferStatus.canceled;
+        t.progressTick.value++;
       }
     }
     tasks.value = List.from(tasks.value);

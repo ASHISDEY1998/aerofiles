@@ -28,6 +28,14 @@ import '../security/vault_pin_dialog.dart';
 
 enum SortBy { name, date, size, type }
 
+class _CategoryFilterSpec {
+  final FileCategory? category;
+  final String label;
+  final IconData icon;
+
+  const _CategoryFilterSpec(this.category, this.label, this.icon);
+}
+
 class DirectoryBrowserScreen extends StatefulWidget {
   final VfsProvider vfs;
   final String initialPath;
@@ -39,6 +47,27 @@ class DirectoryBrowserScreen extends StatefulWidget {
     required this.initialPath,
     this.title = 'Files',
   });
+
+  /// Applies hidden-file, category, and search query filters cleanly.
+  static List<VfsNode> applyFilters(
+    List<VfsNode> items, {
+    required bool showHiddenFiles,
+    FileCategory? categoryFilter,
+    String searchQuery = '',
+  }) {
+    Iterable<VfsNode> result = items;
+    if (!showHiddenFiles) {
+      result = result.where((e) => !e.name.startsWith('.'));
+    }
+    if (categoryFilter != null) {
+      result = result.where((e) => !e.isDirectory && e.category == categoryFilter);
+    }
+    if (searchQuery.isNotEmpty) {
+      final q = searchQuery.toLowerCase();
+      result = result.where((e) => e.name.toLowerCase().contains(q));
+    }
+    return result.toList();
+  }
 
   @override
   State<DirectoryBrowserScreen> createState() => _DirectoryBrowserScreenState();
@@ -53,6 +82,16 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   bool _showSearch = false;
   SortBy _sortBy = SortBy.name;
   bool _sortAscending = true;
+  FileCategory? _selectedCategoryFilter;
+
+  static const List<_CategoryFilterSpec> _categorySpecs = [
+    _CategoryFilterSpec(null, 'All', CupertinoIcons.square_grid_2x2_fill),
+    _CategoryFilterSpec(FileCategory.video, 'Videos', CupertinoIcons.play_rectangle_fill),
+    _CategoryFilterSpec(FileCategory.image, 'Photos', CupertinoIcons.photo_fill),
+    _CategoryFilterSpec(FileCategory.archive, 'ZIP', CupertinoIcons.archivebox_fill),
+    _CategoryFilterSpec(FileCategory.document, 'Docs', CupertinoIcons.doc_text_fill),
+    _CategoryFilterSpec(FileCategory.audio, 'Audio', CupertinoIcons.music_note),
+  ];
 
   // Multi-select state
   bool _isSelectionMode = false;
@@ -112,6 +151,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       _currentPath = path;
       _searchQuery = '';
       _showSearch = false;
+      _selectedCategoryFilter = null;
       _selectedPaths.clear();
       _isSelectionMode = false;
     });
@@ -148,14 +188,12 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   List<VfsNode> get _filteredAndSortedItems {
-    var result = _items;
-    if (!SettingsService.instance.showHiddenFiles) {
-      result = result.where((e) => !e.name.startsWith('.')).toList();
-    }
-
-    if (_searchQuery.isNotEmpty) {
-      result = result.where((e) => e.name.toLowerCase().contains(_searchQuery.toLowerCase())).toList();
-    }
+    final result = DirectoryBrowserScreen.applyFilters(
+      _items,
+      showHiddenFiles: SettingsService.instance.showHiddenFiles,
+      categoryFilter: _selectedCategoryFilter,
+      searchQuery: _searchQuery,
+    );
 
     result.sort((a, b) {
       if (a.isDirectory && !b.isDirectory) return -1;
@@ -1467,6 +1505,10 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
               onPathSelected: (targetPath) => _navigateTo(targetPath, recordHistory: true),
             ),
 
+            // Quick Category Filter Strip
+            if (!_isLoading && _errorMessage == null)
+              _buildCategoryFilterBar(isDark),
+
           // Content
           Expanded(
             child: _isLoading
@@ -1513,11 +1555,49 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                       )
                     : displayedItems.isEmpty
                         ? Center(
-                            child: Text(
-                              'This folder is empty',
-                              style: TextStyle(
-                                color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                              ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _selectedCategoryFilter != null
+                                      ? _categorySpecs
+                                          .firstWhere((s) => s.category == _selectedCategoryFilter)
+                                          .icon
+                                      : CupertinoIcons.folder,
+                                  size: 44,
+                                  color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  _selectedCategoryFilter != null
+                                      ? 'No ${_categorySpecs.firstWhere((s) => s.category == _selectedCategoryFilter).label.toLowerCase()} in this folder'
+                                      : (_searchQuery.isNotEmpty
+                                          ? 'No matching files for "$_searchQuery"'
+                                          : 'This folder is empty'),
+                                  style: TextStyle(
+                                    color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
+                                  ),
+                                ),
+                                if (_selectedCategoryFilter != null || _searchQuery.isNotEmpty) ...[
+                                  const SizedBox(height: 12),
+                                  CupertinoButton(
+                                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                                    onPressed: () {
+                                      setState(() {
+                                        _selectedCategoryFilter = null;
+                                        _searchQuery = '';
+                                      });
+                                    },
+                                    child: Text(
+                                      'Show All Files',
+                                      style: TextStyle(
+                                        color: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                           )
                         : _isGrid
@@ -1663,6 +1743,108 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   ),
 );
 }
+
+  Widget _buildCategoryFilterBar(bool isDark) {
+    final visibleItems = SettingsService.instance.showHiddenFiles
+        ? _items
+        : _items.where((e) => !e.name.startsWith('.')).toList();
+
+    final counts = <FileCategory, int>{};
+    for (final item in visibleItems) {
+      if (!item.isDirectory) {
+        counts[item.category] = (counts[item.category] ?? 0) + 1;
+      }
+    }
+
+    final activeBg = isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight;
+    final inactiveBg = isDark ? AppleColors.darkCard : AppleColors.lightCard;
+    final borderColor = isDark ? AppleColors.borderStroke : AppleColors.lightBorderStroke;
+
+    return SizedBox(
+      height: 44,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        itemCount: _categorySpecs.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final spec = _categorySpecs[index];
+          final isSelected = _selectedCategoryFilter == spec.category;
+          final count = spec.category == null
+              ? visibleItems.length
+              : (counts[spec.category] ?? 0);
+
+          final iconColor = isSelected
+              ? Colors.white
+              : _categoryAccentColor(spec.category, isDark);
+          final labelColor = isSelected
+              ? Colors.white
+              : (isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight);
+
+          return Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: () {
+                setState(() {
+                  if (spec.category != null && isSelected) {
+                    _selectedCategoryFilter = null;
+                  } else {
+                    _selectedCategoryFilter = spec.category;
+                  }
+                });
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                decoration: BoxDecoration(
+                  color: isSelected ? activeBg : inactiveBg,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: isSelected ? activeBg : borderColor,
+                    width: 1,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(spec.icon, size: 14, color: iconColor),
+                    const SizedBox(width: 6),
+                    Text(
+                      count > 0 ? '${spec.label} · $count' : spec.label,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                        color: labelColor,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Color _categoryAccentColor(FileCategory? category, bool isDark) {
+    switch (category) {
+      case FileCategory.video:
+        return AppleColors.catVideos;
+      case FileCategory.image:
+        return AppleColors.catImages;
+      case FileCategory.archive:
+        return AppleColors.systemOrange;
+      case FileCategory.document:
+        return AppleColors.catDocs;
+      case FileCategory.audio:
+        return AppleColors.systemPurple;
+      default:
+        return isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight;
+    }
+  }
 
   Widget _toolbarButton({
     required IconData icon,

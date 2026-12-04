@@ -431,155 +431,160 @@ class TransferProgressScreen extends StatelessWidget {
   Widget _buildTaskTile(BuildContext context, TransferTask task, bool isDark) {
     final icon = _getFileIcon(task.name, task.isDirectory);
     final iconColor = _getIconColor(task.name, task.isDirectory, isDark);
-
     final mgr = TransferManagerService.instance;
-    Widget trailingWidget;
-    switch (task.status) {
-      case TransferStatus.completed:
-        trailingWidget = const Icon(
-          CupertinoIcons.checkmark_circle_fill,
-          color: AppleColors.systemGreen,
-          size: 24,
-        );
-        break;
-      case TransferStatus.transferring:
-        trailingWidget = const SizedBox(
-          width: 20,
-          height: 20,
-          child: CupertinoActivityIndicator(radius: 9),
-        );
-        break;
-      case TransferStatus.paused:
-        trailingWidget = IconButton(
-          icon: const Icon(
-            CupertinoIcons.arrow_clockwise_circle_fill,
-            color: AppleColors.systemOrange,
-            size: 24,
-          ),
-          onPressed: () => mgr.retryTask(task.id),
-          tooltip: 'Resume',
-        );
-        break;
-      case TransferStatus.failed:
-        trailingWidget = IconButton(
-          icon: const Icon(
-            CupertinoIcons.arrow_clockwise_circle_fill,
-            color: AppleColors.systemRed,
-            size: 24,
-          ),
-          onPressed: () => mgr.retryTask(task.id),
-          tooltip: 'Retry',
-        );
-        break;
-      case TransferStatus.canceled:
-        trailingWidget = const Icon(
-          CupertinoIcons.minus_circle_fill,
-          color: Colors.grey,
-          size: 24,
-        );
-        break;
-      case TransferStatus.pending:
-        trailingWidget = const Icon(
-          CupertinoIcons.clock,
-          color: Colors.grey,
-          size: 20,
-        );
-        break;
-    }
 
-    String subtitleText;
-    switch (task.status) {
-      case TransferStatus.transferring:
-        final pct = (task.progress * 100).toInt();
-        final spd = task.formattedSpeed;
-        subtitleText = spd.isNotEmpty
-            ? '${task.formattedTransferred} / ${task.formattedTotalSize} • $pct% • $spd'
-            : '${task.formattedTransferred} / ${task.formattedTotalSize} • $pct%';
-        break;
-      case TransferStatus.completed:
-        subtitleText = '${task.formattedTotalSize} • ${task.isMove ? "Moved" : "Copied"}';
-        break;
-      case TransferStatus.paused:
-        subtitleText = task.errorMessage ?? 'Paused (network offline)';
-        break;
-      case TransferStatus.failed:
-        subtitleText = task.errorMessage ?? 'Transfer failed';
-        break;
-      case TransferStatus.canceled:
-        subtitleText = 'Transfer canceled';
-        break;
-      case TransferStatus.pending:
-        subtitleText = 'Waiting in queue • ${task.formattedTotalSize}';
-        break;
-    }
+    return ValueListenableBuilder<int>(
+      valueListenable: task.progressTick,
+      builder: (context, _, _) {
+        Widget trailingWidget;
+        switch (task.status) {
+          case TransferStatus.completed:
+            trailingWidget = const Icon(
+              CupertinoIcons.checkmark_circle_fill,
+              color: AppleColors.systemGreen,
+              size: 24,
+            );
+            break;
+          case TransferStatus.transferring:
+            trailingWidget = const SizedBox(
+              width: 20,
+              height: 20,
+              child: CupertinoActivityIndicator(radius: 9),
+            );
+            break;
+          case TransferStatus.paused:
+            trailingWidget = IconButton(
+              icon: const Icon(
+                CupertinoIcons.arrow_clockwise_circle_fill,
+                color: AppleColors.systemOrange,
+                size: 24,
+              ),
+              onPressed: () => mgr.retryTask(task.id),
+              tooltip: 'Resume',
+            );
+            break;
+          case TransferStatus.failed:
+            trailingWidget = IconButton(
+              icon: const Icon(
+                CupertinoIcons.arrow_clockwise_circle_fill,
+                color: AppleColors.systemRed,
+                size: 24,
+              ),
+              onPressed: () => mgr.retryTask(task.id),
+              tooltip: 'Retry',
+            );
+            break;
+          case TransferStatus.canceled:
+            trailingWidget = const Icon(
+              CupertinoIcons.minus_circle_fill,
+              color: Colors.grey,
+              size: 24,
+            );
+            break;
+          case TransferStatus.pending:
+            trailingWidget = const Icon(
+              CupertinoIcons.clock,
+              color: Colors.grey,
+              size: 20,
+            );
+            break;
+        }
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: iconColor.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, color: iconColor, size: 24),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  task.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight,
-                  ),
+        String subtitleText;
+        switch (task.status) {
+          case TransferStatus.transferring:
+            final pct = (task.progress * 100).toInt();
+            final spd = task.formattedSpeed;
+            subtitleText = spd.isNotEmpty
+                ? '${task.formattedTransferred} / ${task.formattedTotalSize} • $pct% • $spd'
+                : '${task.formattedTransferred} / ${task.formattedTotalSize} • $pct%';
+            break;
+          case TransferStatus.completed:
+            subtitleText = '${task.formattedTotalSize} • ${task.isMove ? "Moved" : "Copied"}';
+            break;
+          case TransferStatus.paused:
+            subtitleText = task.errorMessage ?? 'Paused (network offline)';
+            break;
+          case TransferStatus.failed:
+            subtitleText = task.errorMessage ?? 'Transfer failed';
+            break;
+          case TransferStatus.canceled:
+            subtitleText = 'Transfer canceled';
+            break;
+          case TransferStatus.pending:
+            subtitleText = 'Waiting in queue • ${task.formattedTotalSize}';
+            break;
+        }
+
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: iconColor.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  subtitleText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: task.status == TransferStatus.failed
-                        ? AppleColors.systemRed
-                        : (task.status == TransferStatus.paused
-                            ? AppleColors.systemOrange
-                            : (isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight)),
-                  ),
-                ),
-                if (task.status == TransferStatus.transferring || task.status == TransferStatus.paused) ...[
-                  const SizedBox(height: 6),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(3),
-                    child: LinearProgressIndicator(
-                      value: task.progress,
-                      minHeight: 4,
-                      backgroundColor: isDark ? Colors.white12 : Colors.black12,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        task.status == TransferStatus.paused
-                            ? AppleColors.systemOrange
-                            : (isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight),
+                child: Icon(icon, color: iconColor, size: 24),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      task.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight,
                       ),
                     ),
-                  ),
-                ],
-              ],
-            ),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitleText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: task.status == TransferStatus.failed
+                            ? AppleColors.systemRed
+                            : (task.status == TransferStatus.paused
+                                ? AppleColors.systemOrange
+                                : (isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight)),
+                      ),
+                    ),
+                    if (task.status == TransferStatus.transferring || task.status == TransferStatus.paused) ...[
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(3),
+                        child: LinearProgressIndicator(
+                          value: task.progress,
+                          minHeight: 4,
+                          backgroundColor: isDark ? Colors.white12 : Colors.black12,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            task.status == TransferStatus.paused
+                                ? AppleColors.systemOrange
+                                : (isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              trailingWidget,
+            ],
           ),
-          const SizedBox(width: 10),
-          trailingWidget,
-        ],
-      ),
+        );
+      },
     );
   }
 }
