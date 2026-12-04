@@ -11,11 +11,13 @@ import '../../services/file_operation_service.dart';
 import '../../services/log_service.dart';
 import '../../services/media/media_player_service.dart';
 import '../../services/media/playback_history_service.dart';
+import '../../services/recycle_bin_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 import 'video_trim_screen.dart';
 
 class UniversalVideoPlayerScreen extends StatefulWidget {
@@ -99,16 +101,12 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   int _savedResumeSeconds = 0;
   bool _showResumeBanner = false;
   Timer? _resumeBannerTimer;
+  Offset _resumeDragOffset = Offset.zero;
 
   // Quick Double-Tap Seek (±10s)
   bool _showLeftSeekRipple = false;
   bool _showRightSeekRipple = false;
   Timer? _seekRippleTimer;
-
-  // Compact elevated toast (positioned cleanly above timeline bar)
-  String? _statusToastMessage;
-  bool _statusToastIsTrash = true;
-  Timer? _statusToastTimer;
 
   @override
   void initState() {
@@ -140,19 +138,10 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         setState(() {
           _showControls = true;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Row(
-              children: [
-                Icon(CupertinoIcons.phone_down_fill, color: AppleColors.systemOrange, size: 18),
-                SizedBox(width: 10),
-                Text('Playback paused (Call / Audio redirected)'),
-              ],
-            ),
-            duration: const Duration(seconds: 4),
-            backgroundColor: AppleColors.darkCard,
-            behavior: SnackBarBehavior.floating,
-          ),
+        _showPlayerToast(
+          'Playback paused (Call / Audio redirected)',
+          tone: AeroToastTone.warning,
+          icon: CupertinoIcons.phone_down_fill,
         );
       }
     };
@@ -495,31 +484,10 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     final isAeroLink = widget.vfs is AeroLinkVfs || _currentPlaybackUri.contains('/aerolink/stream');
 
     if (isAeroLink) {
-      final messenger = ScaffoldMessenger.of(context);
-      messenger.removeCurrentSnackBar();
-      messenger.showSnackBar(
-        SnackBar(
-          backgroundColor: AppleColors.darkCard,
-          behavior: SnackBarBehavior.floating,
-          dismissDirection: DismissDirection.down,
-          duration: const Duration(seconds: 4),
-          content: const Row(
-            children: [
-              Icon(CupertinoIcons.exclamationmark_circle, color: AppleColors.systemOrange, size: 20),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Cannot modify remote files. AeroLink storage is read-only.',
-                  style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-                ),
-              ),
-            ],
-          ),
-        ),
+      _showPlayerToast(
+        'Cannot modify remote files. AeroLink storage is read-only.',
+        tone: AeroToastTone.warning,
       );
-      Timer(const Duration(seconds: 4), () {
-        messenger.hideCurrentSnackBar();
-      });
       return;
     }
 
@@ -739,38 +707,74 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
 
     try {
       final vfsProvider = widget.vfs ?? LocalVfs();
+      if (moveToTrash) {
+        RecycleBinService.instance.clearRecentlyTrashed();
+      }
       await vfsProvider.delete(node.path, moveToTrash: moveToTrash);
       LogService.instance.info('PLAYER', 'Successfully deleted "${node.name}" from storage');
 
-      if (mounted) {
-        _showCompactPlayerToast(
-          moveToTrash
-              ? 'Moved "${node.name}" to Recycle Bin'
-              : 'Deleted "${node.name}" permanently',
-          isTrash: moveToTrash,
-        );
-      }
-
-      // Remove from playlist
-      _playlist.removeAt(_currentIndex);
+      final deletedIndex = _currentIndex;
+      _playlist.removeAt(deletedIndex);
 
       if (_playlist.isEmpty) {
-        // No videos left in folder/playlist, exit back to directory browser
         if (mounted) {
+          final navContext = Navigator.of(context).context;
           Navigator.pop(context, true);
+          if (navContext.mounted) {
+            AeroToast.show(
+              navContext,
+              message: moveToTrash
+                  ? 'Moved "${node.name}" to Recycle Bin'
+                  : 'Deleted "${node.name}" permanently',
+              tone: moveToTrash ? AeroToastTone.trash : AeroToastTone.error,
+              actionLabel: moveToTrash ? 'Undo' : null,
+              onAction: moveToTrash
+                  ? () async {
+                      final restored = await RecycleBinService.instance.restoreRecentlyTrashed();
+                      if (navContext.mounted) {
+                        AeroToast.show(
+                          navContext,
+                          message: restored > 0 ? 'Restored "${node.name}"' : 'Could not restore video',
+                          tone: restored > 0 ? AeroToastTone.success : AeroToastTone.error,
+                        );
+                      }
+                    }
+                  : null,
+            );
+          }
         }
       } else {
-        // Play next video (or previous if it was the last video in the list)
         if (_currentIndex >= _playlist.length) {
           _currentIndex = _playlist.length - 1;
         }
         await _playVideoAtIndex(_currentIndex);
+        if (mounted) {
+          _showPlayerToast(
+            moveToTrash
+                ? 'Moved "${node.name}" to Recycle Bin'
+                : 'Deleted "${node.name}" permanently',
+            tone: moveToTrash ? AeroToastTone.trash : AeroToastTone.error,
+            actionLabel: moveToTrash ? 'Undo' : null,
+            onAction: moveToTrash
+                ? () async {
+                    final restored = await RecycleBinService.instance.restoreRecentlyTrashed();
+                    if (mounted && restored > 0) {
+                      final insertAt = deletedIndex.clamp(0, _playlist.length);
+                      _playlist.insert(insertAt, node);
+                      await _mediaService.stop();
+                      await _playVideoAtIndex(insertAt);
+                      if (mounted) {
+                        _showPlayerToast('Restored "${node.name}"', tone: AeroToastTone.success);
+                      }
+                    }
+                  }
+                : null,
+          );
+        }
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to delete video: $e')),
-        );
+        _showPlayerToast('Failed to delete video: $e', tone: AeroToastTone.error);
       }
     }
   }
@@ -787,7 +791,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _errorSubscription?.cancel();
     _resumeBannerTimer?.cancel();
     _seekRippleTimer?.cancel();
-    _statusToastTimer?.cancel();
 
     _mediaService.onMediaNext = null;
     _mediaService.onMediaPrevious = null;
@@ -813,6 +816,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     if (saved > 15 && mounted) {
       setState(() {
         _savedResumeSeconds = saved;
+        _resumeDragOffset = Offset.zero;
         _showResumeBanner = true;
       });
       _resumeBannerTimer?.cancel();
@@ -822,17 +826,27 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     }
   }
 
-  void _showCompactPlayerToast(String message, {bool isTrash = true}) {
-    _statusToastTimer?.cancel();
-    setState(() {
-      _statusToastMessage = message;
-      _statusToastIsTrash = isTrash;
-    });
-    _statusToastTimer = Timer(const Duration(milliseconds: 2800), () {
-      if (mounted) {
-        setState(() => _statusToastMessage = null);
-      }
-    });
+  /// Displays player notifications near the top so they never obscure the
+  /// bottom timeline scrubber or the Resume Playback floating banner.
+  void _showPlayerToast(
+    String message, {
+    AeroToastTone tone = AeroToastTone.info,
+    IconData? icon,
+    String? actionLabel,
+    VoidCallback? onAction,
+  }) {
+    if (!mounted) return;
+    final topPad = MediaQuery.of(context).padding.top;
+    AeroToast.show(
+      context,
+      message: message,
+      tone: tone,
+      icon: icon,
+      actionLabel: actionLabel,
+      onAction: onAction,
+      position: AeroToastPosition.top,
+      topOffset: topPad + (_showControls ? 68 : 18),
+    );
   }
 
   void _resumeFromSavedPosition() {
@@ -916,9 +930,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       const channel = MethodChannel('com.aerofiles.app/storage');
       final entered = await channel.invokeMethod<bool>('enterPipMode');
       if (entered != true && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('PiP mode not supported on this device')),
-        );
+        _showPlayerToast('PiP mode not supported on this device', tone: AeroToastTone.warning);
       }
     } catch (e) {
       debugPrint('enterPipMode error: $e');
@@ -1136,8 +1148,9 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         if (!mounted) return;
 
         if (subs.isEmpty) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('No subtitle files (.srt, .vtt, .ass) found in this folder')),
+          _showPlayerToast(
+            'No subtitle files (.srt, .vtt, .ass) found in this folder',
+            tone: AeroToastTone.info,
           );
           return;
         }
@@ -1152,8 +1165,9 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 onPressed: () {
                   _mediaService.setSubtitleTrack(SubtitleTrack.uri(f.path, title: p.basename(f.path)));
                   Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Loaded subtitle: ${p.basename(f.path)}')),
+                  _showPlayerToast(
+                    'Loaded subtitle: ${p.basename(f.path)}',
+                    tone: AeroToastTone.success,
                   );
                 },
                 child: Text(p.basename(f.path)),
@@ -1597,7 +1611,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 ),
               ),
 
-            // Resume Playback Floating Banner (Positioned smoothly above bottom controls to avoid top header overlap)
+            // Resume Playback Floating Banner (Positioned cleanly above bottom controls, swipe right/down to close)
             if (_showResumeBanner && _savedResumeSeconds > 0)
               AnimatedPositioned(
                 duration: const Duration(milliseconds: 250),
@@ -1608,68 +1622,96 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 left: 20,
                 right: 20,
                 child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 480),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      decoration: BoxDecoration(
-                        color: const Color(0xE61C1C1E),
-                        borderRadius: BorderRadius.circular(16),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Colors.black54,
-                            blurRadius: 16,
-                            offset: Offset(0, 4),
+                  child: Transform.translate(
+                    offset: _resumeDragOffset,
+                    child: GestureDetector(
+                      onPanUpdate: (details) {
+                        setState(() {
+                          _resumeDragOffset = Offset(
+                            (_resumeDragOffset.dx + details.delta.dx).clamp(0.0, 260.0),
+                            (_resumeDragOffset.dy + details.delta.dy).clamp(0.0, 120.0),
+                          );
+                        });
+                      },
+                      onPanEnd: (details) {
+                        final vx = details.velocity.pixelsPerSecond.dx;
+                        final vy = details.velocity.pixelsPerSecond.dy;
+                        if (_resumeDragOffset.dx > 52 ||
+                            _resumeDragOffset.dy > 28 ||
+                            vx > 320 ||
+                            vy > 240) {
+                          setState(() {
+                            _resumeDragOffset = Offset.zero;
+                          });
+                          _dismissResumeBanner();
+                        } else {
+                          setState(() => _resumeDragOffset = Offset.zero);
+                        }
+                      },
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 480),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xE61C1C1E),
+                            borderRadius: BorderRadius.circular(16),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Colors.black54,
+                                blurRadius: 16,
+                                offset: Offset(0, 4),
+                              ),
+                            ],
+                            border: Border.all(color: Colors.white24, width: 0.8),
                           ),
-                        ],
-                        border: Border.all(color: Colors.white24, width: 0.8),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(CupertinoIcons.play_circle_fill, color: AppleColors.systemBlue, size: 28),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Text(
-                                  'Resume Playback',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                          child: Row(
+                            children: [
+                              const Icon(CupertinoIcons.play_circle_fill, color: AppleColors.systemBlue, size: 28),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Text(
+                                      'Resume Playback',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Resume from ${_formatDuration(Duration(seconds: _savedResumeSeconds))}?',
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                Text(
-                                  'Resume from ${_formatDuration(Duration(seconds: _savedResumeSeconds))}?',
-                                  style: const TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 12,
-                                  ),
+                              ),
+                              TextButton(
+                                onPressed: _resumeFromSavedPosition,
+                                style: TextButton.styleFrom(
+                                  backgroundColor: AppleColors.systemBlue,
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                                 ),
-                              ],
-                            ),
+                                child: const Text('Resume', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                              ),
+                              const SizedBox(width: 8),
+                              IconButton(
+                                icon: const Icon(CupertinoIcons.xmark, color: Colors.white54, size: 18),
+                                tooltip: 'Dismiss',
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(),
+                                onPressed: _dismissResumeBanner,
+                              ),
+                            ],
                           ),
-                          TextButton(
-                            onPressed: _resumeFromSavedPosition,
-                            style: TextButton.styleFrom(
-                              backgroundColor: AppleColors.systemBlue,
-                              foregroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                            ),
-                            child: const Text('Resume', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                          ),
-                          const SizedBox(width: 8),
-                          IconButton(
-                            icon: const Icon(CupertinoIcons.xmark, color: Colors.white54, size: 18),
-                            tooltip: 'Dismiss',
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(),
-                            onPressed: _dismissResumeBanner,
-                          ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
@@ -2118,66 +2160,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 ),
               ),
             ],
-
-            // Compact elevated pill toast — stays cleanly above the timeline bar
-            if (_statusToastMessage != null)
-              AnimatedPositioned(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                bottom: MediaQuery.of(context).padding.bottom + (_showControls ? 116 : 44),
-                left: 24,
-                right: 24,
-                child: IgnorePointer(
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 320),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xDD1C1C1E),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: Colors.white24, width: 0.7),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.45),
-                              blurRadius: 14,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              _statusToastIsTrash
-                                  ? CupertinoIcons.trash_fill
-                                  : CupertinoIcons.checkmark_circle_fill,
-                              size: 14,
-                              color: _statusToastIsTrash
-                                  ? AppleColors.systemOrange
-                                  : AppleColors.systemRed,
-                            ),
-                            const SizedBox(width: 7),
-                            Flexible(
-                              child: Text(
-                                _statusToastMessage!,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w500,
-                                  decoration: TextDecoration.none,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
           ],
         ),
       ),

@@ -12,6 +12,7 @@ import '../../services/vfs/smb_vfs.dart';
 import '../../services/vfs/webdav_vfs.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 import '../../widgets/breadcrumb_bar.dart';
 
 class DestinationPickerScreen extends StatefulWidget {
@@ -139,8 +140,10 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to connect to ${conn.name}: $e')),
+        AeroToast.show(
+          context,
+          message: 'Failed to connect to ${conn.name}: $e',
+          tone: AeroToastTone.error,
         );
       }
     }
@@ -177,8 +180,10 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
 
   void _showCreateFolderDialog() {
     if (_selectedTab == 1 && _currentPath.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select a storage drive first to create a folder.')),
+      AeroToast.show(
+        context,
+        message: 'Please select a storage drive first to create a folder.',
+        tone: AeroToastTone.warning,
       );
       return;
     }

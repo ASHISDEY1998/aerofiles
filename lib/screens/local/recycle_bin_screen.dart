@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
 
 class RecycleBinScreen extends StatefulWidget {
@@ -130,8 +131,10 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
                             final success = await widget.recycleBinService.restore(item);
                             if (!context.mounted) return;
                             setState(() {});
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(success ? 'Restored to original location' : 'Failed to restore')),
+                            AeroToast.show(
+                              context,
+                              message: success ? 'Restored to original location' : 'Failed to restore',
+                              tone: success ? AeroToastTone.success : AeroToastTone.error,
                             );
                           },
                         ),

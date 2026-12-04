@@ -14,6 +14,7 @@ import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 import '../../widgets/breadcrumb_bar.dart';
 import '../../widgets/file_tile.dart';
 import '../../widgets/media_quick_preview_modal.dart';
@@ -267,19 +268,10 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       });
       await _loadDirectory();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Row(
-              children: [
-                Icon(CupertinoIcons.checkmark_circle_fill, color: AppleColors.systemGreen, size: 20),
-                SizedBox(width: 10),
-                Text('Video trimmed successfully'),
-              ],
-            ),
-            backgroundColor: AppleColors.darkElevated,
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 3),
-          ),
+        AeroToast.show(
+          context,
+          message: 'Video trimmed successfully',
+          tone: AeroToastTone.success,
         );
       }
     }
@@ -513,31 +505,11 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   bool get _isReadOnly => widget.vfs is AeroLinkVfs;
 
   void _showReadOnlyAlert() {
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.removeCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        backgroundColor: AppleColors.darkCard,
-        behavior: SnackBarBehavior.floating,
-        dismissDirection: DismissDirection.down,
-        duration: const Duration(seconds: 4),
-        content: const Row(
-          children: [
-            Icon(CupertinoIcons.exclamationmark_circle, color: AppleColors.systemOrange, size: 20),
-            SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'Cannot modify remote files. AeroLink storage is read-only.',
-                style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-              ),
-            ),
-          ],
-        ),
-      ),
+    AeroToast.show(
+      context,
+      message: 'Cannot modify remote files. AeroLink storage is read-only.',
+      tone: AeroToastTone.warning,
     );
-    Timer(const Duration(seconds: 4), () {
-      messenger.hideCurrentSnackBar();
-    });
   }
 
   void _showCreateFolderDialog() {
@@ -781,53 +753,30 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       _isSelectionMode = false;
     });
     if (mounted) {
-      final messenger = ScaffoldMessenger.of(context);
-      messenger.removeCurrentSnackBar();
-      messenger.showSnackBar(
-        SnackBar(
-          backgroundColor: AppleColors.darkCard,
-          behavior: SnackBarBehavior.floating,
-          dismissDirection: DismissDirection.down,
-          duration: const Duration(seconds: 4),
-          content: Text(
-            moveToTrash
-                ? (selected.length == 1
-                    ? '"${selected.first.name}" moved to Recycle Bin'
-                    : '${selected.length} items moved to Recycle Bin')
-                : '${selected.length} items permanently deleted',
-            style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-          ),
-          action: moveToTrash
-              ? SnackBarAction(
-                  label: 'Undo',
-                  textColor: AppleColors.systemBlue,
-                  onPressed: () async {
-                    final count = await RecycleBinService.instance.restoreRecentlyTrashed();
-                    if (mounted) {
-                      _loadDirectory();
-                      final undoMessenger = ScaffoldMessenger.of(context);
-                      undoMessenger.removeCurrentSnackBar();
-                      undoMessenger.showSnackBar(
-                        SnackBar(
-                          backgroundColor: AppleColors.darkCard,
-                          behavior: SnackBarBehavior.floating,
-                          dismissDirection: DismissDirection.down,
-                          duration: const Duration(seconds: 2),
-                          content: Text(
-                            '$count item${count == 1 ? '' : 's'} restored',
-                            style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-                          ),
-                        ),
-                      );
-                    }
-                  },
-                )
-              : null,
-        ),
+      AeroToast.show(
+        context,
+        message: moveToTrash
+            ? (selected.length == 1
+                ? '"${selected.first.name}" moved to Recycle Bin'
+                : '${selected.length} items moved to Recycle Bin')
+            : '${selected.length} items permanently deleted',
+        tone: moveToTrash ? AeroToastTone.trash : AeroToastTone.error,
+        actionLabel: moveToTrash ? 'Undo' : null,
+        onAction: moveToTrash
+            ? () async {
+                final count = await RecycleBinService.instance.restoreRecentlyTrashed();
+                if (mounted) {
+                  _loadDirectory();
+                  AeroToast.show(
+                    context,
+                    message: '$count item${count == 1 ? '' : 's'} restored',
+                    tone: AeroToastTone.success,
+                    duration: const Duration(seconds: 2),
+                  );
+                }
+              }
+            : null,
       );
-      Timer(const Duration(seconds: 4), () {
-        messenger.hideCurrentSnackBar();
-      });
     }
   }
 
@@ -873,16 +822,12 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
         _selectedPaths.clear();
       });
       _loadDirectory();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            success
-                ? 'Moved ${nodes.length} ${nodes.length == 1 ? "file" : "files"} to Safe Vault'
-                : 'Some files could not be moved to Safe Vault',
-          ),
-          backgroundColor: AppleColors.darkElevated,
-          behavior: SnackBarBehavior.floating,
-        ),
+      AeroToast.show(
+        context,
+        message: success
+            ? 'Moved ${nodes.length} ${nodes.length == 1 ? "file" : "files"} to Safe Vault'
+            : 'Some files could not be moved to Safe Vault',
+        tone: success ? AeroToastTone.success : AeroToastTone.warning,
       );
     }
   }
@@ -893,15 +838,11 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     FileOperationService.instance.clipboardItems = List.from(_selectedNodes);
     FileOperationService.instance.isClipboardCut = false;
     FileOperationService.instance.clipboardSourceVfs = widget.vfs;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Copied $count item${count == 1 ? '' : 's'} to clipboard'),
-        duration: const Duration(seconds: 2),
-        backgroundColor: Theme.of(context).brightness == Brightness.dark
-            ? AppleColors.darkCard
-            : AppleColors.lightCard,
-        behavior: SnackBarBehavior.floating,
-      ),
+    AeroToast.show(
+      context,
+      message: 'Copied $count item${count == 1 ? '' : 's'} to clipboard',
+      tone: AeroToastTone.info,
+      duration: const Duration(seconds: 2),
     );
   }
 
@@ -911,15 +852,11 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     FileOperationService.instance.clipboardItems = List.from(_selectedNodes);
     FileOperationService.instance.isClipboardCut = true;
     FileOperationService.instance.clipboardSourceVfs = widget.vfs;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Cut $count item${count == 1 ? '' : 's'} to clipboard'),
-        duration: const Duration(seconds: 2),
-        backgroundColor: Theme.of(context).brightness == Brightness.dark
-            ? AppleColors.darkCard
-            : AppleColors.lightCard,
-        behavior: SnackBarBehavior.floating,
-      ),
+    AeroToast.show(
+      context,
+      message: 'Cut $count item${count == 1 ? '' : 's'} to clipboard',
+      tone: AeroToastTone.info,
+      duration: const Duration(seconds: 2),
     );
   }
 
@@ -934,7 +871,6 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
 
     final isCut = FileOperationService.instance.isClipboardCut;
     final sourceVfs = FileOperationService.instance.clipboardSourceVfs ?? widget.vfs;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     final resolvedItems = await FileOperationService.instance.resolveConflicts(
       context: context,
@@ -946,29 +882,21 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     if (resolvedItems == null || !mounted) return;
     if (resolvedItems.isEmpty) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Existing items skipped. Nothing pasted.'),
-            duration: Duration(seconds: 2),
-          ),
+        AeroToast.show(
+          context,
+          message: 'Existing items skipped. Nothing pasted.',
+          tone: AeroToastTone.info,
+          duration: const Duration(seconds: 2),
         );
       }
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const CupertinoActivityIndicator(radius: 8),
-            const SizedBox(width: 12),
-            Text('Pasting ${resolvedItems.length} item${resolvedItems.length == 1 ? '' : 's'}...'),
-          ],
-        ),
-        duration: const Duration(seconds: 2),
-        backgroundColor: isDark ? AppleColors.darkCard : AppleColors.lightCard,
-        behavior: SnackBarBehavior.floating,
-      ),
+    AeroToast.show(
+      context,
+      message: 'Pasting ${resolvedItems.length} item${resolvedItems.length == 1 ? '' : 's'}...',
+      tone: AeroToastTone.info,
+      duration: const Duration(seconds: 2),
     );
 
     bool ok = false;
@@ -993,15 +921,13 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
 
     if (mounted) {
       _loadDirectory();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(ok
-              ? 'Successfully pasted ${resolvedItems.length} item${resolvedItems.length == 1 ? '' : 's'}'
-              : 'Failed to paste some items'),
-          duration: const Duration(seconds: 3),
-          backgroundColor: isDark ? AppleColors.darkCard : AppleColors.lightCard,
-          behavior: SnackBarBehavior.floating,
-        ),
+      AeroToast.show(
+        context,
+        message: ok
+            ? 'Successfully pasted ${resolvedItems.length} item${resolvedItems.length == 1 ? '' : 's'}'
+            : 'Failed to paste some items',
+        tone: ok ? AeroToastTone.success : AeroToastTone.warning,
+        duration: const Duration(seconds: 3),
       );
     }
   }
@@ -1037,11 +963,11 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       if (resolvedItems == null || !mounted) return;
       if (resolvedItems.isEmpty) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Existing files skipped. Nothing to transfer.'),
-              duration: Duration(seconds: 2),
-            ),
+          AeroToast.show(
+            context,
+            message: 'Existing files skipped. Nothing to transfer.',
+            tone: AeroToastTone.info,
+            duration: const Duration(seconds: 2),
           );
         }
         return;
@@ -1052,11 +978,11 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
         _isSelectionMode = false;
       });
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('${isMove ? "Moving" : "Copying"} ${resolvedItems.length} items to ${targetVfs.displayName}...'),
-          duration: const Duration(seconds: 3),
-        ),
+      AeroToast.show(
+        context,
+        message: '${isMove ? "Moving" : "Copying"} ${resolvedItems.length} items to ${targetVfs.displayName}...',
+        tone: AeroToastTone.info,
+        duration: const Duration(seconds: 3),
       );
 
       await TransferManagerService.instance.startTransfer(

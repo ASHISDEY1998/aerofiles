@@ -15,6 +15,7 @@ import '../../services/transfer_manager_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
 import '../../widgets/file_tile.dart';
 import '../../widgets/media_quick_preview_modal.dart';
@@ -445,19 +446,11 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
         _isSelectionMode = false;
       });
       _refreshCategory(folderHint: p.dirname(node.path));
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Row(
-            children: [
-              Icon(CupertinoIcons.checkmark_circle_fill, color: AppleColors.systemGreen, size: 20),
-              SizedBox(width: 10),
-              Text('Video trimmed successfully'),
-            ],
-          ),
-          backgroundColor: AppleColors.darkElevated,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 3),
-        ),
+      AeroToast.show(
+        context,
+        message: 'Video trimmed successfully',
+        tone: AeroToastTone.success,
+        duration: const Duration(seconds: 3),
       );
     }
   }
@@ -749,71 +742,38 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
     });
 
     if (mounted) {
-      final messenger = ScaffoldMessenger.of(context);
-      messenger.removeCurrentSnackBar();
       if (moveToTrash) {
-        messenger.showSnackBar(
-          SnackBar(
-            backgroundColor: AppleColors.darkCard,
-            behavior: SnackBarBehavior.floating,
-            dismissDirection: DismissDirection.down,
-            duration: const Duration(seconds: 4),
-            content: Text(
-              '${selected.length} item${selected.length == 1 ? '' : 's'} moved to Recycle Bin',
-              style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-            ),
-            action: SnackBarAction(
-              label: 'Undo',
-              textColor: AppleColors.systemBlue,
-              onPressed: () async {
-                final restored = await RecycleBinService.instance.restoreRecentlyTrashed();
-                if (mounted && restored > 0) {
-                  final existing = <VfsNode>[];
-                  for (final item in widget.items) {
-                    if (await File(item.path).exists()) {
-                      existing.add(item);
-                    }
-                  }
-                  setState(() => _currentItems = existing);
-                  if (!mounted) return;
-                  final undoMessenger = ScaffoldMessenger.of(context);
-                  undoMessenger.removeCurrentSnackBar();
-                  undoMessenger.showSnackBar(
-                    SnackBar(
-                      backgroundColor: AppleColors.darkCard,
-                      behavior: SnackBarBehavior.floating,
-                      dismissDirection: DismissDirection.down,
-                      content: Text(
-                        'Restored $restored item${restored == 1 ? '' : 's'}',
-                        style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-                      ),
-                      duration: const Duration(seconds: 2),
-                    ),
-                  );
+        AeroToast.show(
+          context,
+          message: '${selected.length} item${selected.length == 1 ? '' : 's'} moved to Recycle Bin',
+          tone: AeroToastTone.trash,
+          actionLabel: 'Undo',
+          onAction: () async {
+            final restored = await RecycleBinService.instance.restoreRecentlyTrashed();
+            if (mounted && restored > 0) {
+              final existing = <VfsNode>[];
+              for (final item in widget.items) {
+                if (await File(item.path).exists()) {
+                  existing.add(item);
                 }
-              },
-            ),
-          ),
+              }
+              setState(() => _currentItems = existing);
+              if (!mounted) return;
+              AeroToast.show(
+                context,
+                message: 'Restored $restored item${restored == 1 ? '' : 's'}',
+                tone: AeroToastTone.success,
+                duration: const Duration(seconds: 2),
+              );
+            }
+          },
         );
-        Timer(const Duration(seconds: 4), () {
-          messenger.hideCurrentSnackBar();
-        });
       } else {
-        messenger.showSnackBar(
-          SnackBar(
-            backgroundColor: AppleColors.darkCard,
-            behavior: SnackBarBehavior.floating,
-            dismissDirection: DismissDirection.down,
-            duration: const Duration(seconds: 4),
-            content: Text(
-              '${selected.length} items permanently deleted',
-              style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-            ),
-          ),
+        AeroToast.show(
+          context,
+          message: '${selected.length} items permanently deleted',
+          tone: AeroToastTone.error,
         );
-        Timer(const Duration(seconds: 4), () {
-          messenger.hideCurrentSnackBar();
-        });
       }
     }
   }
@@ -865,16 +825,12 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
           _selectedFolderGroup = null;
         }
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            success
-                ? 'Moved ${nodes.length} ${nodes.length == 1 ? "file" : "files"} to Safe Vault'
-                : 'Some files could not be moved to Safe Vault',
-          ),
-          backgroundColor: AppleColors.darkElevated,
-          behavior: SnackBarBehavior.floating,
-        ),
+      AeroToast.show(
+        context,
+        message: success
+            ? 'Moved ${nodes.length} ${nodes.length == 1 ? "file" : "files"} to Safe Vault'
+            : 'Some files could not be moved to Safe Vault',
+        tone: success ? AeroToastTone.success : AeroToastTone.warning,
       );
     }
   }
@@ -912,11 +868,11 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
 
     if (resolvedItems.isEmpty) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Existing files skipped. Nothing to transfer.'),
-            duration: Duration(seconds: 2),
-          ),
+        AeroToast.show(
+          context,
+          message: 'Existing files skipped. Nothing to transfer.',
+          tone: AeroToastTone.info,
+          duration: const Duration(seconds: 2),
         );
       }
       return;
@@ -931,13 +887,11 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       _isSelectionMode = false;
     });
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          '${isMove ? "Moving" : "Copying"} ${resolvedItems.length} items to ${targetVfs.displayName}...',
-        ),
-        duration: const Duration(seconds: 3),
-      ),
+    AeroToast.show(
+      context,
+      message: '${isMove ? "Moving" : "Copying"} ${resolvedItems.length} items to ${targetVfs.displayName}...',
+      tone: AeroToastTone.info,
+      duration: const Duration(seconds: 3),
     );
 
     await TransferManagerService.instance.startTransfer(

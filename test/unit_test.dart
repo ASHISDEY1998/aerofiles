@@ -20,15 +20,16 @@ import 'package:aerofiles/screens/player/video_render_progress_dialog.dart';
 import 'package:aerofiles/screens/player/video_merge_dialog.dart';
 import 'package:aerofiles/screens/network/aerolink_about_sheet.dart';
 import 'package:aerofiles/screens/settings/settings_screen.dart';
+import 'package:aerofiles/widgets/aero_toast.dart';
 import 'package:aerofiles/widgets/media_quick_preview_modal.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.6.0 > v2.5.0', () {
+    test('Detects newer remote version v2.6.1 > v2.6.0', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.6.0',
-        localVersion: '2.5.0',
-        localBuildNumber: '38',
+        remoteTag: 'v2.6.1',
+        localVersion: '2.6.0',
+        localBuildNumber: '39',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -36,20 +37,20 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.6.0',
-        localVersion: '2.6.0',
-        localBuildNumber: '39',
+        remoteTag: 'v2.6.1',
+        localVersion: '2.6.1',
+        localBuildNumber: '40',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.6.0 (Build 39)',
+        releaseTitle: 'AeroFiles v2.6.1 (Build 40)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.6.0+40',
-        localVersion: '2.6.0',
-        localBuildNumber: '39',
+        remoteTag: 'v2.6.1+41',
+        localVersion: '2.6.1',
+        localBuildNumber: '40',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -619,6 +620,120 @@ void main() {
 
       // Drain ThumbnailService's 4-second timeout timer created by clip.mp4's FileTile
       await tester.pump(const Duration(seconds: 5));
+    });
+  });
+
+  group('AeroToast Standard Notification Tests', () {
+    testWidgets('Renders trailing Undo action pill and invokes callback', (tester) async {
+      bool undoTapped = false;
+      addTearDown(AeroToast.dismiss);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () {
+                  AeroToast.show(
+                    context,
+                    message: '"clip.mp4" moved to Recycle Bin',
+                    tone: AeroToastTone.trash,
+                    actionLabel: 'Undo',
+                    onAction: () => undoTapped = true,
+                  );
+                },
+                child: const Text('Trigger'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Trigger'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('"clip.mp4" moved to Recycle Bin'), findsOneWidget);
+      expect(find.text('Undo'), findsOneWidget);
+
+      await tester.tap(find.text('Undo'));
+      await tester.pump();
+
+      expect(undoTapped, isTrue);
+      expect(find.text('"clip.mp4" moved to Recycle Bin'), findsNothing);
+    });
+
+    testWidgets('Dragging toast to the right dismisses it cleanly', (tester) async {
+      addTearDown(AeroToast.dismiss);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () {
+                  AeroToast.show(
+                    context,
+                    message: 'Swipe right test',
+                    tone: AeroToastTone.info,
+                  );
+                },
+                child: const Text('Show Right'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Show Right'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('Swipe right test'), findsOneWidget);
+
+      await tester.drag(find.byType(AeroToastCard), const Offset(110, 0));
+      await tester.pump();
+
+      expect(find.text('Swipe right test'), findsNothing);
+    });
+
+    testWidgets('Dragging toast downward (bottom) dismisses it cleanly', (tester) async {
+      addTearDown(AeroToast.dismiss);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () {
+                  AeroToast.show(
+                    context,
+                    message: 'Swipe down test',
+                    tone: AeroToastTone.trash,
+                    position: AeroToastPosition.top,
+                    topOffset: 68,
+                  );
+                },
+                child: const Text('Show Down'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Show Down'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final cardFinder = find.byType(AeroToastCard);
+      expect(cardFinder, findsOneWidget);
+      // Confirm top placement renders near top of viewport (never overlapping bottom Resume banner)
+      expect(tester.getTopLeft(cardFinder).dy, lessThan(150));
+
+      await tester.drag(cardFinder, const Offset(0, 60));
+      await tester.pump();
+
+      expect(find.text('Swipe down test'), findsNothing);
     });
   });
 }

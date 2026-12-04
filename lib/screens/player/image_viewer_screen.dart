@@ -12,6 +12,7 @@ import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 
 class ImageViewerScreen extends StatefulWidget {
   final List<VfsNode> images;
@@ -59,31 +60,13 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
     final currentImage = _imageList[_currentIndex];
 
     if (_isReadOnly) {
-      final messenger = ScaffoldMessenger.of(context);
-      messenger.removeCurrentSnackBar();
-      messenger.showSnackBar(
-        SnackBar(
-          backgroundColor: AppleColors.darkCard,
-          behavior: SnackBarBehavior.floating,
-          dismissDirection: DismissDirection.down,
-          duration: const Duration(seconds: 4),
-          content: const Row(
-            children: [
-              Icon(CupertinoIcons.exclamationmark_circle, color: AppleColors.systemOrange, size: 20),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Cannot modify remote files. AeroLink storage is read-only.',
-                  style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-                ),
-              ),
-            ],
-          ),
-        ),
+      AeroToast.show(
+        context,
+        message: 'Cannot modify remote files. AeroLink storage is read-only.',
+        tone: AeroToastTone.warning,
+        position: AeroToastPosition.top,
+        topOffset: MediaQuery.of(context).padding.top + 64,
       );
-      Timer(const Duration(seconds: 4), () {
-        messenger.hideCurrentSnackBar();
-      });
       return;
     }
 
@@ -300,49 +283,95 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
 
     try {
       final vfsProvider = widget.vfs ?? LocalVfs();
+      if (moveToTrash) {
+        RecycleBinService.instance.clearRecentlyTrashed();
+      }
       await vfsProvider.delete(node.path, moveToTrash: moveToTrash);
       await RecycleBinService.notifyMediaScanner(node.path);
       LogService.instance.info('IMAGE', 'Successfully deleted "${node.name}" from storage');
 
-      if (mounted) {
-        final messenger = ScaffoldMessenger.of(context);
-        messenger.removeCurrentSnackBar();
-        messenger.showSnackBar(
-          SnackBar(
-            backgroundColor: AppleColors.darkCard,
-            behavior: SnackBarBehavior.floating,
-            dismissDirection: DismissDirection.down,
-            duration: const Duration(seconds: 4),
-            content: Text(
-              moveToTrash
+      final deletedIndex = _currentIndex;
+      final remainingEmpty = _imageList.length <= 1;
+
+      if (remainingEmpty) {
+        if (mounted) {
+          final navContext = Navigator.of(context).context;
+          _imageList.removeAt(deletedIndex);
+          Navigator.pop(context, true);
+          if (navContext.mounted) {
+            AeroToast.show(
+              navContext,
+              message: moveToTrash
                   ? '"${node.name}" moved to Recycle Bin'
                   : '"${node.name}" permanently deleted',
-              style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-            ),
-          ),
-        );
-        Timer(const Duration(seconds: 4), () {
-          messenger.hideCurrentSnackBar();
-        });
+              tone: moveToTrash ? AeroToastTone.trash : AeroToastTone.error,
+              actionLabel: moveToTrash ? 'Undo' : null,
+              onAction: moveToTrash
+                  ? () async {
+                      final restored = await RecycleBinService.instance.restoreRecentlyTrashed();
+                      if (navContext.mounted) {
+                        AeroToast.show(
+                          navContext,
+                          message: restored > 0 ? 'Restored "${node.name}"' : 'Failed to restore image',
+                          tone: restored > 0 ? AeroToastTone.success : AeroToastTone.error,
+                        );
+                      }
+                    }
+                  : null,
+            );
+          }
+        }
+        return;
       }
 
       setState(() {
-        _imageList.removeAt(_currentIndex);
-        if (_imageList.isEmpty) {
-          Navigator.pop(context, true);
-        } else {
-          _currentIndex = _currentIndex.clamp(0, _imageList.length - 1);
-          _pageController.jumpToPage(_currentIndex);
-        }
+        _imageList.removeAt(deletedIndex);
+        _currentIndex = _currentIndex.clamp(0, _imageList.length - 1);
+        _pageController.jumpToPage(_currentIndex);
       });
+
+      if (mounted) {
+        final topPad = MediaQuery.of(context).padding.top;
+        AeroToast.show(
+          context,
+          message: moveToTrash
+              ? '"${node.name}" moved to Recycle Bin'
+              : '"${node.name}" permanently deleted',
+          tone: moveToTrash ? AeroToastTone.trash : AeroToastTone.error,
+          position: AeroToastPosition.top,
+          topOffset: topPad + 64,
+          actionLabel: moveToTrash ? 'Undo' : null,
+          onAction: moveToTrash
+              ? () async {
+                  final restored = await RecycleBinService.instance.restoreRecentlyTrashed();
+                  if (mounted && restored > 0) {
+                    final insertAt = deletedIndex.clamp(0, _imageList.length);
+                    setState(() {
+                      _imageList.insert(insertAt, node);
+                      _currentIndex = insertAt;
+                    });
+                    _pageController.jumpToPage(insertAt);
+                    AeroToast.show(
+                      context,
+                      message: 'Restored "${node.name}"',
+                      tone: AeroToastTone.success,
+                      position: AeroToastPosition.top,
+                      topOffset: MediaQuery.of(context).padding.top + 64,
+                    );
+                  }
+                }
+              : null,
+        );
+      }
     } catch (e) {
       LogService.instance.error('IMAGE', 'Failed to delete image: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: AppleColors.darkCard,
-            content: Text('Error deleting image: $e'),
-          ),
+        AeroToast.show(
+          context,
+          message: 'Error deleting image: $e',
+          tone: AeroToastTone.error,
+          position: AeroToastPosition.top,
+          topOffset: MediaQuery.of(context).padding.top + 64,
         );
       }
     }

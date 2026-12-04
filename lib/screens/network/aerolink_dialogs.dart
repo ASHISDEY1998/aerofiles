@@ -7,6 +7,7 @@ import '../../models/aerolink_models.dart';
 import '../../services/network/aerolink_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 
 class AeroLinkPairDialog extends StatefulWidget {
   final AeroLinkDevice device;
@@ -552,8 +553,11 @@ class _AeroLinkSharesSheetState extends State<AeroLinkSharesSheet> {
                               color: isDark ? const Color(0xFF2C2C2E) : const Color(0xFFE5E5EA),
                               onPressed: () {
                                 Clipboard.setData(ClipboardData(text: pin));
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text('PIN copied to clipboard'), duration: Duration(seconds: 2)),
+                                AeroToast.show(
+                                  context,
+                                  message: 'PIN copied to clipboard',
+                                  tone: AeroToastTone.success,
+                                  duration: const Duration(seconds: 2),
                                 );
                               },
                               child: Row(

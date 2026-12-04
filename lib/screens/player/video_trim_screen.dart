@@ -7,6 +7,7 @@ import '../../models/vfs_node.dart';
 import '../../services/media/video_editor_service.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 import 'video_render_progress_dialog.dart';
 
 class VideoTrimScreen extends StatefulWidget {
@@ -182,13 +183,11 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
   }
 
   void _showToast(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: AppleColors.darkElevated,
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 3),
-      ),
+    AeroToast.show(
+      context,
+      message: message,
+      tone: AeroToastTone.warning,
+      duration: const Duration(seconds: 3),
     );
   }
 

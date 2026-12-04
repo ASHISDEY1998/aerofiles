@@ -13,6 +13,7 @@ import '../../services/security/biometric_service.dart';
 import '../../services/security/safe_vault_service.dart';
 import '../../services/settings_service.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 import '../security/safe_vault_screen.dart';
 import '../security/vault_pin_dialog.dart';
 import 'legal_screen.dart';
@@ -41,8 +42,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } else if (info != null) {
       AppUpdateService.instance.showUpToDateDialog(context, info.currentVersion);
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not reach update server. Check your network.')),
+      AeroToast.show(
+        context,
+        message: 'Could not reach update server. Check your network.',
+        tone: AeroToastTone.warning,
       );
     }
   }
@@ -385,8 +388,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             final canAuth = await BiometricService.instance.canAuthenticate();
                             if (!canAuth && val) {
                               if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text('No biometrics or device PIN configured on this device')),
+                                AeroToast.show(
+                                  context,
+                                  message: 'No biometrics or device PIN configured on this device',
+                                  tone: AeroToastTone.warning,
                                 );
                               }
                               return;
@@ -402,11 +407,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               await BiometricService.instance.setAppLockEnabled(val);
                               setState(() {});
                               if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(val ? 'App Lock enabled' : 'App Lock disabled'),
-                                    duration: const Duration(seconds: 2),
-                                  ),
+                                AeroToast.show(
+                                  context,
+                                  message: val ? 'App Lock enabled' : 'App Lock disabled',
+                                  tone: AeroToastTone.success,
+                                  duration: const Duration(seconds: 2),
                                 );
                               }
                             }
@@ -456,11 +461,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 );
                                 if (created && context.mounted) {
                                   setState(() {});
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('Safe Vault enabled. Entry is now visible in Local Storage.'),
-                                      duration: Duration(seconds: 3),
-                                    ),
+                                  AeroToast.show(
+                                    context,
+                                    message: 'Safe Vault enabled. Entry is now visible in Local Storage.',
+                                    tone: AeroToastTone.success,
+                                    duration: const Duration(seconds: 3),
                                   );
                                 }
                               } else {
@@ -472,11 +477,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   await SafeVaultService.instance.setVaultEnabled(true);
                                   if (context.mounted) {
                                     setState(() {});
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text('Safe Vault enabled and visible in app'),
-                                        duration: Duration(seconds: 3),
-                                      ),
+                                    AeroToast.show(
+                                      context,
+                                      message: 'Safe Vault enabled and visible in app',
+                                      tone: AeroToastTone.success,
+                                      duration: const Duration(seconds: 3),
                                     );
                                   }
                                 }
@@ -490,11 +495,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 await SafeVaultService.instance.setVaultEnabled(false);
                                 if (context.mounted) {
                                   setState(() {});
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('Safe Vault is now completely hidden from app'),
-                                      duration: Duration(seconds: 3),
-                                    ),
+                                  AeroToast.show(
+                                    context,
+                                    message: 'Safe Vault is now completely hidden from app',
+                                    tone: AeroToastTone.info,
+                                    duration: const Duration(seconds: 3),
                                   );
                                 }
                               }
@@ -530,11 +535,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               mode: VaultPinMode.change,
                             );
                             if (changed && context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Safe Vault PIN updated successfully'),
-                                  duration: Duration(seconds: 3),
-                                ),
+                              AeroToast.show(
+                                context,
+                                message: 'Safe Vault PIN updated successfully',
+                                tone: AeroToastTone.success,
+                                duration: const Duration(seconds: 3),
                               );
                             }
                           },
@@ -619,8 +624,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             await _logService.clearLogs();
                             setState(() {});
                             if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('Log buffer cleared')),
+                              AeroToast.show(
+                                context,
+                                message: 'Log buffer cleared',
+                                tone: AeroToastTone.success,
                               );
                             }
                           },
@@ -635,8 +642,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         onTap: () async {
                           await ThumbnailService.instance.clearAll();
                           if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Thumbnail cache cleared')),
+                            AeroToast.show(
+                              context,
+                              message: 'Thumbnail cache cleared',
+                              tone: AeroToastTone.success,
                             );
                           }
                         },
@@ -1002,8 +1011,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               final content = await _logService.getLogContent();
               await Clipboard.setData(ClipboardData(text: content));
               if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('All logs copied to clipboard')),
+                AeroToast.show(
+                  context,
+                  message: 'All logs copied to clipboard',
+                  tone: AeroToastTone.success,
                 );
               }
             },
@@ -1090,8 +1101,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       );
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Failed to upload logs. Check your network or try "Share File".')),
+      AeroToast.show(
+        context,
+        message: 'Failed to upload logs. Check your network or try "Share File".',
+        tone: AeroToastTone.error,
       );
     }
   }
@@ -1112,8 +1125,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Share failed: $e')),
+        AeroToast.show(
+          context,
+          message: 'Share failed: $e',
+          tone: AeroToastTone.error,
         );
       }
     }
@@ -1123,12 +1138,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final savedPath = await _logService.saveLogToDownloads();
     if (mounted) {
       if (savedPath != null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Log saved to: $savedPath')),
+        AeroToast.show(
+          context,
+          message: 'Log saved to: $savedPath',
+          tone: AeroToastTone.success,
         );
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Failed to save to Downloads')),
+        AeroToast.show(
+          context,
+          message: 'Failed to save to Downloads',
+          tone: AeroToastTone.error,
         );
       }
     }
@@ -1196,8 +1215,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             Navigator.pop(modalCtx);
                           }
                           if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Log copied to clipboard')),
+                            AeroToast.show(
+                              context,
+                              message: 'Log copied to clipboard',
+                              tone: AeroToastTone.success,
                             );
                           }
                         },

@@ -6,6 +6,7 @@ import '../../services/network/aerolink_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
 import '../local/directory_browser_screen.dart';
 import 'aerolink_about_sheet.dart';
@@ -33,8 +34,10 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
     if (value) {
       final ok = await _service.startSharing();
       if (!ok && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Failed to start AeroLink. Check Wi-Fi connection.')),
+        AeroToast.show(
+          context,
+          message: 'Failed to start AeroLink. Check Wi-Fi connection.',
+          tone: AeroToastTone.error,
         );
       }
     } else {
@@ -99,11 +102,11 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
               await _service.regeneratePin();
               if (mounted) {
                 setState(() {});
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('New PIN generated: ${_service.pairingPin}'),
-                    duration: const Duration(seconds: 2),
-                  ),
+                AeroToast.show(
+                  context,
+                  message: 'New PIN generated: ${_service.pairingPin}',
+                  tone: AeroToastTone.success,
+                  duration: const Duration(seconds: 2),
                 );
               }
             },
@@ -120,11 +123,11 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
             onPressed: () {
               Navigator.pop(ctx);
               Clipboard.setData(ClipboardData(text: _service.pairingPin));
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('PIN copied to clipboard'),
-                  duration: Duration(seconds: 2),
-                ),
+              AeroToast.show(
+                context,
+                message: 'PIN copied to clipboard',
+                tone: AeroToastTone.success,
+                duration: const Duration(seconds: 2),
               );
             },
             child: const Row(
@@ -220,11 +223,11 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
                 if (ok && mounted && ctx.mounted) {
                   Navigator.pop(ctx);
                   setState(() {});
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('PIN updated to ${_service.pairingPin}'),
-                      duration: const Duration(seconds: 2),
-                    ),
+                  AeroToast.show(
+                    context,
+                    message: 'PIN updated to ${_service.pairingPin}',
+                    tone: AeroToastTone.success,
+                    duration: const Duration(seconds: 2),
                   );
                 }
               },
@@ -344,8 +347,10 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
               onPressed: () {
                 Navigator.pop(ctx);
                 _service.unpairDevice(device.deviceId);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Unpaired from ${device.deviceName}. Next connection will require PIN.')),
+                AeroToast.show(
+                  context,
+                  message: 'Unpaired from ${device.deviceName}. Next connection will require PIN.',
+                  tone: AeroToastTone.info,
                 );
               },
               child: const Row(
@@ -368,8 +373,10 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
             onPressed: () {
               Navigator.pop(ctx);
               _service.forgetDevice(device.deviceId);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Removed ${device.deviceName} from list.')),
+              AeroToast.show(
+                context,
+                message: 'Removed ${device.deviceName} from list.',
+                tone: AeroToastTone.trash,
               );
             },
             child: const Row(

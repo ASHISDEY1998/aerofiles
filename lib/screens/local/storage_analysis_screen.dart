@@ -5,6 +5,7 @@ import '../../models/vfs_node.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/storage_analyzer_service.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
 import '../../widgets/storage_donut_chart.dart';
 
@@ -61,19 +62,15 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
         _info!.duplicateGroups.remove(group);
       });
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          duration: const Duration(seconds: 4),
-          content: Text('Freed ${StorageInfo.formatBytes(freed)} by removing ${copies.length} duplicate copies'),
-          action: SnackBarAction(
-            label: 'Undo',
-            textColor: AppleColors.systemBlue,
-            onPressed: () async {
-              await RecycleBinService.instance.restoreRecentlyTrashed();
-              _runAnalysis();
-            },
-          ),
-        ),
+      AeroToast.show(
+        context,
+        message: 'Freed ${StorageInfo.formatBytes(freed)} by removing ${copies.length} duplicate copies',
+        tone: AeroToastTone.trash,
+        actionLabel: 'Undo',
+        onAction: () async {
+          await RecycleBinService.instance.restoreRecentlyTrashed();
+          _runAnalysis();
+        },
       );
     }
   }
@@ -125,19 +122,15 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
         _info!.duplicateGroups.clear();
       });
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          duration: const Duration(seconds: 4),
-          content: Text('Freed ${StorageInfo.formatBytes(totalFreed)} by removing $totalCopies duplicate copies'),
-          action: SnackBarAction(
-            label: 'Undo',
-            textColor: AppleColors.systemBlue,
-            onPressed: () async {
-              await RecycleBinService.instance.restoreRecentlyTrashed();
-              _runAnalysis();
-            },
-          ),
-        ),
+      AeroToast.show(
+        context,
+        message: 'Freed ${StorageInfo.formatBytes(totalFreed)} by removing $totalCopies duplicate copies',
+        tone: AeroToastTone.trash,
+        actionLabel: 'Undo',
+        onAction: () async {
+          await RecycleBinService.instance.restoreRecentlyTrashed();
+          _runAnalysis();
+        },
       );
     }
   }
@@ -170,35 +163,15 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
       setState(() {
         _info!.largeFiles.remove(file);
       });
-      ScaffoldMessenger.of(context).removeCurrentSnackBar();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          dismissDirection: DismissDirection.down,
-          duration: const Duration(seconds: 4),
-          content: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onVerticalDragEnd: (details) {
-              if (details.primaryVelocity != null && details.primaryVelocity! > 0) {
-                ScaffoldMessenger.of(context).hideCurrentSnackBar();
-              }
-            },
-            onVerticalDragUpdate: (details) {
-              if (details.delta.dy > 3) {
-                ScaffoldMessenger.of(context).hideCurrentSnackBar();
-              }
-            },
-            child: Text('"${file.name}" moved to Recycle Bin'),
-          ),
-          action: SnackBarAction(
-            label: 'Undo',
-            textColor: AppleColors.systemBlue,
-            onPressed: () async {
-              await RecycleBinService.instance.restoreRecentlyTrashed();
-              _runAnalysis();
-            },
-          ),
-        ),
+      AeroToast.show(
+        context,
+        message: '"${file.name}" moved to Recycle Bin',
+        tone: AeroToastTone.trash,
+        actionLabel: 'Undo',
+        onAction: () async {
+          await RecycleBinService.instance.restoreRecentlyTrashed();
+          _runAnalysis();
+        },
       );
     }
   }

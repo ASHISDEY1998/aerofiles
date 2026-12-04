@@ -6,6 +6,7 @@ import '../../models/vfs_node.dart';
 import '../../services/log_service.dart';
 import '../../services/security/safe_vault_service.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 import '../player/image_viewer_screen.dart';
 import '../player/universal_audio_player_screen.dart';
 import '../player/universal_video_player_screen.dart';
@@ -329,14 +330,15 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
 
   void _showToast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: AppleColors.darkElevated,
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 3),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
+    AeroToast.show(
+      context,
+      message: message,
+      tone: message.toLowerCase().contains('deleted')
+          ? AeroToastTone.error
+          : (message.toLowerCase().contains('failed') || message.toLowerCase().contains('error') || message.toLowerCase().contains('could not')
+              ? AeroToastTone.warning
+              : AeroToastTone.info),
+      duration: const Duration(seconds: 3),
     );
   }
 

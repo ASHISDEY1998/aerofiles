@@ -15,6 +15,7 @@ import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 
 class UniversalAudioPlayerScreen extends StatefulWidget {
   final List<VfsNode> playlist;
@@ -490,31 +491,13 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
     final currentAudio = _playlist[_currentIndex];
 
     if (_isReadOnly) {
-      final messenger = ScaffoldMessenger.of(context);
-      messenger.removeCurrentSnackBar();
-      messenger.showSnackBar(
-        SnackBar(
-          backgroundColor: AppleColors.darkCard,
-          behavior: SnackBarBehavior.floating,
-          dismissDirection: DismissDirection.down,
-          duration: const Duration(seconds: 4),
-          content: const Row(
-            children: [
-              Icon(CupertinoIcons.exclamationmark_circle, color: AppleColors.systemOrange, size: 20),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Cannot modify remote files. AeroLink storage is read-only.',
-                  style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-                ),
-              ),
-            ],
-          ),
-        ),
+      AeroToast.show(
+        context,
+        message: 'Cannot modify remote files. AeroLink storage is read-only.',
+        tone: AeroToastTone.warning,
+        position: AeroToastPosition.top,
+        topOffset: MediaQuery.of(context).padding.top + 64,
       );
-      Timer(const Duration(seconds: 4), () {
-        messenger.hideCurrentSnackBar();
-      });
       return;
     }
 
@@ -732,42 +715,97 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
 
     try {
       final vfsProvider = widget.vfs ?? LocalVfs();
+      if (moveToTrash) {
+        RecycleBinService.instance.clearRecentlyTrashed();
+      }
       await vfsProvider.delete(node.path, moveToTrash: moveToTrash);
       await RecycleBinService.notifyMediaScanner(node.path);
 
-      if (mounted) {
-        final messenger = ScaffoldMessenger.of(context);
-        messenger.removeCurrentSnackBar();
-        messenger.showSnackBar(
-          SnackBar(
-            backgroundColor: AppleColors.darkCard,
-            behavior: SnackBarBehavior.floating,
-            dismissDirection: DismissDirection.down,
-            duration: const Duration(seconds: 4),
-            content: Text(
-              moveToTrash
+      final deletedIndex = _currentIndex;
+      final remainingEmpty = _playlist.length <= 1;
+
+      if (remainingEmpty) {
+        if (mounted) {
+          final navContext = Navigator.of(context).context;
+          _playlist.removeAt(deletedIndex);
+          Navigator.pop(context, true);
+          if (navContext.mounted) {
+            AeroToast.show(
+              navContext,
+              message: moveToTrash
                   ? '"${node.name}" moved to Recycle Bin'
                   : '"${node.name}" permanently deleted',
-              style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-            ),
-          ),
-        );
-        Timer(const Duration(seconds: 4), () {
-          messenger.hideCurrentSnackBar();
-        });
+              tone: moveToTrash ? AeroToastTone.trash : AeroToastTone.error,
+              actionLabel: moveToTrash ? 'Undo' : null,
+              onAction: moveToTrash
+                  ? () async {
+                      final restored = await RecycleBinService.instance.restoreRecentlyTrashed();
+                      if (navContext.mounted) {
+                        AeroToast.show(
+                          navContext,
+                          message: restored > 0 ? 'Restored "${node.name}"' : 'Failed to restore audio',
+                          tone: restored > 0 ? AeroToastTone.success : AeroToastTone.error,
+                        );
+                      }
+                    }
+                  : null,
+            );
+          }
+        }
+        return;
       }
 
       setState(() {
-        _playlist.removeAt(_currentIndex);
-        if (_playlist.isEmpty) {
-          Navigator.pop(context, true);
-        } else {
-          _currentIndex = _currentIndex.clamp(0, _playlist.length - 1);
-          _loadAndPlayCurrentTrack(autoPlay: true);
-        }
+        _playlist.removeAt(deletedIndex);
+        _currentIndex = _currentIndex.clamp(0, _playlist.length - 1);
       });
+      await _loadAndPlayCurrentTrack(autoPlay: true);
+
+      if (mounted) {
+        AeroToast.show(
+          context,
+          message: moveToTrash
+              ? '"${node.name}" moved to Recycle Bin'
+              : '"${node.name}" permanently deleted',
+          tone: moveToTrash ? AeroToastTone.trash : AeroToastTone.error,
+          position: AeroToastPosition.top,
+          topOffset: MediaQuery.of(context).padding.top + 64,
+          actionLabel: moveToTrash ? 'Undo' : null,
+          onAction: moveToTrash
+              ? () async {
+                  final restored = await RecycleBinService.instance.restoreRecentlyTrashed();
+                  if (mounted && restored > 0) {
+                    final insertAt = deletedIndex.clamp(0, _playlist.length);
+                    setState(() {
+                      _playlist.insert(insertAt, node);
+                      _currentIndex = insertAt;
+                    });
+                    await _loadAndPlayCurrentTrack(autoPlay: true);
+                    if (mounted) {
+                      AeroToast.show(
+                        context,
+                        message: 'Restored "${node.name}"',
+                        tone: AeroToastTone.success,
+                        position: AeroToastPosition.top,
+                        topOffset: MediaQuery.of(context).padding.top + 64,
+                      );
+                    }
+                  }
+                }
+              : null,
+        );
+      }
     } catch (e) {
       LogService.instance.error('AUDIO', 'Failed to delete audio file: $e');
+      if (mounted) {
+        AeroToast.show(
+          context,
+          message: 'Error deleting audio: $e',
+          tone: AeroToastTone.error,
+          position: AeroToastPosition.top,
+          topOffset: MediaQuery.of(context).padding.top + 64,
+        );
+      }
     }
   }
 

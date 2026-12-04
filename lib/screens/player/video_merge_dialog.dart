@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import '../../models/vfs_node.dart';
 import '../../services/media/video_editor_service.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 import 'video_render_progress_dialog.dart';
 
 class VideoMergeDialog extends StatefulWidget {
@@ -55,15 +56,16 @@ class _VideoMergeDialogState extends State<VideoMergeDialog> {
     );
 
     if (result != null && mounted) {
+      final navContext = Navigator.of(context).context;
       Navigator.of(context).pop(true);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Merged video saved: ${p.basename(result)}'),
-          backgroundColor: AppleColors.darkElevated,
-          behavior: SnackBarBehavior.floating,
+      if (navContext.mounted) {
+        AeroToast.show(
+          navContext,
+          message: 'Merged video saved: ${p.basename(result)}',
+          tone: AeroToastTone.success,
           duration: const Duration(seconds: 4),
-        ),
-      );
+        );
+      }
     }
   }
 

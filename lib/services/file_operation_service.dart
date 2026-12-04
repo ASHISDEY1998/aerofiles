@@ -7,6 +7,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/vfs_node.dart';
 import '../theme/apple_theme.dart';
+import '../widgets/aero_toast.dart';
 import 'transfer_manager_service.dart';
 import 'vfs/vfs_provider.dart';
 
@@ -214,8 +215,11 @@ class FileOperationService {
             _infoRow('Path', node.path, isDark, isPath: true, onCopy: () {
               Clipboard.setData(ClipboardData(text: node.path));
               Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Path copied to clipboard')),
+              AeroToast.show(
+                context,
+                message: 'Path copied to clipboard',
+                tone: AeroToastTone.success,
+                duration: const Duration(seconds: 2),
               );
             }),
           ],
