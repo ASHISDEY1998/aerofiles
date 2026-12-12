@@ -21,6 +21,10 @@
         android:icon="@mipmap/launcher_icon"
         android:usesCleartextTraffic="true"
         android:allowBackup="true">
+        <!-- Keep Skia backend on Android so media_kit libmpv vo=gpu + controls render cleanly on Qualcomm Adreno GPUs -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
