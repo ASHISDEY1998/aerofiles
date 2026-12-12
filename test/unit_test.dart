@@ -30,11 +30,11 @@ import 'package:aerofiles/widgets/player_gesture_layer.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.7.6 > v2.7.5', () {
+    test('Detects newer remote version v2.7.7 > v2.7.6', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.6',
-        localVersion: '2.7.5',
-        localBuildNumber: '46',
+        remoteTag: 'v2.7.7',
+        localVersion: '2.7.6',
+        localBuildNumber: '47',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -42,20 +42,20 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.6',
-        localVersion: '2.7.6',
-        localBuildNumber: '47',
+        remoteTag: 'v2.7.7',
+        localVersion: '2.7.7',
+        localBuildNumber: '48',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.7.6 (Build 47)',
+        releaseTitle: 'AeroFiles v2.7.7 (Build 48)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.6+48',
-        localVersion: '2.7.6',
-        localBuildNumber: '47',
+        remoteTag: 'v2.7.7+49',
+        localVersion: '2.7.7',
+        localBuildNumber: '48',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -1108,6 +1108,80 @@ void main() {
       expect(find.text('VISIBLE'), findsOneWidget);
       await bezelThumb.up();
       await tester.pump();
+    });
+
+    testWidgets('Keep-mounted AnimatedOpacity + IgnorePointer overlay lets taps pass to PlayerGestureLayer when hidden', (tester) async {
+      bool showControls = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => Stack(
+                children: [
+                  Positioned.fill(
+                    child: PlayerGestureLayer(
+                      onSingleTap: () => setState(() => showControls = !showControls),
+                      onDoubleTap: (_) {},
+                      onScaleStart: (_) {},
+                      onScaleUpdate: (_) {},
+                      onScaleEnd: (_) => false,
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      ignoring: !showControls,
+                      child: AnimatedOpacity(
+                        opacity: showControls ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 220),
+                        child: Center(
+                          child: Text(showControls ? 'CONTROLS_ON' : 'CONTROLS_OFF'),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('CONTROLS_OFF'), findsOneWidget);
+      await tester.tapAt(const Offset(200, 200));
+      await tester.pumpAndSettle();
+      expect(find.text('CONTROLS_ON'), findsOneWidget);
+
+      await tester.tapAt(const Offset(200, 200));
+      await tester.pumpAndSettle();
+      expect(find.text('CONTROLS_OFF'), findsOneWidget);
+    });
+  });
+
+  group('LogService Serialized File Write Tests', () {
+    test('Serializes burst concurrent log entries without interleaving or truncation', () async {
+      final tempDir = await Directory.systemTemp.createTemp('aerofiles_log_test_');
+      final logFile = File(p.join(tempDir.path, 'aerofiles_debug.log'));
+      final service = LogService.instance;
+      await service.configureForTesting(logFile, enabled: true);
+
+      for (int i = 0; i < 60; i++) {
+        service.info('PLAYER', 'MPV_BURST_LINE_${i.toString().padLeft(3, '0')}_PAYLOAD');
+      }
+
+      final report = await service.getLogContent();
+      await service.clearLogs();
+      await tempDir.delete(recursive: true);
+
+      final lines = report
+          .split('\n')
+          .where((l) => l.contains('MPV_BURST_LINE_'))
+          .toList();
+      expect(lines.length, 60);
+      for (int i = 0; i < 60; i++) {
+        expect(lines[i], contains('MPV_BURST_LINE_${i.toString().padLeft(3, '0')}_PAYLOAD'));
+        expect(lines[i], startsWith('[20'));
+      }
     });
   });
 }

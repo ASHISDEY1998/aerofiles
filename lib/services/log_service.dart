@@ -38,6 +38,8 @@ class LogService extends ChangeNotifier {
   File? _logFile;
   final List<LogEntry> _recentEntries = [];
   int _entryCount = 0;
+  final List<String> _pendingLines = [];
+  Future<void>? _activeFlush;
 
   bool get isLoggingEnabled => _isLoggingEnabled;
   int get entryCount => _entryCount;
@@ -57,6 +59,16 @@ class LogService extends ChangeNotifier {
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
     return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  @visibleForTesting
+  Future<void> configureForTesting(File logFile, {bool enabled = true}) async {
+    await flush();
+    _pendingLines.clear();
+    _logFile = logFile;
+    _isLoggingEnabled = enabled;
+    _recentEntries.clear();
+    _entryCount = 0;
   }
 
   Future<void> init() async {
@@ -137,15 +149,41 @@ class LogService extends ChangeNotifier {
     _appendToFile(entry.toString());
   }
 
-  Future<void> _appendToFile(String line) async {
-    try {
-      if (_logFile != null) {
-        await _logFile!.writeAsString('$line\n', mode: FileMode.append, flush: false);
+  Future<void> _appendToFile(String line) {
+    if (_logFile == null) return Future<void>.value();
+    _pendingLines.add(line);
+    return _scheduleFlush();
+  }
+
+  Future<void> _scheduleFlush() {
+    if (_activeFlush != null) return _activeFlush!;
+    _activeFlush = Future<void>.microtask(() async {
+      try {
+        while (_pendingLines.isNotEmpty) {
+          final batch = '${_pendingLines.join('\n')}\n';
+          _pendingLines.clear();
+          final file = _logFile;
+          if (file != null) {
+            await file.writeAsString(batch, mode: FileMode.append, flush: false);
+          }
+        }
+      } catch (_) {
+      } finally {
+        _activeFlush = null;
       }
-    } catch (_) {}
+    });
+    return _activeFlush!;
+  }
+
+  /// Waits until all queued log writes have been flushed to disk.
+  Future<void> flush() async {
+    while (_activeFlush != null || _pendingLines.isNotEmpty) {
+      await (_activeFlush ?? _scheduleFlush());
+    }
   }
 
   Future<String> getLogContent() async {
+    await flush();
     final buffer = StringBuffer();
     buffer.writeln('==============================================');
     buffer.writeln('AeroFiles Diagnostic & System Log');
@@ -224,6 +262,8 @@ class LogService extends ChangeNotifier {
   }
 
   Future<void> clearLogs() async {
+    _pendingLines.clear();
+    await (_activeFlush ?? Future<void>.value());
     try {
       if (_logFile != null) {
         if (await _logFile!.exists()) {

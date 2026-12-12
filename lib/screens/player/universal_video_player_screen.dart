@@ -279,7 +279,10 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
           _playbackError == null &&
           !_isAdjustingBrightness &&
           !_isAdjustingVolume) {
-        setState(() => _showControls = false);
+        if (_showControls) {
+          LogService.instance.info('PLAYER', 'Controls auto-hidden at ${_mediaService.player.state.position.inMilliseconds}ms');
+          setState(() => _showControls = false);
+        }
       }
     });
   }
@@ -288,6 +291,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     setState(() {
       _showControls = !_showControls;
     });
+    LogService.instance.info('PLAYER', 'Controls ${_showControls ? 'shown' : 'hidden'} (tap)');
     if (_showControls) {
       _startHideTimer();
     } else {
@@ -1551,27 +1555,37 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
           backgroundColor: Colors.black,
       body: Stack(
         children: [
-          // Video Output with Pinch-to-Zoom & Pan (IgnorePointer ensures native/texture layers never block screen taps)
+          // Video Output isolated in RepaintBoundary so control fades never trigger texture/layer teardown
           Positioned.fill(
             child: IgnorePointer(
-              child: Center(
-                child: ClipRect(
-                  child: Transform(
-                    alignment: Alignment.center,
-                    // ignore: deprecated_member_use
-                    transform: Matrix4.identity()
-                      // ignore: deprecated_member_use
-                      ..translate(_panOffset.dx, _panOffset.dy)
-                      // ignore: deprecated_member_use
-                      ..scale(_scale),
-                    child: Video(
-                      controller: _mediaService.controller,
-                      width: double.infinity,
-                      height: double.infinity,
-                      fit: _videoFit,
-                      controls: NoVideoControls,
-                    ),
-                  ),
+              child: RepaintBoundary(
+                child: Center(
+                  child: (_scale <= 1.001 && _panOffset == Offset.zero)
+                      ? Video(
+                          controller: _mediaService.controller,
+                          width: double.infinity,
+                          height: double.infinity,
+                          fit: _videoFit,
+                          controls: NoVideoControls,
+                        )
+                      : ClipRect(
+                          child: Transform(
+                            alignment: Alignment.center,
+                            // ignore: deprecated_member_use
+                            transform: Matrix4.identity()
+                              // ignore: deprecated_member_use
+                              ..translate(_panOffset.dx, _panOffset.dy)
+                              // ignore: deprecated_member_use
+                              ..scale(_scale),
+                            child: Video(
+                              controller: _mediaService.controller,
+                              width: double.infinity,
+                              height: double.infinity,
+                              fit: _videoFit,
+                              controls: NoVideoControls,
+                            ),
+                          ),
+                        ),
                 ),
               ),
             ),
@@ -2067,49 +2081,65 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 ),
               ),
 
-            // Always-available low-profile Show Controls corner pill when controls are hidden
-            if (!_showControls)
-              Positioned(
-                top: MediaQuery.of(context).padding.top + 10,
-                right: 14,
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(18),
-                    onTap: () {
-                      setState(() => _showControls = true);
-                      _startHideTimer();
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: const Color(0x66000000),
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: Colors.white24, width: 0.7),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(CupertinoIcons.slider_horizontal_3, color: Colors.white70, size: 15),
-                          SizedBox(width: 5),
-                          Text(
-                            'Controls',
-                            style: TextStyle(
-                              color: Colors.white70,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              decoration: TextDecoration.none,
+            // Always-available low-profile Show Controls corner pill kept mounted to avoid surface/overlay teardown
+            Positioned(
+              top: MediaQuery.of(context).padding.top + 10,
+              right: 14,
+              child: IgnorePointer(
+                ignoring: _showControls,
+                child: AnimatedOpacity(
+                  opacity: _showControls ? 0.0 : 1.0,
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(18),
+                      onTap: () {
+                        setState(() => _showControls = true);
+                        LogService.instance.info('PLAYER', 'Controls shown (pill)');
+                        _startHideTimer();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: const Color(0x66000000),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: Colors.white24, width: 0.7),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(CupertinoIcons.slider_horizontal_3, color: Colors.white70, size: 15),
+                            SizedBox(width: 5),
+                            Text(
+                              'Controls',
+                              style: TextStyle(
+                                color: Colors.white70,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                decoration: TextDecoration.none,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
+            ),
 
-            // Controls Overlay
-            if (_showControls) ...[
+            // Controls Overlay kept mounted via AnimatedOpacity + IgnorePointer to prevent Android compositor churn
+            Positioned.fill(
+              child: IgnorePointer(
+                ignoring: !_showControls,
+                child: AnimatedOpacity(
+                  opacity: _showControls ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  child: Stack(
+                    children: [
               // Top Bar
               Positioned(
                 top: 0,
@@ -2585,6 +2615,10 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    ),
           ],
         ),
       ),
