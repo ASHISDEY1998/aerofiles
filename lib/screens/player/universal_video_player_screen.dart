@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -61,6 +62,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   StreamSubscription? _positionSubscription;
   StreamSubscription? _videoParamsSubscription;
   StreamSubscription? _errorSubscription;
+  StreamSubscription? _playingSubscription;
   bool _isSwitchingVideo = false;
   String? _playbackError;
   bool _hasDeletedAny = false;
@@ -104,6 +106,14 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   final Set<VideoDecoderMode> _triedModesForVideo = {};
   Timer? _decodeWatchdogTimer;
   bool _isFallbackSwitching = false;
+  bool _hasRetriedTsRepair = false;
+
+  // Reliable raw pointer tap guard so hidden controls always recover on screen tap
+  final Set<int> _activePointerIds = {};
+  int _maxPointersInTouch = 0;
+  Offset _pointerDownPos = Offset.zero;
+  DateTime _pointerDownTime = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _tapHandledInTouch = false;
 
   // Playback Resume
   int _savedResumeSeconds = 0;
@@ -229,6 +239,16 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         _playVideoAtIndex(_currentIndex + 1);
       }
     });
+
+    // Keep controls visible while paused; auto-hide only while actively playing
+    _playingSubscription = _mediaService.player.stream.playing.listen((isPlaying) {
+      if (!mounted) return;
+      if (isPlaying) {
+        _startHideTimer();
+      } else {
+        _hideTimer?.cancel();
+      }
+    });
   }
 
   void _toggleVideoFit() {
@@ -256,8 +276,15 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
 
   void _startHideTimer() {
     _hideTimer?.cancel();
+    if (!_mediaService.player.state.playing || _playbackError != null) {
+      return;
+    }
     _hideTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted && !_isAdjustingBrightness && !_isAdjustingVolume) {
+      if (mounted &&
+          _mediaService.player.state.playing &&
+          _playbackError == null &&
+          !_isAdjustingBrightness &&
+          !_isAdjustingVolume) {
         setState(() => _showControls = false);
       }
     });
@@ -266,8 +293,12 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   void _toggleControls() {
     setState(() {
       _showControls = !_showControls;
-      if (_showControls) _startHideTimer();
     });
+    if (_showControls) {
+      _startHideTimer();
+    } else {
+      _hideTimer?.cancel();
+    }
   }
 
   void _toggleOrientation() {
@@ -311,6 +342,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _playbackError = null;
       _showResumeBanner = false;
       _triedModesForVideo.clear();
+      _hasRetriedTsRepair = false;
       _scale = 1.0;
       _panOffset = Offset.zero;
     });
@@ -500,7 +532,18 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         }
       });
     } else {
-      _startHideTimer();
+      // If ScaleGestureRecognizer won the arena on a slight finger-jitter tap (<18px),
+      // treat it as an intentional tap so controls still toggle reliably.
+      if (_gestureMode == _PlayerGestureMode.none &&
+          _maxPointersInTouch == 1 &&
+          !_tapHandledInTouch &&
+          _accumulatedDelta.distance < 18.0 &&
+          DateTime.now().difference(_pointerDownTime).inMilliseconds < 380) {
+        _tapHandledInTouch = true;
+        _toggleControls();
+      } else {
+        _startHideTimer();
+      }
     }
 
     _gestureMode = _PlayerGestureMode.none;
@@ -819,6 +862,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _positionSubscription?.cancel();
     _videoParamsSubscription?.cancel();
     _errorSubscription?.cancel();
+    _playingSubscription?.cancel();
     _resumeBannerTimer?.cancel();
     _seekRippleTimer?.cancel();
     _decodeWatchdogTimer?.cancel();
@@ -886,6 +930,17 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
 
   bool _attemptDecoderFallback({String? reason}) {
     if (_isFallbackSwitching) return true;
+
+    if (!_hasRetriedTsRepair && _mediaService.canRetryWithForcedTsRepair) {
+      _hasRetriedTsRepair = true;
+      LogService.instance.warn(
+        'PLAYER',
+        'Retrying with forced MPEG-TS PAT/PMT repair ($reason)',
+      );
+      _retryWithForcedTsRepair();
+      return true;
+    }
+
     final currentMode = _mediaService.decoderMode.value;
     _triedModesForVideo.add(currentMode);
     final nextMode = MediaPlayerService.nextFallbackDecoder(currentMode, _triedModesForVideo);
@@ -900,6 +955,41 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       toastMessage: 'Switched to ${nextMode.shortLabel} decoder for compatibility',
     );
     return true;
+  }
+
+  Future<void> _retryWithForcedTsRepair() async {
+    if (_isFallbackSwitching) return;
+    _isFallbackSwitching = true;
+    final savedPos = _mediaService.player.state.position;
+    if (mounted) {
+      setState(() {
+        _playbackError = null;
+        _isSwitchingVideo = true;
+      });
+    }
+    try {
+      await _mediaService.openMedia(_currentPlaybackUri, forceTsRepair: true);
+      if (savedPos.inSeconds > 1) {
+        await Future.delayed(const Duration(milliseconds: 350));
+        await _mediaService.seek(savedPos);
+      }
+      _startDecodeWatchdog();
+      if (mounted) {
+        _showPlayerToast(
+          'Applied MPEG-TS stream repair for playback',
+          tone: AeroToastTone.info,
+        );
+      }
+    } catch (e) {
+      LogService.instance.error('PLAYER', 'Forced TS repair failed: $e');
+    } finally {
+      _isFallbackSwitching = false;
+      if (mounted) {
+        setState(() {
+          _isSwitchingVideo = false;
+        });
+      }
+    }
   }
 
   Future<void> _switchDecoderAndReload(VideoDecoderMode mode, {String? toastMessage}) async {
@@ -1597,15 +1687,53 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         },
         child: Scaffold(
           backgroundColor: Colors.black,
-      body: GestureDetector(
-        onTap: _toggleControls,
-        onDoubleTapDown: _onDoubleTapDown,
-        onDoubleTap: () {},
-        onScaleStart: _onScaleStart,
-        onScaleUpdate: _onScaleUpdate,
-        onScaleEnd: _onScaleEnd,
-        behavior: HitTestBehavior.opaque,
-        child: Stack(
+      body: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (event) {
+          _activePointerIds.add(event.pointer);
+          if (_activePointerIds.length == 1) {
+            _pointerDownPos = event.position;
+            _pointerDownTime = DateTime.now();
+            _maxPointersInTouch = 1;
+            _tapHandledInTouch = false;
+          } else {
+            _maxPointersInTouch = math.max(_maxPointersInTouch, _activePointerIds.length);
+          }
+        },
+        onPointerUp: (event) {
+          _activePointerIds.remove(event.pointer);
+          if (_activePointerIds.isEmpty &&
+              _maxPointersInTouch == 1 &&
+              !_tapHandledInTouch &&
+              !_showControls &&
+              (event.position - _pointerDownPos).distance < 18.0 &&
+              DateTime.now().difference(_pointerDownTime).inMilliseconds < 380) {
+            Future.delayed(const Duration(milliseconds: 320), () {
+              if (mounted && !_tapHandledInTouch && !_showControls) {
+                setState(() => _showControls = true);
+                _startHideTimer();
+              }
+            });
+          }
+        },
+        onPointerCancel: (event) {
+          _activePointerIds.remove(event.pointer);
+        },
+        child: GestureDetector(
+          onTap: () {
+            _tapHandledInTouch = true;
+            _toggleControls();
+          },
+          onDoubleTapDown: (details) {
+            _tapHandledInTouch = true;
+            _onDoubleTapDown(details);
+          },
+          onDoubleTap: () {},
+          onScaleStart: _onScaleStart,
+          onScaleUpdate: _onScaleUpdate,
+          onScaleEnd: _onScaleEnd,
+          behavior: HitTestBehavior.opaque,
+          child: Stack(
           children: [
             // Video Output with Pinch-to-Zoom & Pan
             Positioned.fill(
@@ -2582,6 +2710,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
               ),
             ],
           ],
+        ),
         ),
       ),
     ),

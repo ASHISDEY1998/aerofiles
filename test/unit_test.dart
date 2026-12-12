@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:archive/archive_io.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,7 @@ import 'package:aerofiles/services/settings_service.dart';
 import 'package:aerofiles/services/app_update_service.dart';
 import 'package:aerofiles/services/log_service.dart';
 import 'package:aerofiles/services/media/media_player_service.dart';
+import 'package:aerofiles/services/media/mpeg_ts_repair_proxy.dart';
 import 'package:aerofiles/services/media/video_editor_service.dart';
 import 'package:aerofiles/services/vfs/local_vfs.dart';
 import 'package:aerofiles/screens/common/archive_unpack_dialog.dart';
@@ -27,11 +29,11 @@ import 'package:aerofiles/widgets/media_quick_preview_modal.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.7.2 > v2.7.1', () {
+    test('Detects newer remote version v2.7.3 > v2.7.2', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.2',
-        localVersion: '2.7.1',
-        localBuildNumber: '42',
+        remoteTag: 'v2.7.3',
+        localVersion: '2.7.2',
+        localBuildNumber: '43',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -39,20 +41,20 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.2',
-        localVersion: '2.7.2',
-        localBuildNumber: '43',
+        remoteTag: 'v2.7.3',
+        localVersion: '2.7.3',
+        localBuildNumber: '44',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.7.2 (Build 43)',
+        releaseTitle: 'AeroFiles v2.7.3 (Build 44)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.2+44',
-        localVersion: '2.7.2',
-        localBuildNumber: '43',
+        remoteTag: 'v2.7.3+45',
+        localVersion: '2.7.3',
+        localBuildNumber: '44',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -793,6 +795,179 @@ void main() {
       expect(report, contains('Recent Video Player / libmpv Trace'));
       expect(report, contains('MPV[vo/gpu/INFO] test surface trace'));
       logSvc.clearPlaybackTrace();
+    });
+  });
+
+  group('MpegTsRepairProxy & Container Inspector Tests', () {
+    Uint8List buildPesTsPacket({
+      required int pid,
+      required int streamId,
+      required List<int> esPayload,
+      int cc = 0,
+    }) {
+      final pkt = Uint8List(188)..fillRange(0, 188, 0xFF);
+      pkt[0] = 0x47;
+      pkt[1] = 0x40 | ((pid >> 8) & 0x1F); // PUSI = 1
+      pkt[2] = pid & 0xFF;
+      pkt[3] = 0x10 | (cc & 0x0F);
+      // PES header (9 bytes): 00 00 01 streamId len(0) flags pts_dts(0) headerLen(0)
+      pkt[4] = 0x00;
+      pkt[5] = 0x00;
+      pkt[6] = 0x01;
+      pkt[7] = streamId & 0xFF;
+      pkt[8] = 0x00;
+      pkt[9] = 0x00;
+      pkt[10] = 0x80;
+      pkt[11] = 0x00;
+      pkt[12] = 0x00;
+      for (int i = 0; i < esPayload.length && 13 + i < 188; i++) {
+        pkt[13 + i] = esPayload[i];
+      }
+      return pkt;
+    }
+
+    test('Recognizes standard MP4 ftyp header without engaging TS repair', () {
+      final mp4 = Uint8List(1024);
+      mp4[0] = 0x00;
+      mp4[1] = 0x00;
+      mp4[2] = 0x00;
+      mp4[3] = 0x18;
+      mp4.setRange(4, 8, 'ftyp'.codeUnits);
+      mp4.setRange(8, 12, 'isom'.codeUnits);
+
+      final res = MpegTsContainerInspector.inspectBytes(mp4);
+      expect(res.isMpegTs, isFalse);
+      expect(res.containerHint, 'mp4');
+      expect(res.needsRepair, isFalse);
+    });
+
+    test('Detects broken-PMT MPEG-TS with H.264 & AAC and repairs PMT to 0x1B via HTTP Range proxy', () async {
+      // Build TS stream where PAT/PMT declares video PID 0x100 as private data (0x06)
+      // and audio PID 0x101 as AAC (0x0F), matching broken downloader files.
+      final brokenPat = buildTsPatPacket(pmtPid: 0x1000, continuityCounter: 0);
+      final brokenPmt = buildTsPmtPacket(
+        streams: {
+          0x0100: MpegTsStreamType.privateData,
+          0x0101: MpegTsStreamType.aacAdts,
+        },
+        pmtPid: 0x1000,
+        pcrPid: 0x0100,
+        continuityCounter: 0,
+      );
+
+      // H.264 Annex-B NAL sequence: SPS (0x67), PPS (0x68), IDR (0x65)
+      final h264Es = <int>[
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xE0, 0x1E,
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80,
+        0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21,
+      ];
+      // Two valid 7-byte ADTS AAC frames
+      final aacEs = <int>[
+        0xFF, 0xF1, 0x50, 0x80, 0x00, 0xFF, 0xFC,
+        0xFF, 0xF1, 0x50, 0x80, 0x00, 0xFF, 0xFC,
+      ];
+
+      final rawTs = BytesBuilder();
+      rawTs.add(brokenPat);
+      rawTs.add(brokenPmt);
+      for (int i = 0; i < 6; i++) {
+        rawTs.add(buildPesTsPacket(pid: 0x0100, streamId: 0xE0, esPayload: h264Es, cc: i));
+        rawTs.add(buildPesTsPacket(pid: 0x0101, streamId: 0xC0, esPayload: aacEs, cc: i));
+      }
+
+      final tempDir = Directory.systemTemp.createTempSync('aerofiles_ts_test_');
+      try {
+        final tsFile = File(p.join(tempDir.path, 'Vid1.mp4'));
+        tsFile.writeAsBytesSync(rawTs.toBytes());
+
+        final inspection = await MpegTsContainerInspector.inspectFile(tsFile.path);
+        expect(inspection.isMpegTs, isTrue);
+        expect(inspection.needsRepair, isTrue);
+        expect(inspection.detectedStreams[0x0100], MpegTsStreamType.h264);
+        expect(inspection.detectedStreams[0x0101], MpegTsStreamType.aacAdts);
+
+        final proxy = MpegTsRepairProxy();
+        final url = await proxy.start(tsFile.path, inspection);
+        final uri = Uri.parse(url);
+        try {
+          // Verify virtual range output directly & over real TCP HTTP Range request
+          // (bypassing TestWidgetsFlutterBinding's mocked HttpClient 400 stub)
+          final raf = tsFile.openSync(mode: FileMode.read);
+          late Uint8List directBody;
+          try {
+            directBody = proxy.readVirtualRangeSync(raf, 0, 1127);
+          } finally {
+            raf.closeSync();
+          }
+          expect(directBody.length, 1128);
+
+          final socket = await Socket.connect(uri.host, uri.port);
+          socket.write(
+            'GET ${uri.path} HTTP/1.1\r\n'
+            'Host: ${uri.host}:${uri.port}\r\n'
+            'Range: bytes=0-1127\r\n'
+            'Connection: close\r\n\r\n',
+          );
+          final rawHttp = await socket.fold<List<int>>([], (a, b) => a..addAll(b));
+          await socket.close();
+
+          final rawBytes = Uint8List.fromList(rawHttp);
+          // Find \r\n\r\n separating HTTP headers and TS body
+          int bodyOffset = -1;
+          for (int i = 0; i <= rawBytes.length - 4; i++) {
+            if (rawBytes[i] == 13 &&
+                rawBytes[i + 1] == 10 &&
+                rawBytes[i + 2] == 13 &&
+                rawBytes[i + 3] == 10) {
+              bodyOffset = i + 4;
+              break;
+            }
+          }
+          expect(bodyOffset, greaterThan(0));
+          final headerText = utf8.decode(rawBytes.sublist(0, bodyOffset));
+          expect(headerText, contains('206 Partial Content'));
+          expect(headerText.toLowerCase(), contains('content-range: bytes 0-1127/'));
+
+          final body = Uint8List.sublistView(rawBytes, bodyOffset);
+          expect(body.length, 1128);
+          expect(body, directBody);
+
+          // Packet 2 & 3 (bytes 376..751) were originally broken PAT/PMT -> replaced with NULL PID 0x1FFF
+          expect(((body[376 + 1] & 0x1F) << 8) | body[376 + 2], 0x1FFF);
+          expect(((body[564 + 1] & 0x1F) << 8) | body[564 + 2], 0x1FFF);
+
+          // Packet 1 (repaired PMT at bytes 188..375) must now inspect clean with 0x1B H.264!
+          final repairedRes = MpegTsContainerInspector.inspectBytes(body);
+          expect(repairedRes.patFound, isTrue);
+          expect(repairedRes.pmtDeclaredStreams[0x0100], MpegTsStreamType.h264);
+          expect(repairedRes.pmtDeclaredStreams[0x0101], MpegTsStreamType.aacAdts);
+          expect(repairedRes.needsRepair, isFalse);
+        } finally {
+          await proxy.stop();
+        }
+      } finally {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('Strips leading disguised header before TS sync and synthesizes missing PAT/PMT', () {
+      // Prepend 43 bytes of random non-TS junk (similar to obfuscated downloader chunks)
+      final junk = Uint8List.fromList(List<int>.generate(43, (i) => (i * 17) & 0x3F));
+      final h264Es = <int>[
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xE0, 0x1E,
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80,
+      ];
+      final builder = BytesBuilder()..add(junk);
+      for (int i = 0; i < 7; i++) {
+        builder.add(buildPesTsPacket(pid: 0x0100, streamId: 0xE0, esPayload: h264Es, cc: i));
+      }
+
+      final res = MpegTsContainerInspector.inspectBytes(builder.toBytes());
+      expect(res.isMpegTs, isTrue);
+      expect(res.tsSyncOffset, 43);
+      expect(res.patFound, isFalse);
+      expect(res.needsRepair, isTrue);
+      expect(res.detectedStreams[0x0100], MpegTsStreamType.h264);
     });
   });
 }

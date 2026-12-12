@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import '../log_service.dart';
+import 'mpeg_ts_repair_proxy.dart';
 
 /// MX-style decoder modes for Android video playback:
 /// - [hwPlus]: Hybrid `mediacodec-copy` video + FFmpeg SW demux/audio/gain (default)
@@ -100,6 +101,11 @@ class MediaPlayerService {
   final ValueNotifier<VideoDecoderMode> decoderMode = ValueNotifier<VideoDecoderMode>(VideoDecoderMode.hwPlus);
   final List<String> playerSessionLogs = [];
   late final Future<void> _configFuture;
+
+  MpegTsRepairProxy? _tsProxy;
+  MpegTsInspectionResult? _lastInspection;
+  bool sawMpegTsProbeFailure = false;
+  bool usedTsRepairProxy = false;
 
   final List<StreamSubscription> _subs = [];
   VoidCallback? _controllerNotifierListener;
@@ -217,6 +223,10 @@ class MediaPlayerService {
       final lvl = log.level.toUpperCase();
       // Filter noisy per-packet timing lines while keeping all decoder/vo/surface/ffmpeg logs
       if (lvl == 'TRACE' || txt.contains('A-V:') || txt.contains('status line')) return;
+      if (txt.contains('probed stream') && txt.contains('failed') ||
+          txt.contains('Could not find codec parameters')) {
+        sawMpegTsProbeFailure = true;
+      }
       _recordTrace('MPV[$prefix/$lvl] $txt');
     }));
 
@@ -305,6 +315,10 @@ class MediaPlayerService {
     buf.writeln('StateDims: ${st.width}x${st.height} volume=${st.volume} rate=${st.rate}');
     buf.writeln('SelectedTracks: video=${st.track.video.id}(${st.track.video.codec}) audio=${st.track.audio.id}(${st.track.audio.codec})');
     buf.writeln('Surface: id=${controller.id.value} rect=${controller.rect.value} platform=${controller.notifier.value?.runtimeType} completed=${controller.platform.isCompleted}');
+    if (_lastInspection != null) {
+      buf.writeln('ContainerProbe: ${_lastInspection!.summaryLine}');
+    }
+    buf.writeln('TsRepairProxy: active=${_tsProxy?.url != null} usedForCurrent=$usedTsRepairProxy sawProbeFail=$sawMpegTsProbeFailure');
 
     const propKeys = [
       'vo',
@@ -335,6 +349,16 @@ class MediaPlayerService {
     for (final line in playerSessionLogs) {
       buf.writeln(line);
     }
+    final persisted = LogService.instance.playbackTrace;
+    if (persisted.isNotEmpty) {
+      final tail = persisted.length > 150
+          ? persisted.sublist(persisted.length - 150)
+          : persisted;
+      buf.writeln('\n--- Persisted App Playback Trace (${tail.length}/${persisted.length} lines) ---');
+      for (final line in tail) {
+        buf.writeln(line);
+      }
+    }
     return buf.toString();
   }
 
@@ -361,6 +385,7 @@ class MediaPlayerService {
         'demuxer-lavf-analyzeduration': '8.0',
         'demuxer-lavf-probesize': '16777216',
         'demuxer-lavf-buffersize': '8388608',
+        'demuxer-lavf-o': 'scan_all_pmts=1',
         'force-seekable': 'yes',
         'hr-seek': 'default',
         'sub-auto': 'fuzzy',
@@ -451,14 +476,60 @@ class MediaPlayerService {
     return player.state.volume.clamp(0.0, 100.0);
   }
 
-  Future<void> openMedia(String uri, {bool autoPlay = true}) async {
+  String? _resolveLocalFilePath(String uri) {
+    if (uri.startsWith('/')) return uri;
+    if (uri.startsWith('file://')) {
+      try {
+        return Uri.parse(uri).toFilePath();
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  bool get canRetryWithForcedTsRepair =>
+      !usedTsRepairProxy &&
+      (_lastInspection?.isMpegTs == true || sawMpegTsProbeFailure);
+
+  Future<void> openMedia(
+    String uri, {
+    bool autoPlay = true,
+    bool forceTsRepair = false,
+  }) async {
     try {
       await _configFuture;
+      sawMpegTsProbeFailure = false;
+      usedTsRepairProxy = false;
+      await _tsProxy?.stop();
+      _tsProxy = null;
+
       String effectiveUri = uri;
-      // Local or USB path: normalize via file URI if path has special characters like # or ?
-      if (uri.startsWith('/') && (uri.contains('#') || uri.contains('?'))) {
-        effectiveUri = Uri.file(uri).toString();
+      final localPath = _resolveLocalFilePath(uri);
+      if (localPath != null) {
+        final inspection = await MpegTsContainerInspector.inspectFile(
+          localPath,
+          forceRepair: forceTsRepair,
+        );
+        _lastInspection = inspection;
+        _recordTrace('ContainerProbe: ${inspection.summaryLine}');
+
+        if (inspection.isMpegTs &&
+            (inspection.needsRepair || forceTsRepair) &&
+            inspection.detectedStreams.isNotEmpty) {
+          final proxy = MpegTsRepairProxy();
+          effectiveUri = await proxy.start(localPath, inspection);
+          _tsProxy = proxy;
+          usedTsRepairProxy = true;
+          _recordTrace(
+            'Engaged MpegTsRepairProxy ($effectiveUri, reason=${inspection.repairReason})',
+          );
+        } else if (uri.startsWith('/') &&
+            (uri.contains('#') || uri.contains('?'))) {
+          effectiveUri = Uri.file(uri).toString();
+        }
+      } else {
+        _lastInspection = null;
       }
+
       _recordTrace('media_kit opening (${decoderMode.value.shortLabel}) uri: $effectiveUri');
       if (autoPlay) {
         await requestAudioFocus();
@@ -544,6 +615,8 @@ class MediaPlayerService {
       }
       decoderMode.dispose();
       abandonAudioFocus();
+      _tsProxy?.stop();
+      _tsProxy = null;
       player.dispose();
     }
   }
