@@ -30,11 +30,11 @@ import 'package:aerofiles/widgets/player_gesture_layer.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.7.5 > v2.7.4', () {
+    test('Detects newer remote version v2.7.6 > v2.7.5', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.5',
-        localVersion: '2.7.4',
-        localBuildNumber: '45',
+        remoteTag: 'v2.7.6',
+        localVersion: '2.7.5',
+        localBuildNumber: '46',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -42,20 +42,20 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.5',
-        localVersion: '2.7.5',
-        localBuildNumber: '46',
+        remoteTag: 'v2.7.6',
+        localVersion: '2.7.6',
+        localBuildNumber: '47',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.7.5 (Build 46)',
+        releaseTitle: 'AeroFiles v2.7.6 (Build 47)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.5+47',
-        localVersion: '2.7.5',
-        localBuildNumber: '46',
+        remoteTag: 'v2.7.6+48',
+        localVersion: '2.7.6',
+        localBuildNumber: '47',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -787,15 +787,14 @@ void main() {
       );
     });
 
-    test('LogService always records playback traces into diagnostic report', () async {
+    test('LogService persists unified PLAYER entries into diagnostic report when enabled', () async {
       final logSvc = LogService.instance;
-      logSvc.clearPlaybackTrace();
-      logSvc.recordPlaybackTrace('MPV[vo/gpu/INFO] test surface trace');
+      await logSvc.setLoggingEnabled(true);
+      logSvc.info('PLAYER', 'MPV[vo/gpu/INFO] unified surface trace');
       final report = await logSvc.getLogContent();
-      expect(logSvc.playbackTrace.length, 1);
-      expect(report, contains('Recent Video Player / libmpv Trace'));
-      expect(report, contains('MPV[vo/gpu/INFO] test surface trace'));
-      logSvc.clearPlaybackTrace();
+      expect(logSvc.recentEntries.any((e) => e.tag == 'PLAYER' && e.message.contains('unified surface trace')), isTrue);
+      expect(report, contains('[PLAYER] MPV[vo/gpu/INFO] unified surface trace'));
+      await logSvc.setLoggingEnabled(false);
     });
 
     test('isFatalVideoPlaybackError ignores transient audio/seek errors and catches fatal video errors', () {

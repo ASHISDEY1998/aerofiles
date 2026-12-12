@@ -116,7 +116,6 @@ class MediaPlayerService {
   late final Player player;
   late final VideoController controller;
   final ValueNotifier<VideoDecoderMode> decoderMode = ValueNotifier<VideoDecoderMode>(VideoDecoderMode.hwPlus);
-  final List<String> playerSessionLogs = [];
   late final Future<void> _configFuture;
 
   MpegTsRepairProxy? _tsProxy;
@@ -139,13 +138,6 @@ class MediaPlayerService {
   void Function()? onMediaPrevious;
 
   void _recordTrace(String message, {String level = 'INFO'}) {
-    final ts = DateTime.now().toIso8601String().substring(11, 23);
-    final line = '[$ts] [$level] $message';
-    playerSessionLogs.add(line);
-    if (playerSessionLogs.length > 600) {
-      playerSessionLogs.removeAt(0);
-    }
-    LogService.instance.recordPlaybackTrace(message);
     if (level == 'ERROR') {
       LogService.instance.error('PLAYER', message);
     } else if (level == 'WARN') {
@@ -304,82 +296,6 @@ class MediaPlayerService {
     } catch (e) {
       return '<err: $e>';
     }
-  }
-
-  /// Generates a complete diagnostic snapshot + libmpv trace for troubleshooting.
-  Future<String> buildDiagnosticReport({
-    required String title,
-    required String uri,
-  }) async {
-    final buf = StringBuffer();
-    buf.writeln('=== AeroFiles Video Playback Diagnostic Report ===');
-    buf.writeln('Generated: ${DateTime.now().toIso8601String()}');
-    buf.writeln('OS: ${Platform.operatingSystem} ${Platform.operatingSystemVersion}');
-    buf.writeln('Title: $title');
-    buf.writeln('URI: $uri');
-    if (uri.startsWith('/')) {
-      try {
-        final f = File(uri);
-        buf.writeln('LocalFile: exists=${f.existsSync()} size=${f.existsSync() ? f.lengthSync() : -1}');
-      } catch (e) {
-        buf.writeln('LocalFile check err: $e');
-      }
-    }
-
-    final st = player.state;
-    buf.writeln('DecoderMode: ${decoderMode.value.shortLabel} (${decoderMode.value.mpvHwdec})');
-    buf.writeln('PlayerState: playing=${st.playing} buffering=${st.buffering} completed=${st.completed}');
-    buf.writeln('Position: ${st.position} / ${st.duration}');
-    buf.writeln('StateDims: ${st.width}x${st.height} volume=${st.volume} rate=${st.rate}');
-    buf.writeln('SelectedTracks: video=${st.track.video.id}(${st.track.video.codec}) audio=${st.track.audio.id}(${st.track.audio.codec})');
-    buf.writeln('Surface: id=${controller.id.value} rect=${controller.rect.value} platform=${controller.notifier.value?.runtimeType} completed=${controller.platform.isCompleted}');
-    if (_lastInspection != null) {
-      buf.writeln('ContainerProbe: ${_lastInspection!.summaryLine}');
-    }
-    buf.writeln('TsRepairProxy: active=${_tsProxy?.url != null} usedForCurrent=$usedTsRepairProxy sawProbeFail=$sawMpegTsProbeFailure');
-
-    const propKeys = [
-      'vo',
-      'vo-configured',
-      'vid',
-      'hwdec',
-      'hwdec-current',
-      'video-codec',
-      'video-format',
-      'video-out-params',
-      'audio-codec-name',
-      'ao-current',
-      'estimated-vf-fps',
-      'decoder-frame-drop-count',
-      'frame-drop-count',
-      'wid',
-      'android-surface-size',
-      'gpu-context',
-      'opengl-es',
-      'fbo-format',
-      'vd-lavc-dr',
-      'vf',
-    ];
-    buf.writeln('\n--- Live libmpv Properties ---');
-    for (final k in propKeys) {
-      buf.writeln('$k = ${await _safeGetProp(k)}');
-    }
-
-    buf.writeln('\n--- Playback Session Trace (${playerSessionLogs.length} lines) ---');
-    for (final line in playerSessionLogs) {
-      buf.writeln(line);
-    }
-    final persisted = LogService.instance.playbackTrace;
-    if (persisted.isNotEmpty) {
-      final tail = persisted.length > 150
-          ? persisted.sublist(persisted.length - 150)
-          : persisted;
-      buf.writeln('\n--- Persisted App Playback Trace (${tail.length}/${persisted.length} lines) ---');
-      for (final line in tail) {
-        buf.writeln(line);
-      }
-    }
-    return buf.toString();
   }
 
   Future<void> _configureEngineProperties() async {
@@ -637,6 +553,7 @@ class MediaPlayerService {
   void dispose() {
     if (!_isDisposed) {
       _isDisposed = true;
+      _recordTrace('Player session closed (${decoderMode.value.shortLabel})');
       for (final s in _subs) {
         s.cancel();
       }
