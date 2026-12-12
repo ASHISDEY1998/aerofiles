@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2.8.2+51
+version: 2.8.3+52
 
 environment:
   sdk: ^3.12.2
@@ -68,6 +68,12 @@ dev_dependencies:
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
   flutter_launcher_icons: ^0.14.4
+
+dependency_overrides:
+  # media_kit_video 2.0.1 with Android VideoOutput.java switched from the ImageReader
+  # SurfaceProducer to a classic SurfaceTexture (fixes FlutterView blackout on Skia/Adreno).
+  media_kit_video:
+    path: third_party/media_kit_video
 
 flutter_launcher_icons:
   android: "launcher_icon"

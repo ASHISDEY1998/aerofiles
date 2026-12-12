@@ -184,7 +184,7 @@ class MediaPlayerService {
       ),
     );
 
-    _recordTrace('Engine created with initialMode=${initialMode.shortLabel} (${initialMode.mpvHwdec})');
+    _recordTrace('Engine created with initialMode=${initialMode.shortLabel} (${initialMode.mpvHwdec}) output=SurfaceTexture');
     _attachTelemetryListeners();
     _configFuture = _configureEngineProperties();
 
