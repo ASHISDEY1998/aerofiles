@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
 import 'screens/home_shell.dart';
 import 'services/log_service.dart';
 import 'services/security/biometric_service.dart';
@@ -32,6 +33,9 @@ void main() async {
     LogService.instance.error('PLATFORM', error.toString(), error, stack);
     return false;
   };
+
+  // Initialize universal video engine (libmpv)
+  MediaKit.ensureInitialized();
 
   // Initialize persistent user settings
   await SettingsService.instance.init();

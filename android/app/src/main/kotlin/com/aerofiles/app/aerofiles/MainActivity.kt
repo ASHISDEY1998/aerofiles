@@ -40,7 +40,6 @@ import java.util.concurrent.Executors
 
 class MainActivity : FlutterFragmentActivity() {
     private val CHANNEL = "com.aerofiles.app/storage"
-    private var vlcPlayerController: VlcPlayerController? = null
     private val thumbnailExecutor = Executors.newFixedThreadPool(4)
     private var notificationManager: NotificationManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -592,13 +591,6 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        vlcPlayerController?.releaseAll()
-        vlcPlayerController = VlcPlayerController(this, flutterEngine.dartExecutor.binaryMessenger).also { controller ->
-            flutterEngine.platformViewsController.registry.registerViewFactory(
-                VlcPlayerController.VIEW_TYPE,
-                controller.getFactory()
-            )
-        }
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -1339,8 +1331,6 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
-        vlcPlayerController?.releaseAll()
-        vlcPlayerController = null
         UsbMonitor.setStateChangedListener(null)
         abandonAudioFocus()
         releaseMediaSession()

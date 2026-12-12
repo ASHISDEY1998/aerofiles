@@ -2,8 +2,9 @@ import 'dart:io';
 import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import '../models/vfs_node.dart';
-import '../services/media/media_player_service.dart';
 import '../services/media/thumbnail_service.dart';
 import '../services/vfs/vfs_provider.dart';
 import '../theme/apple_theme.dart';
@@ -65,7 +66,8 @@ class MediaQuickPreviewModal extends StatefulWidget {
 }
 
 class _MediaQuickPreviewModalState extends State<MediaQuickPreviewModal> {
-  AeroMediaPlayer? _previewPlayer;
+  Player? _previewPlayer;
+  VideoController? _previewController;
   bool _isMuted = true;
   bool _isPlaying = true;
   bool _videoInitFailed = false;
@@ -94,26 +96,55 @@ class _MediaQuickPreviewModalState extends State<MediaQuickPreviewModal> {
       }
       if (!mounted) return;
 
-      final player = AeroMediaPlayer(initialMode: VideoDecoderMode.hwPlus);
+      MediaKit.ensureInitialized();
+      final player = Player(
+        configuration: const PlayerConfiguration(
+          title: 'AeroFiles Quick Preview',
+          bufferSize: 16 * 1024 * 1024,
+        ),
+      );
+      final controller = VideoController(
+        player,
+        configuration: const VideoControllerConfiguration(
+          hwdec: 'mediacodec-copy',
+          enableHardwareAcceleration: true,
+        ),
+      );
+
       _previewPlayer = player;
+      _previewController = controller;
       if (mounted) {
         setState(() {});
       }
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+
+      try {
+        final dynamic native = player.platform;
+        if (native != null) {
+          await native.waitForPlayerInitialization;
+          await native.waitForVideoControllerInitializationIfAttached;
+          await native.setProperty('vd-lavc-dr', 'no', waitForInitialization: false);
+          await native.setProperty('fbo-format', 'rgba8', waitForInitialization: false);
+        }
+      } catch (_) {}
 
       bool retriedSw = false;
       player.stream.error.listen((err) async {
         if (err.trim().isNotEmpty && !retriedSw && mounted) {
           retriedSw = true;
           try {
-            await player.setDecoderMode(VideoDecoderMode.sw);
-            await player.open(uri, play: true);
+            final dynamic native = player.platform;
+            await native?.setProperty('hwdec', 'no', waitForInitialization: false);
+            await native?.setProperty('vf', 'format=yuv420p', waitForInitialization: false);
+            await player.open(Media(uri), play: true);
           } catch (_) {}
         }
       });
 
-      await player.setLooping(true);
+      await player.setPlaylistMode(PlaylistMode.single);
       await player.setVolume(0.0); // Muted peek by default
-      await player.open(uri, play: true);
+      await player.open(Media(uri), play: true);
     } catch (_) {
       if (mounted) {
         setState(() => _videoInitFailed = true);
@@ -189,7 +220,7 @@ class _MediaQuickPreviewModalState extends State<MediaQuickPreviewModal> {
   }
 
   Widget _buildVideoPreview(double maxHeight) {
-    final previewPlayer = _previewPlayer;
+    final controller = _previewController;
     final previewHeight = maxHeight.clamp(190.0, 270.0);
 
     return ClipRRect(
@@ -201,14 +232,13 @@ class _MediaQuickPreviewModalState extends State<MediaQuickPreviewModal> {
         child: Stack(
           alignment: Alignment.center,
           children: [
-            if (previewPlayer != null && !_videoInitFailed)
-              Positioned.fill(
-                child: GestureDetector(
-                  onTap: _togglePlayPause,
-                  child: AeroVideoView(
-                    player: previewPlayer,
-                    useTextureView: true,
-                  ),
+            if (controller != null && !_videoInitFailed)
+              GestureDetector(
+                onTap: _togglePlayPause,
+                child: Video(
+                  controller: controller,
+                  fit: BoxFit.contain,
+                  controls: NoVideoControls,
                 ),
               )
             else if (_videoInitFailed)
@@ -256,7 +286,7 @@ class _MediaQuickPreviewModalState extends State<MediaQuickPreviewModal> {
             ),
 
             // Top-right mute / unmute button
-            if (previewPlayer != null && !_videoInitFailed)
+            if (controller != null && !_videoInitFailed)
               Positioned(
                 top: 10,
                 right: 10,

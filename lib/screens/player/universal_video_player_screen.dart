@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path/path.dart' as p;
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
@@ -260,8 +262,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _showFitHudIndicator = true;
     });
 
-    _mediaService.setAspectFitMode(_videoFit);
-    _mediaService.setZoomTransform(1.0, Offset.zero);
     _fitHudTimer?.cancel();
     _fitHudTimer = Timer(const Duration(milliseconds: 1400), () {
       if (mounted) setState(() => _showFitHudIndicator = false);
@@ -346,7 +346,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _scale = 1.0;
       _panOffset = Offset.zero;
     });
-    _mediaService.setZoomTransform(1.0, Offset.zero);
 
     try {
       String uri = node.path;
@@ -423,7 +422,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         _panOffset = newPan;
         _showZoomHud = true;
       });
-      _mediaService.setZoomTransform(targetScale, newPan);
       return;
     }
 
@@ -435,15 +433,13 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       final maxPanX = (size.width * (_scale - 1.0)) / 2;
       final maxPanY = (size.height * (_scale - 1.0)) / 2;
       final newPan = _panOffset + details.focalPointDelta;
-      final clampedPan = Offset(
-        newPan.dx.clamp(-maxPanX, maxPanX),
-        newPan.dy.clamp(-maxPanY, maxPanY),
-      );
 
       setState(() {
-        _panOffset = clampedPan;
+        _panOffset = Offset(
+          newPan.dx.clamp(-maxPanX, maxPanX),
+          newPan.dy.clamp(-maxPanY, maxPanY),
+        );
       });
-      _mediaService.setZoomTransform(_scale, clampedPan);
       return;
     }
 
@@ -518,7 +514,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         _scale = 1.0;
         _panOffset = Offset.zero;
       });
-      _mediaService.setZoomTransform(1.0, Offset.zero);
     }
 
     if (mode == _PlayerGestureMode.pinchZoom) {
@@ -858,8 +853,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   void dispose() {
     _hideTimer?.cancel();
     _hideVerticalHudTimer?.cancel();
-    _mediaService.setAspectFitMode(_videoFit);
-    _mediaService.setZoomTransform(1.0, Offset.zero);
     _fitHudTimer?.cancel();
     _zoomHudTimer?.cancel();
     _completedSubscription?.cancel();
@@ -916,12 +909,13 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       if (!mounted) return;
       final state = _mediaService.player.state;
       final hasVideoDims = (state.width ?? 0) > 0 && (state.height ?? 0) > 0;
-      final hasSurface = _mediaService.player.surfaceAttached.value;
+      final hasSurface = _mediaService.controller.id.value != null &&
+          _mediaService.controller.rect.value != null;
       final audioOrPosStarted =
-          state.position.inMilliseconds > 300 || state.tracks.audio.isNotEmpty;
+          state.position.inMilliseconds > 300 || state.tracks.audio.length > 1;
       LogService.instance.info(
         'PLAYER',
-        'Watchdog check (VLC ${ _mediaService.decoderMode.value.shortLabel}): dims=${state.width}x${state.height} surface=$hasSurface pos=${state.position.inMilliseconds}ms aTracks=${state.tracks.audio.length}',
+        'Watchdog check (${_mediaService.decoderMode.value.shortLabel}): dims=${state.width}x${state.height} surface=$hasSurface pos=${state.position.inMilliseconds}ms vTracks=${state.tracks.video.length}',
       );
       if ((!hasVideoDims || !hasSurface) && audioOrPosStarted) {
         _attemptDecoderFallback(
@@ -1052,15 +1046,17 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     final dims = (st.width != null && st.height != null && st.width! > 0)
         ? '${st.width}x${st.height}'
         : 'None';
-    final surfaceText = _mediaService.player.surfaceAttached.value ? 'VLC Native Surface' : 'Attaching';
+    final texId = _mediaService.controller.id.value;
+    final rect = _mediaService.controller.rect.value;
+    final surfaceText = (texId != null && rect != null) ? 'Ready (#$texId)' : 'Not attached';
     final vCodec = st.track.video.codec ?? st.track.video.id;
 
     showCupertinoModalPopup(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
-        title: const Text('VLC Decoder Engine'),
+        title: const Text('Video Decoder Engine'),
         message: Text(
-          'Switch Hardware / Software decoding (LibVLC)\n'
+          'Switch Hardware / Software decoding (MX-style fallback)\n'
           'Video: $dims ($vCodec) • Surface: $surfaceText',
         ),
         actions: [
@@ -1182,7 +1178,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         _panOffset = Offset.zero;
         _showZoomHud = true;
       });
-      _mediaService.setZoomTransform(1.0, Offset.zero);
       _zoomHudTimer?.cancel();
       _zoomHudTimer = Timer(const Duration(milliseconds: 1200), () {
         if (mounted) setState(() => _showZoomHud = false);
@@ -1328,7 +1323,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                             ),
                             title: const Text('Off (Disable Subtitles)'),
                             onTap: () {
-                              _mediaService.setSubtitleTrack(AeroSubtitleTrack.no());
+                              _mediaService.setSubtitleTrack(SubtitleTrack.no());
                               Navigator.pop(ctx);
                               setState(() {});
                             },
@@ -1344,7 +1339,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                             ),
                             title: const Text('Auto (Default Stream)'),
                             onTap: () {
-                              _mediaService.setSubtitleTrack(AeroSubtitleTrack.auto());
+                              _mediaService.setSubtitleTrack(SubtitleTrack.auto());
                               Navigator.pop(ctx);
                               setState(() {});
                             },
@@ -1363,7 +1358,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                             ),
                             title: const Text('Auto (Default Audio)'),
                             onTap: () {
-                              _mediaService.setAudioTrack(AeroAudioTrack.auto());
+                              _mediaService.setAudioTrack(AudioTrack.auto());
                               Navigator.pop(ctx);
                               setState(() {});
                             },
@@ -1386,7 +1381,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                           }
 
                           String? details;
-                          if (isAudio && track is AeroAudioTrack) {
+                          if (isAudio && track is AudioTrack) {
                             final channels = track.channels ?? (track.channelscount != null ? '${track.channelscount} ch' : null);
                             final codec = track.codec;
                             if (channels != null || codec != null) {
@@ -1403,9 +1398,9 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                             subtitle: details != null ? Text(details, style: const TextStyle(fontSize: 12, color: AppleColors.textSecondary)) : null,
                             onTap: () {
                               if (isAudio) {
-                                _mediaService.setAudioTrack(track as AeroAudioTrack);
+                                _mediaService.setAudioTrack(track as AudioTrack);
                               } else {
-                                _mediaService.setSubtitleTrack(track as AeroSubtitleTrack);
+                                _mediaService.setSubtitleTrack(track as SubtitleTrack);
                               }
                               Navigator.pop(ctx);
                               setState(() {});
@@ -1469,7 +1464,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
             actions: [
               ...subs.map((f) => CupertinoActionSheetAction(
                 onPressed: () {
-                  _mediaService.setSubtitleTrack(AeroSubtitleTrack.uri(f.path, title: p.basename(f.path)));
+                  _mediaService.setSubtitleTrack(SubtitleTrack.uri(f.path, title: p.basename(f.path)));
                   Navigator.pop(ctx);
                   _showPlayerToast(
                     'Loaded subtitle: ${p.basename(f.path)}',
@@ -1560,10 +1555,31 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
           backgroundColor: Colors.black,
       body: Stack(
         children: [
-          // Native VLC Video Output rendered via Android Hybrid Composition VLCVideoLayout
+          // Video Output isolated in RepaintBoundary so control fades never trigger texture/layer teardown
           Positioned.fill(
-            child: AeroVideoView(
-              player: _mediaService.player,
+            child: IgnorePointer(
+              child: RepaintBoundary(
+                child: Center(
+                  child: ClipRect(
+                    child: Transform(
+                      alignment: Alignment.center,
+                      // ignore: deprecated_member_use
+                      transform: Matrix4.identity()
+                        // ignore: deprecated_member_use
+                        ..translate(_panOffset.dx, _panOffset.dy)
+                        // ignore: deprecated_member_use
+                        ..scale(_scale),
+                      child: Video(
+                        controller: _mediaService.controller,
+                        width: double.infinity,
+                        height: double.infinity,
+                        fit: _videoFit,
+                        controls: NoVideoControls,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
 

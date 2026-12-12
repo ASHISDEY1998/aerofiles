@@ -30,11 +30,11 @@ import 'package:aerofiles/widgets/player_gesture_layer.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.8.0 > v2.7.7', () {
+    test('Detects newer remote version v2.8.1 > v2.8.0', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.0',
-        localVersion: '2.7.7',
-        localBuildNumber: '48',
+        remoteTag: 'v2.8.1',
+        localVersion: '2.8.0',
+        localBuildNumber: '49',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -42,20 +42,20 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.0',
-        localVersion: '2.8.0',
-        localBuildNumber: '49',
+        remoteTag: 'v2.8.1',
+        localVersion: '2.8.1',
+        localBuildNumber: '50',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.8.0 (Build 49)',
+        releaseTitle: 'AeroFiles v2.8.1 (Build 50)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.0+50',
-        localVersion: '2.8.0',
-        localBuildNumber: '49',
+        remoteTag: 'v2.8.1+51',
+        localVersion: '2.8.1',
+        localBuildNumber: '50',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -742,14 +742,14 @@ void main() {
     });
   });
 
-  group('VLC Decoder Fallback Tests', () {
-    test('Decoder modes expose expected labels and native VLC mode flags', () {
+  group('MX-Style Decoder Fallback Tests', () {
+    test('Decoder modes expose expected labels and mpv hwdec flags', () {
       expect(VideoDecoderMode.hwPlus.shortLabel, 'HW+');
-      expect(VideoDecoderMode.hwPlus.nativeMode, 'hwPlus');
+      expect(VideoDecoderMode.hwPlus.mpvHwdec, 'mediacodec-copy');
       expect(VideoDecoderMode.hw.shortLabel, 'HW');
-      expect(VideoDecoderMode.hw.nativeMode, 'hw');
+      expect(VideoDecoderMode.hw.mpvHwdec, 'mediacodec');
       expect(VideoDecoderMode.sw.shortLabel, 'SW');
-      expect(VideoDecoderMode.sw.nativeMode, 'sw');
+      expect(VideoDecoderMode.sw.mpvHwdec, 'no');
     });
 
     test('nextFallbackDecoder steps HW -> HW+ -> SW cleanly without repeating tried modes', () {
