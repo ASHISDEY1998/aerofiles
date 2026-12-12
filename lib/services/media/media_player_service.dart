@@ -190,7 +190,11 @@ class MediaPlayerService {
         'hwdec': mode.mpvHwdec,
         'hwdec-codecs': 'all',
         'vd-lavc-threads': mode == VideoDecoderMode.sw ? '6' : '4',
-        'vd-lavc-dr': 'yes',
+        // Direct rendering into OpenGL ES PBOs breaks video output (black frames) on Android vo=gpu
+        'vd-lavc-dr': 'no',
+        'fbo-format': 'rgba8',
+        'vf': mode == VideoDecoderMode.sw ? 'format=yuv420p' : '',
+        'vid': 'auto',
         'volume-max': '200',
         if (Platform.isAndroid) 'ao': 'audiotrack,opensles',
         'audio-channels': 'stereo',
@@ -224,6 +228,12 @@ class MediaPlayerService {
           mode == VideoDecoderMode.sw ? '6' : '4',
           waitForInitialization: false,
         );
+        await native.setProperty(
+          'vf',
+          mode == VideoDecoderMode.sw ? 'format=yuv420p' : '',
+          waitForInitialization: false,
+        );
+        await native.setProperty('vid', 'auto', waitForInitialization: false);
       }
       LogService.instance.info('PLAYER', 'Decoder switched to ${mode.shortLabel} (${mode.mpvHwdec})');
     } catch (e) {

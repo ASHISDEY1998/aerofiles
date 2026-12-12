@@ -21,6 +21,10 @@
         android:icon="@mipmap/launcher_icon"
         android:usesCleartextTraffic="true"
         android:allowBackup="true">
+        <!-- Disable Impeller on Android so media_kit libmpv vo=gpu SurfaceProducer renders video reliably instead of black screen with audio only -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

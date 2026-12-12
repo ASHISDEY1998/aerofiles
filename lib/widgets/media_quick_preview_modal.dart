@@ -113,6 +113,21 @@ class _MediaQuickPreviewModalState extends State<MediaQuickPreviewModal> {
 
       _previewPlayer = player;
       _previewController = controller;
+      if (mounted) {
+        setState(() {});
+      }
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+
+      try {
+        final dynamic native = player.platform;
+        if (native != null) {
+          await native.waitForPlayerInitialization;
+          await native.waitForVideoControllerInitializationIfAttached;
+          await native.setProperty('vd-lavc-dr', 'no', waitForInitialization: false);
+          await native.setProperty('fbo-format', 'rgba8', waitForInitialization: false);
+        }
+      } catch (_) {}
 
       bool retriedSw = false;
       player.stream.error.listen((err) async {
@@ -121,6 +136,7 @@ class _MediaQuickPreviewModalState extends State<MediaQuickPreviewModal> {
           try {
             final dynamic native = player.platform;
             await native?.setProperty('hwdec', 'no', waitForInitialization: false);
+            await native?.setProperty('vf', 'format=yuv420p', waitForInitialization: false);
             await player.open(Media(uri), play: true);
           } catch (_) {}
         }
@@ -129,10 +145,6 @@ class _MediaQuickPreviewModalState extends State<MediaQuickPreviewModal> {
       await player.setPlaylistMode(PlaylistMode.single);
       await player.setVolume(0.0); // Muted peek by default
       await player.open(Media(uri), play: true);
-
-      if (mounted) {
-        setState(() {});
-      }
     } catch (_) {
       if (mounted) {
         setState(() => _videoInitFailed = true);

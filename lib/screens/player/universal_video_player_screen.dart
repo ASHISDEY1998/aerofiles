@@ -100,7 +100,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
 
   // MX-style Decoder Modes & Auto-Fallback (HW+ -> SW)
   final Set<VideoDecoderMode> _triedModesForVideo = {};
-  bool _hasReceivedVideoFrames = false;
   Timer? _decodeWatchdogTimer;
   bool _isFallbackSwitching = false;
 
@@ -126,12 +125,17 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
 
     LogService.instance.info('PLAYER', 'Opening initial video: "$_currentTitle" uri: $_currentPlaybackUri (index: $_currentIndex)');
     _triedModesForVideo.clear();
-    _hasReceivedVideoFrames = false;
     _initDeviceSliders();
-    _mediaService.openMedia(_currentPlaybackUri);
-    _startDecodeWatchdog();
     _startHideTimer();
     _checkSavedPlaybackPosition();
+    // Wait until the Video widget and Android SurfaceProducer mount before opening stream
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await _mediaService.openMedia(_currentPlaybackUri);
+      if (mounted) {
+        _startDecodeWatchdog();
+      }
+    });
 
     _errorSubscription = _mediaService.player.stream.error.listen((err) {
       if (mounted && err.trim().isNotEmpty) {
@@ -169,7 +173,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _videoParamsSubscription = _mediaService.player.stream.videoParams.listen((params) {
       if (!mounted) return;
       if (params.w != null && params.h != null && params.w! > 0 && params.h! > 0) {
-        _hasReceivedVideoFrames = true;
         _decodeWatchdogTimer?.cancel();
         final isPortraitVideo = params.h! > params.w!;
         setState(() {
@@ -305,7 +308,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _isSwitchingVideo = true;
       _playbackError = null;
       _showResumeBanner = false;
-      _hasReceivedVideoFrames = false;
       _triedModesForVideo.clear();
       _scale = 1.0;
       _panOffset = Offset.zero;
@@ -855,7 +857,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _decodeWatchdogTimer?.cancel();
     _decodeWatchdogTimer = Timer(const Duration(seconds: 4), () {
       if (!mounted ||
-          _hasReceivedVideoFrames ||
           _isFallbackSwitching ||
           _playbackError != null ||
           _currentPlaybackUri.isEmpty) {
@@ -863,9 +864,20 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       }
       final state = _mediaService.player.state;
       final hasVideoDims = (state.width ?? 0) > 0 && (state.height ?? 0) > 0;
-      final audioOrPosStarted = state.position.inMilliseconds > 300 || state.tracks.audio.length > 1;
-      if (!hasVideoDims && audioOrPosStarted) {
-        _attemptDecoderFallback(reason: 'Video surface did not render frames');
+      final hasSurface = _mediaService.controller.id.value != null &&
+          _mediaService.controller.rect.value != null;
+      final audioOrPosStarted =
+          state.position.inMilliseconds > 300 || state.tracks.audio.length > 1;
+      LogService.instance.info(
+        'PLAYER',
+        'Watchdog check (${_mediaService.decoderMode.value.shortLabel}): dims=${state.width}x${state.height} surface=$hasSurface pos=${state.position.inMilliseconds}ms vTracks=${state.tracks.video.length}',
+      );
+      if ((!hasVideoDims || !hasSurface) && audioOrPosStarted) {
+        _attemptDecoderFallback(
+          reason: !hasVideoDims
+              ? 'No video dimensions reported'
+              : 'Video surface texture not ready',
+        );
       }
     });
   }
@@ -896,7 +908,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     if (mounted) {
       setState(() {
         _playbackError = null;
-        _hasReceivedVideoFrames = false;
         _isSwitchingVideo = true;
       });
     }
@@ -928,12 +939,23 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   void _showDecoderSheet() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final current = _mediaService.decoderMode.value;
+    final st = _mediaService.player.state;
+    final dims = (st.width != null && st.height != null && st.width! > 0)
+        ? '${st.width}x${st.height}'
+        : 'None';
+    final texId = _mediaService.controller.id.value;
+    final rect = _mediaService.controller.rect.value;
+    final surfaceText = (texId != null && rect != null) ? 'Ready (#$texId)' : 'Not attached';
+    final vCodec = st.track.video.codec ?? st.track.video.id;
 
     showCupertinoModalPopup(
       context: context,
       builder: (ctx) => CupertinoActionSheet(
         title: const Text('Video Decoder Engine'),
-        message: const Text('Switch between Hardware and Software decoding (MX-style fallback)'),
+        message: Text(
+          'Switch Hardware / Software decoding (MX-style fallback)\n'
+          'Video: $dims ($vCodec) • Surface: $surfaceText',
+        ),
         actions: VideoDecoderMode.values.map((mode) {
           final isSelected = mode == current;
           return CupertinoActionSheetAction(
@@ -1437,22 +1459,24 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         child: Stack(
           children: [
             // Video Output with Pinch-to-Zoom & Pan
-            Center(
-              child: ClipRect(
-                child: Transform(
-                  alignment: Alignment.center,
-                  // ignore: deprecated_member_use
-                  transform: Matrix4.identity()
+            Positioned.fill(
+              child: Center(
+                child: ClipRect(
+                  child: Transform(
+                    alignment: Alignment.center,
                     // ignore: deprecated_member_use
-                    ..translate(_panOffset.dx, _panOffset.dy)
-                    // ignore: deprecated_member_use
-                    ..scale(_scale),
-                  child: Video(
-                    controller: _mediaService.controller,
-                    width: double.infinity,
-                    height: double.infinity,
-                    fit: _videoFit,
-                    controls: NoVideoControls,
+                    transform: Matrix4.identity()
+                      // ignore: deprecated_member_use
+                      ..translate(_panOffset.dx, _panOffset.dy)
+                      // ignore: deprecated_member_use
+                      ..scale(_scale),
+                    child: Video(
+                      controller: _mediaService.controller,
+                      width: double.infinity,
+                      height: double.infinity,
+                      fit: _videoFit,
+                      controls: NoVideoControls,
+                    ),
                   ),
                 ),
               ),
@@ -1636,7 +1660,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                             onPressed: () {
                               setState(() => _playbackError = null);
                               _triedModesForVideo.clear();
-                              _hasReceivedVideoFrames = false;
                               _mediaService.openMedia(_currentPlaybackUri);
                               _startDecodeWatchdog();
                             },
