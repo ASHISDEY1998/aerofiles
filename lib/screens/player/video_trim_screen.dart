@@ -1,9 +1,8 @@
 import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
 import '../../models/vfs_node.dart';
+import '../../services/media/media_player_service.dart';
 import '../../services/media/video_editor_service.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
@@ -25,8 +24,7 @@ class VideoTrimScreen extends StatefulWidget {
 }
 
 class _VideoTrimScreenState extends State<VideoTrimScreen> {
-  late final Player _player;
-  late final VideoController _videoController;
+  late final AeroMediaPlayer _player;
 
   Duration _totalDuration = Duration.zero;
   Duration _startTime = Duration.zero;
@@ -42,15 +40,14 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
   @override
   void initState() {
     super.initState();
-    _player = Player();
-    _videoController = VideoController(_player);
+    _player = AeroMediaPlayer();
     _initVideo();
   }
 
   Future<void> _initVideo() async {
     try {
       final playbackUri = await widget.vfs.getPlaybackUri(widget.node.path);
-      await _player.open(Media(playbackUri), play: false);
+      await _player.open(playbackUri, play: false);
 
       _durationSub = _player.stream.duration.listen((d) {
         if (mounted && d > Duration.zero) {
@@ -262,10 +259,8 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
                         Center(
                           child: AspectRatio(
                             aspectRatio: 16 / 9,
-                            child: Video(
-                              controller: _videoController,
-                              controls: NoVideoControls,
-                              fit: BoxFit.contain,
+                            child: AeroVideoView(
+                              player: _player,
                             ),
                           ),
                         ),

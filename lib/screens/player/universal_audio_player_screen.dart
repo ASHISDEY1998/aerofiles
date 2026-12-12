@@ -78,7 +78,7 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
       duration: const Duration(seconds: 12),
     );
 
-    _mediaService = MediaPlayerService();
+    _mediaService = MediaPlayerService(audioOnly: true);
     _setupSubscriptions();
     _loadAndPlayCurrentTrack(autoPlay: true);
   }

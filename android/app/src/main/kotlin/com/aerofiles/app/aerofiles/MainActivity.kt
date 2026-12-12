@@ -32,18 +32,15 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
 import io.flutter.embedding.android.FlutterFragmentActivity
-import io.flutter.embedding.android.RenderMode
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.embedding.engine.renderer.FlutterRenderer
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterFragmentActivity() {
-    override fun getRenderMode(): RenderMode = RenderMode.texture
-
     private val CHANNEL = "com.aerofiles.app/storage"
+    private var vlcPlayerController: VlcPlayerController? = null
     private val thumbnailExecutor = Executors.newFixedThreadPool(4)
     private var notificationManager: NotificationManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -65,9 +62,6 @@ class MainActivity : FlutterFragmentActivity() {
     private var initialViewIntentData: Map<String, String>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Force GL SurfaceTexture backend instead of ImageReaderSurfaceProducer so Skia + libmpv vo=gpu
-        // avoid Android 13/14 SyncFence deadlocks and blackouts when player controls hide.
-        FlutterRenderer.debugForceSurfaceProducerGlTextures = true
         super.onCreate(savedInstanceState)
         UsbMonitor.register(applicationContext)
         UsbMonitor.setStateChangedListener {
@@ -598,6 +592,13 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        vlcPlayerController?.releaseAll()
+        vlcPlayerController = VlcPlayerController(this, flutterEngine.dartExecutor.binaryMessenger).also { controller ->
+            flutterEngine.platformViewsController.registry.registerViewFactory(
+                VlcPlayerController.VIEW_TYPE,
+                controller.getFactory()
+            )
+        }
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -1338,6 +1339,8 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        vlcPlayerController?.releaseAll()
+        vlcPlayerController = null
         UsbMonitor.setStateChangedListener(null)
         abandonAudioFocus()
         releaseMediaSession()
