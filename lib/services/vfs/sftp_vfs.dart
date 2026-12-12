@@ -12,6 +12,8 @@ class SftpVfs implements VfsProvider {
   final NetworkConnection connection;
   SSHClient? _client;
   SftpClient? _sftp;
+  HttpServer? _streamServer;
+  int _streamPort = 0;
 
   SftpVfs(this.connection);
 
@@ -232,7 +234,147 @@ class SftpVfs implements VfsProvider {
     }
   }
 
+  Future<void> _startStreamingBridge() async {
+    if (_streamServer != null) return;
+    try {
+      _streamServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _streamPort = _streamServer!.port;
+      _streamServer!.listen(_handleStreamRequest);
+    } catch (e) {
+      LogService.instance.warn('SFTP_VFS', 'Failed to bind SFTP HTTP streaming bridge: $e');
+    }
+  }
+
+  Future<void> _handleStreamRequest(HttpRequest request) async {
+    final remotePath = request.uri.queryParameters['path'];
+    if (remotePath == null || remotePath.isEmpty) {
+      request.response.statusCode = HttpStatus.notFound;
+      await request.response.close();
+      return;
+    }
+
+    SftpFile? sftpFile;
+    try {
+      final sftp = await _getSftp();
+      final stat = await sftp.stat(remotePath);
+      final totalSize = stat.size ?? 0;
+
+      final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
+      final isRange = rangeHeader != null && rangeHeader.startsWith('bytes=');
+
+      int start = 0;
+      int end = totalSize > 0 ? totalSize - 1 : 0;
+
+      if (isRange && totalSize > 0) {
+        final rParts = rangeHeader.substring(6).split('-');
+        if (rParts.isNotEmpty && rParts[0].isNotEmpty) {
+          start = int.tryParse(rParts[0]) ?? 0;
+        }
+        if (rParts.length > 1 && rParts[1].isNotEmpty) {
+          end = int.tryParse(rParts[1]) ?? (totalSize - 1);
+        }
+        start = start.clamp(0, totalSize - 1);
+        end = end.clamp(start, totalSize - 1);
+      }
+
+      final contentLength = totalSize > 0 ? (end - start) + 1 : 0;
+      final response = request.response;
+      response.headers.contentType = _contentTypeForPath(remotePath);
+      response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+      response.headers.set('Access-Control-Allow-Origin', '*');
+
+      if (isRange && totalSize > 0) {
+        response.statusCode = HttpStatus.partialContent;
+        response.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/$totalSize');
+      } else {
+        response.statusCode = HttpStatus.ok;
+      }
+      if (totalSize > 0) {
+        response.headers.contentLength = contentLength;
+      }
+
+      if (request.method == 'HEAD' || contentLength == 0) {
+        await response.close();
+        return;
+      }
+
+      bool clientClosed = false;
+      response.done.catchError((_) {
+        clientClosed = true;
+      });
+
+      sftpFile = await sftp.open(remotePath, mode: SftpFileOpenMode.read);
+      await for (final chunk in sftpFile.read(offset: start, length: contentLength)) {
+        if (clientClosed) break;
+        try {
+          response.add(chunk);
+          await response.flush();
+        } catch (_) {
+          break;
+        }
+      }
+
+      if (!clientClosed) {
+        try {
+          await response.close();
+        } catch (_) {}
+      }
+    } catch (e) {
+      LogService.instance.warn('SFTP_VFS', 'Stream error for $remotePath: $e');
+      try {
+        request.response.statusCode = HttpStatus.internalServerError;
+        await request.response.close();
+      } catch (_) {}
+    } finally {
+      if (sftpFile != null) {
+        try {
+          await sftpFile.close();
+        } catch (_) {}
+      }
+    }
+  }
+
+  ContentType _contentTypeForPath(String filePath) {
+    final ext = p.extension(filePath).toLowerCase();
+    switch (ext) {
+      case '.mp4':
+      case '.m4v':
+        return ContentType('video', 'mp4');
+      case '.mkv':
+        return ContentType('video', 'x-matroska');
+      case '.webm':
+        return ContentType('video', 'webm');
+      case '.avi':
+        return ContentType('video', 'x-msvideo');
+      case '.mov':
+        return ContentType('video', 'quicktime');
+      case '.wmv':
+        return ContentType('video', 'x-ms-wmv');
+      case '.flv':
+        return ContentType('video', 'x-flv');
+      case '.ts':
+      case '.m2ts':
+      case '.mts':
+        return ContentType('video', 'mp2t');
+      case '.mp3':
+        return ContentType('audio', 'mpeg');
+      case '.flac':
+        return ContentType('audio', 'flac');
+      case '.wav':
+        return ContentType('audio', 'wav');
+      case '.jpg':
+      case '.jpeg':
+        return ContentType('image', 'jpeg');
+      case '.png':
+        return ContentType('image', 'png');
+      default:
+        return ContentType('application', 'octet-stream');
+    }
+  }
+
   void dispose() {
+    _streamServer?.close(force: true);
+    _streamServer = null;
     _sftp?.close();
     _sftp = null;
     _client?.close();
@@ -241,7 +383,11 @@ class SftpVfs implements VfsProvider {
 
   @override
   Future<String> getPlaybackUri(String path) async {
-    // sftp streaming uri format for mpv
+    // Route SFTP media through a local HTTP byte-range proxy because bundled libmpv lacks libssh
+    await _startStreamingBridge();
+    if (_streamPort > 0) {
+      return 'http://127.0.0.1:$_streamPort/stream?path=${Uri.encodeComponent(path)}';
+    }
     if (connection.username.isNotEmpty) {
       return 'sftp://${Uri.encodeComponent(connection.username)}:${Uri.encodeComponent(connection.password)}@${connection.host}:${connection.port}$path';
     }

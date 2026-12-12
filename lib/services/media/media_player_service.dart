@@ -1,8 +1,65 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import '../log_service.dart';
+
+/// MX-style decoder modes for Android video playback:
+/// - [hwPlus]: Hybrid `mediacodec-copy` video + FFmpeg SW demux/audio/gain (default)
+/// - [hw]: Direct zero-copy `mediacodec` surface acceleration
+/// - [sw]: Multi-threaded pure FFmpeg software decoding (maximum codec compatibility)
+enum VideoDecoderMode {
+  hwPlus,
+  hw,
+  sw,
+}
+
+extension VideoDecoderModeInfo on VideoDecoderMode {
+  String get shortLabel {
+    switch (this) {
+      case VideoDecoderMode.hwPlus:
+        return 'HW+';
+      case VideoDecoderMode.hw:
+        return 'HW';
+      case VideoDecoderMode.sw:
+        return 'SW';
+    }
+  }
+
+  String get title {
+    switch (this) {
+      case VideoDecoderMode.hwPlus:
+        return 'HW+ Decoder (Hybrid)';
+      case VideoDecoderMode.hw:
+        return 'HW Decoder (Hardware)';
+      case VideoDecoderMode.sw:
+        return 'SW Decoder (Software)';
+    }
+  }
+
+  String get subtitle {
+    switch (this) {
+      case VideoDecoderMode.hwPlus:
+        return 'Best balance: Hardware video + FFmpeg audio/boost & subtitles';
+      case VideoDecoderMode.hw:
+        return 'Zero-copy hardware surface for maximum battery efficiency';
+      case VideoDecoderMode.sw:
+        return 'Pure CPU FFmpeg decode for 10-bit, Hi10p, AVI/WMV & rare codecs';
+    }
+  }
+
+  String get mpvHwdec {
+    switch (this) {
+      case VideoDecoderMode.hwPlus:
+        return 'mediacodec-copy';
+      case VideoDecoderMode.hw:
+        return 'mediacodec';
+      case VideoDecoderMode.sw:
+        return 'no';
+    }
+  }
+}
 
 class MediaPlayerService {
   static bool _initialized = false;
@@ -15,8 +72,32 @@ class MediaPlayerService {
     }
   }
 
+  /// Selects the next untried decoder fallback in priority order (`HW -> HW+ -> SW`).
+  static VideoDecoderMode? nextFallbackDecoder(
+    VideoDecoderMode current,
+    Set<VideoDecoderMode> alreadyTried,
+  ) {
+    const order = [
+      VideoDecoderMode.hw,
+      VideoDecoderMode.hwPlus,
+      VideoDecoderMode.sw,
+    ];
+    final startIdx = order.indexOf(current);
+    for (int i = startIdx + 1; i < order.length; i++) {
+      if (!alreadyTried.contains(order[i])) return order[i];
+    }
+    for (final candidate in order) {
+      if (candidate != current && !alreadyTried.contains(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
   late final Player player;
   late final VideoController controller;
+  final ValueNotifier<VideoDecoderMode> decoderMode = ValueNotifier<VideoDecoderMode>(VideoDecoderMode.hwPlus);
+  late final Future<void> _configFuture;
 
   bool _isDisposed = false;
   void Function()? onAudioFocusInterrupted;
@@ -24,7 +105,8 @@ class MediaPlayerService {
   void Function()? onMediaNext;
   void Function()? onMediaPrevious;
 
-  MediaPlayerService() {
+  MediaPlayerService({VideoDecoderMode initialMode = VideoDecoderMode.hwPlus}) {
+    decoderMode.value = initialMode;
     ensureInitialized();
     player = Player(
       configuration: const PlayerConfiguration(
@@ -53,13 +135,13 @@ class MediaPlayerService {
     );
     controller = VideoController(
       player,
-      configuration: const VideoControllerConfiguration(
-        hwdec: 'auto-safe',
-        enableHardwareAcceleration: true,
+      configuration: VideoControllerConfiguration(
+        hwdec: initialMode.mpvHwdec,
+        enableHardwareAcceleration: initialMode != VideoDecoderMode.sw,
       ),
     );
 
-    _applySafeProperties();
+    _configFuture = _configureEngineProperties();
 
     _audioChannel.setMethodCallHandler((call) async {
       if (call.method == 'onAudioFocusLost' || call.method == 'onAudioBecomingNoisy') {
@@ -96,17 +178,57 @@ class MediaPlayerService {
     });
   }
 
-  void _applySafeProperties() {
+  Future<void> _configureEngineProperties() async {
     try {
-      final p = player.platform as dynamic;
-      if (p != null) {
-        p.setProperty('demuxer-lavf-probescore', '15');
-        p.setProperty('demuxer-lavf-analyzeduration', '5.0');
-        p.setProperty('demuxer-lavf-buffersize', '4194304');
-        p.setProperty('force-seekable', 'yes');
-        p.setProperty('hr-seek', 'default');
+      final dynamic native = player.platform;
+      if (native == null) return;
+      await native.waitForPlayerInitialization;
+      await native.waitForVideoControllerInitializationIfAttached;
+
+      final mode = decoderMode.value;
+      final props = <String, String>{
+        'hwdec': mode.mpvHwdec,
+        'hwdec-codecs': 'all',
+        'vd-lavc-threads': mode == VideoDecoderMode.sw ? '6' : '4',
+        'vd-lavc-dr': 'yes',
+        'volume-max': '200',
+        if (Platform.isAndroid) 'ao': 'audiotrack,opensles',
+        'audio-channels': 'stereo',
+        'demuxer-lavf-analyzeduration': '8.0',
+        'demuxer-lavf-probesize': '16777216',
+        'demuxer-lavf-buffersize': '8388608',
+        'force-seekable': 'yes',
+        'hr-seek': 'default',
+        'sub-auto': 'fuzzy',
+        'subs-fallback': 'yes',
+      };
+
+      for (final entry in props.entries) {
+        await native.setProperty(entry.key, entry.value, waitForInitialization: false);
       }
-    } catch (_) {}
+    } catch (e) {
+      LogService.instance.warn('PLAYER', 'Could not apply all mpv properties: $e');
+    }
+  }
+
+  /// Dynamically switches between `HW+`, `HW`, and `SW` decoder modes.
+  Future<void> setDecoderMode(VideoDecoderMode mode) async {
+    decoderMode.value = mode;
+    try {
+      await _configFuture;
+      final dynamic native = player.platform;
+      if (native != null) {
+        await native.setProperty('hwdec', mode.mpvHwdec, waitForInitialization: false);
+        await native.setProperty(
+          'vd-lavc-threads',
+          mode == VideoDecoderMode.sw ? '6' : '4',
+          waitForInitialization: false,
+        );
+      }
+      LogService.instance.info('PLAYER', 'Decoder switched to ${mode.shortLabel} (${mode.mpvHwdec})');
+    } catch (e) {
+      LogService.instance.warn('PLAYER', 'Error switching decoder mode: $e');
+    }
   }
 
   Future<void> requestAudioFocus() async {
@@ -125,22 +247,55 @@ class MediaPlayerService {
     } catch (_) {}
   }
 
+  /// Reads current Android display brightness (`0.0..1.0`).
+  Future<double> getSystemBrightness() async {
+    try {
+      if (Platform.isAndroid) {
+        final v = await _audioChannel.invokeMethod<double>('getScreenBrightness');
+        if (v != null) return v.clamp(0.0, 1.0);
+      }
+    } catch (_) {}
+    return 0.8;
+  }
+
+  /// Sets Android window brightness (`0.0..1.0`) or restores OS automatic mode with `-1.0`.
+  Future<void> setSystemBrightness(double value) async {
+    try {
+      if (Platform.isAndroid) {
+        await _audioChannel.invokeMethod('setScreenBrightness', {
+          'value': value < 0 ? -1.0 : value.clamp(0.01, 1.0),
+        });
+      }
+    } catch (_) {}
+  }
+
+  /// Reads current Android media stream volume (`0.0..100.0`).
+  Future<double> getSystemMediaVolume() async {
+    try {
+      if (Platform.isAndroid) {
+        final v = await _audioChannel.invokeMethod<double>('getMediaVolume');
+        if (v != null) return v.clamp(0.0, 100.0);
+      }
+    } catch (_) {}
+    return player.state.volume.clamp(0.0, 100.0);
+  }
+
   Future<void> openMedia(String uri, {bool autoPlay = true}) async {
     try {
+      await _configFuture;
       String effectiveUri = uri;
       // Local or USB path: normalize via file URI if path has special characters like # or ?
       if (uri.startsWith('/') && (uri.contains('#') || uri.contains('?'))) {
         effectiveUri = Uri.file(uri).toString();
       }
-      LogService.instance.info('PLAYER', 'media_kit opening media uri: $effectiveUri');
+      LogService.instance.info('PLAYER', 'media_kit opening (${decoderMode.value.shortLabel}) uri: $effectiveUri');
+      if (autoPlay) {
+        await requestAudioFocus();
+      }
       await player.open(
         Media(effectiveUri),
         play: autoPlay,
       );
-      if (autoPlay) {
-        await requestAudioFocus();
-        await player.play();
-      }
     } catch (e, st) {
       LogService.instance.error('PLAYER', 'Error opening media "$uri": $e', e, st);
     }
@@ -163,9 +318,21 @@ class MediaPlayerService {
 
   Future<void> seek(Duration duration) => player.seek(duration);
 
-  Future<void> setVolume(double volume) {
-    // Volume from 0.0 to 100.0
-    return player.setVolume(volume.clamp(0.0, 100.0));
+  /// Sets volume (`0.0..100.0` hardware OS stream, plus `100.0..200.0` software boost).
+  Future<void> setVolume(double volume) async {
+    final clamped = volume.clamp(0.0, 200.0);
+    if (Platform.isAndroid) {
+      try {
+        await _audioChannel.invokeMethod('setMediaVolume', {
+          'percent': clamped.clamp(0.0, 100.0),
+        });
+      } catch (_) {}
+      final mpvVol = clamped <= 0.0
+          ? 0.0
+          : (clamped <= 100.0 ? 100.0 : clamped);
+      return player.setVolume(mpvVol);
+    }
+    return player.setVolume(clamped);
   }
 
   Future<void> setRate(double rate) {
@@ -183,6 +350,7 @@ class MediaPlayerService {
   void dispose() {
     if (!_isDisposed) {
       _isDisposed = true;
+      decoderMode.dispose();
       abandonAudioFocus();
       player.dispose();
     }

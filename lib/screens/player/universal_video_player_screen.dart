@@ -91,11 +91,18 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   double _dragAccumulatedDx = 0.0;
 
   // Vertical swipe gestures (MX Player style: Left = Brightness, Right = Volume)
-  double _brightness = 1.0; // 0.1 to 1.0
-  double _volume = 100.0; // 0.0 to 100.0
+  double _brightness = 0.8; // 0.0 to 1.0 (real Android window brightness)
+  double _volume = 100.0; // 0.0 to 200.0 (0..100 HW stream, 100..200 SW boost)
+  double _volumeGestureStart = 100.0;
   bool _isAdjustingBrightness = false;
   bool _isAdjustingVolume = false;
   Timer? _hideVerticalHudTimer;
+
+  // MX-style Decoder Modes & Auto-Fallback (HW+ -> SW)
+  final Set<VideoDecoderMode> _triedModesForVideo = {};
+  bool _hasReceivedVideoFrames = false;
+  Timer? _decodeWatchdogTimer;
+  bool _isFallbackSwitching = false;
 
   // Playback Resume
   int _savedResumeSeconds = 0;
@@ -118,17 +125,23 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _currentPlaybackUri = widget.playbackUri;
 
     LogService.instance.info('PLAYER', 'Opening initial video: "$_currentTitle" uri: $_currentPlaybackUri (index: $_currentIndex)');
+    _triedModesForVideo.clear();
+    _hasReceivedVideoFrames = false;
+    _initDeviceSliders();
     _mediaService.openMedia(_currentPlaybackUri);
+    _startDecodeWatchdog();
     _startHideTimer();
     _checkSavedPlaybackPosition();
 
     _errorSubscription = _mediaService.player.stream.error.listen((err) {
       if (mounted && err.trim().isNotEmpty) {
         LogService.instance.error('PLAYER', 'Playback error for "$_currentTitle": $err');
-        setState(() {
-          _playbackError = err;
-          _showControls = true;
-        });
+        if (!_attemptDecoderFallback(reason: err)) {
+          setState(() {
+            _playbackError = err;
+            _showControls = true;
+          });
+        }
       }
     });
 
@@ -156,6 +169,8 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _videoParamsSubscription = _mediaService.player.stream.videoParams.listen((params) {
       if (!mounted) return;
       if (params.w != null && params.h != null && params.w! > 0 && params.h! > 0) {
+        _hasReceivedVideoFrames = true;
+        _decodeWatchdogTimer?.cancel();
         final isPortraitVideo = params.h! > params.w!;
         setState(() {
           _isLandscape = !isPortraitVideo;
@@ -290,6 +305,8 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _isSwitchingVideo = true;
       _playbackError = null;
       _showResumeBanner = false;
+      _hasReceivedVideoFrames = false;
+      _triedModesForVideo.clear();
       _scale = 1.0;
       _panOffset = Offset.zero;
     });
@@ -302,6 +319,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _currentPlaybackUri = uri;
       LogService.instance.info('PLAYER', 'Switching video index $index: "${node.name}" uri: $uri');
       await _mediaService.openMedia(uri);
+      _startDecodeWatchdog();
       _checkSavedPlaybackPosition();
     } catch (e, st) {
       LogService.instance.error('PLAYER', 'Error playing video at index $index: $e', e, st);
@@ -328,6 +346,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _dragStartPosition = _mediaService.player.state.position;
     _targetSeekPosition = _dragStartPosition;
     _dragAccumulatedDx = 0.0;
+    _volumeGestureStart = _volume;
 
     if (details.pointerCount >= 2) {
       _gestureMode = _PlayerGestureMode.pinchZoom;
@@ -398,6 +417,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         _dragStartPosition = _mediaService.player.state.position;
         _targetSeekPosition = _dragStartPosition;
         _dragAccumulatedDx = 0.0;
+    _volumeGestureStart = _volume;
       } else {
         final screenWidth = MediaQuery.of(context).size.width;
         if (_startFocalPoint.dx < screenWidth * 0.5) {
@@ -406,6 +426,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
           _isAdjustingVolume = false;
         } else {
           _gestureMode = _PlayerGestureMode.volume;
+          _volumeGestureStart = _volume;
           _isAdjustingVolume = true;
           _isAdjustingBrightness = false;
         }
@@ -425,19 +446,24 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _mediaService.player.seek(_targetSeekPosition);
     } else if (_gestureMode == _PlayerGestureMode.brightness) {
       final screenHeight = MediaQuery.of(context).size.height;
-      final deltaFraction = -details.focalPointDelta.dy / (screenHeight * 0.7);
-      final newBrightness = (_brightness + deltaFraction).clamp(0.1, 1.0);
+      // 42% of vertical screen height sweeps full 0..100% cleanly on phones & tablets
+      final deltaFraction = -details.focalPointDelta.dy / (screenHeight * 0.42);
+      final newBrightness = (_brightness + deltaFraction).clamp(0.0, 1.0);
       setState(() {
         _brightness = newBrightness;
       });
+      _mediaService.setSystemBrightness(newBrightness);
     } else if (_gestureMode == _PlayerGestureMode.volume) {
       final screenHeight = MediaQuery.of(context).size.height;
-      final deltaFraction = -details.focalPointDelta.dy / (screenHeight * 0.7);
-      final newVolume = (_volume + (deltaFraction * 100.0)).clamp(0.0, 100.0);
+      final deltaFraction = -details.focalPointDelta.dy / (screenHeight * 0.42);
+      final canBoost = _mediaService.decoderMode.value != VideoDecoderMode.hw;
+      // Stop cleanly at 100% on upward swipes from <99%; start a new upward drag from >=99% for 200% boost
+      final maxCap = (canBoost && _volumeGestureStart >= 99.0) ? 200.0 : 100.0;
+      final newVolume = (_volume + (deltaFraction * 100.0)).clamp(0.0, maxCap);
       setState(() {
         _volume = newVolume;
       });
-      _mediaService.player.setVolume(newVolume);
+      _mediaService.setVolume(newVolume);
     }
   }
 
@@ -791,9 +817,11 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _errorSubscription?.cancel();
     _resumeBannerTimer?.cancel();
     _seekRippleTimer?.cancel();
+    _decodeWatchdogTimer?.cancel();
 
     _mediaService.onMediaNext = null;
     _mediaService.onMediaPrevious = null;
+    _mediaService.setSystemBrightness(-1.0);
 
     // Persist position upon exit
     PlaybackHistoryService.instance.savePosition(
@@ -809,6 +837,152 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     SystemChrome.setPreferredOrientations([]);
 
     super.dispose();
+  }
+
+  Future<void> _initDeviceSliders() async {
+    final sysBright = await _mediaService.getSystemBrightness();
+    final sysVol = await _mediaService.getSystemMediaVolume();
+    if (!mounted) return;
+    setState(() {
+      _brightness = sysBright;
+      _volume = sysVol;
+    });
+    // Ensure mpv gain sits cleanly at 100% baseline when hardware stream is used
+    await _mediaService.setVolume(sysVol);
+  }
+
+  void _startDecodeWatchdog() {
+    _decodeWatchdogTimer?.cancel();
+    _decodeWatchdogTimer = Timer(const Duration(seconds: 4), () {
+      if (!mounted ||
+          _hasReceivedVideoFrames ||
+          _isFallbackSwitching ||
+          _playbackError != null ||
+          _currentPlaybackUri.isEmpty) {
+        return;
+      }
+      final state = _mediaService.player.state;
+      final hasVideoDims = (state.width ?? 0) > 0 && (state.height ?? 0) > 0;
+      final audioOrPosStarted = state.position.inMilliseconds > 300 || state.tracks.audio.length > 1;
+      if (!hasVideoDims && audioOrPosStarted) {
+        _attemptDecoderFallback(reason: 'Video surface did not render frames');
+      }
+    });
+  }
+
+  bool _attemptDecoderFallback({String? reason}) {
+    if (_isFallbackSwitching) return true;
+    final currentMode = _mediaService.decoderMode.value;
+    _triedModesForVideo.add(currentMode);
+    final nextMode = MediaPlayerService.nextFallbackDecoder(currentMode, _triedModesForVideo);
+    if (nextMode == null) return false;
+
+    LogService.instance.warn(
+      'PLAYER',
+      'Decoder ${currentMode.shortLabel} failed ($reason); falling back to ${nextMode.shortLabel}',
+    );
+    _switchDecoderAndReload(
+      nextMode,
+      toastMessage: 'Switched to ${nextMode.shortLabel} decoder for compatibility',
+    );
+    return true;
+  }
+
+  Future<void> _switchDecoderAndReload(VideoDecoderMode mode, {String? toastMessage}) async {
+    if (_isFallbackSwitching) return;
+    _isFallbackSwitching = true;
+    final savedPos = _mediaService.player.state.position;
+
+    if (mounted) {
+      setState(() {
+        _playbackError = null;
+        _hasReceivedVideoFrames = false;
+        _isSwitchingVideo = true;
+      });
+    }
+
+    try {
+      await _mediaService.setDecoderMode(mode);
+      await _mediaService.openMedia(_currentPlaybackUri);
+      if (savedPos.inSeconds > 1) {
+        await Future.delayed(const Duration(milliseconds: 350));
+        await _mediaService.seek(savedPos);
+      }
+      _startDecodeWatchdog();
+      if (mounted) {
+        _showPlayerToast(
+          toastMessage ?? 'Decoder: ${mode.title}',
+          tone: AeroToastTone.info,
+        );
+      }
+    } catch (e) {
+      LogService.instance.error('PLAYER', 'Failed switching to ${mode.shortLabel}: $e');
+    } finally {
+      _isFallbackSwitching = false;
+      if (mounted) {
+        setState(() => _isSwitchingVideo = false);
+      }
+    }
+  }
+
+  void _showDecoderSheet() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final current = _mediaService.decoderMode.value;
+
+    showCupertinoModalPopup(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: const Text('Video Decoder Engine'),
+        message: const Text('Switch between Hardware and Software decoding (MX-style fallback)'),
+        actions: VideoDecoderMode.values.map((mode) {
+          final isSelected = mode == current;
+          return CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.pop(ctx);
+              if (mode != current) {
+                _triedModesForVideo.clear();
+                _switchDecoderAndReload(mode);
+              }
+            },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    if (isSelected) ...[
+                      const Icon(CupertinoIcons.checkmark_alt, color: AppleColors.systemBlue, size: 18),
+                      const SizedBox(width: 6),
+                    ],
+                    Text(
+                      mode.title,
+                      style: TextStyle(
+                        color: isSelected
+                            ? AppleColors.systemBlue
+                            : (isDark ? Colors.white : Colors.black),
+                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  mode.subtitle,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: isDark ? Colors.white60 : Colors.black54,
+                  ),
+                ),
+              ],
+            ),
+          );
+        }).toList(),
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Cancel'),
+        ),
+      ),
+    );
   }
 
   Future<void> _checkSavedPlaybackPosition() async {
@@ -1296,12 +1470,12 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
               },
             ),
 
-            // Visual Hardware-accelerated Brightness scrim
-            if (_brightness < 1.0)
+            // Ultra-dim night overlay scrim only below minimum hardware backlight (<5%)
+            if (_brightness < 0.05)
               Positioned.fill(
                 child: IgnorePointer(
                   child: Container(
-                    color: Colors.black.withValues(alpha: (1.0 - _brightness).clamp(0.0, 0.85)),
+                    color: Colors.black.withValues(alpha: ((0.05 - _brightness) * 14.0).clamp(0.0, 0.7)),
                   ),
                 ),
               ),
@@ -1333,7 +1507,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                             child: RotatedBox(
                               quarterTurns: 3,
                               child: LinearProgressIndicator(
-                                value: _brightness,
+                                value: _brightness.clamp(0.0, 1.0),
                                 backgroundColor: Colors.white24,
                                 valueColor: const AlwaysStoppedAnimation<Color>(AppleColors.systemBlue),
                               ),
@@ -1342,7 +1516,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          '${(_brightness * 100).toInt()}%',
+                          '${(_brightness * 100).round()}%',
                           style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
                         ),
                       ],
@@ -1351,7 +1525,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 ),
               ),
 
-            // Right Volume HUD Indicator
+            // Right Volume HUD Indicator (0..100% OS hardware + 100..200% SW Boost)
             if (_isAdjustingVolume)
               Positioned(
                 right: 36,
@@ -1369,12 +1543,12 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
-                          _volume == 0
+                          _volume <= 0.5
                               ? CupertinoIcons.speaker_slash_fill
                               : _volume < 50
                                   ? CupertinoIcons.speaker_1_fill
                                   : CupertinoIcons.speaker_3_fill,
-                          color: AppleColors.systemBlue,
+                          color: _volume > 100.0 ? AppleColors.systemOrange : AppleColors.systemBlue,
                           size: 24,
                         ),
                         const SizedBox(height: 12),
@@ -1386,17 +1560,25 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                             child: RotatedBox(
                               quarterTurns: 3,
                               child: LinearProgressIndicator(
-                                value: (_volume / 100.0).clamp(0.0, 1.0),
-                                backgroundColor: Colors.white24,
-                                valueColor: const AlwaysStoppedAnimation<Color>(AppleColors.systemBlue),
+                                value: _volume > 100.0
+                                    ? ((_volume - 100.0) / 100.0).clamp(0.0, 1.0)
+                                    : (_volume / 100.0).clamp(0.0, 1.0),
+                                backgroundColor: _volume > 100.0 ? AppleColors.systemBlue : Colors.white24,
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                  _volume > 100.0 ? AppleColors.systemOrange : AppleColors.systemBlue,
+                                ),
                               ),
                             ),
                           ),
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          '${_volume.toInt()}%',
-                          style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                          _volume > 100.0 ? 'BOOST ${_volume.round()}%' : '${_volume.round()}%',
+                          style: TextStyle(
+                            color: _volume > 100.0 ? AppleColors.systemOrange : Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ],
                     ),
@@ -1442,8 +1624,10 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                         style: const TextStyle(color: Colors.white70, fontSize: 12, decoration: TextDecoration.none),
                       ),
                       const SizedBox(height: 16),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 10,
+                        runSpacing: 10,
                         children: [
                           CupertinoButton(
                             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -1451,11 +1635,23 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                             borderRadius: BorderRadius.circular(12),
                             onPressed: () {
                               setState(() => _playbackError = null);
+                              _triedModesForVideo.clear();
+                              _hasReceivedVideoFrames = false;
                               _mediaService.openMedia(_currentPlaybackUri);
+                              _startDecodeWatchdog();
                             },
                             child: const Text('Retry', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
                           ),
-                          const SizedBox(width: 10),
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            color: Colors.white12,
+                            borderRadius: BorderRadius.circular(12),
+                            onPressed: _showDecoderSheet,
+                            child: Text(
+                              'Decoder (${_mediaService.decoderMode.value.shortLabel})',
+                              style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                            ),
+                          ),
                           CupertinoButton(
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                             color: Colors.white12,
@@ -1779,6 +1975,33 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                                     ),
                                   ),
                               ],
+                            ),
+                          ),
+                          // MX-style Decoder Pill (HW+ / HW / SW)
+                          ValueListenableBuilder<VideoDecoderMode>(
+                            valueListenable: _mediaService.decoderMode,
+                            builder: (context, mode, _) => InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: _showDecoderSheet,
+                              child: Container(
+                                margin: const EdgeInsets.symmetric(horizontal: 4),
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.white12,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: Colors.white30, width: 0.8),
+                                ),
+                                child: Text(
+                                  mode.shortLabel,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.3,
+                                    decoration: TextDecoration.none,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                           // Rotate Screen Toggle Button

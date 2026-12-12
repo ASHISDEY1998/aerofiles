@@ -106,13 +106,25 @@ class _MediaQuickPreviewModalState extends State<MediaQuickPreviewModal> {
       final controller = VideoController(
         player,
         configuration: const VideoControllerConfiguration(
-          hwdec: 'auto-safe',
+          hwdec: 'mediacodec-copy',
           enableHardwareAcceleration: true,
         ),
       );
 
       _previewPlayer = player;
       _previewController = controller;
+
+      bool retriedSw = false;
+      player.stream.error.listen((err) async {
+        if (err.trim().isNotEmpty && !retriedSw && mounted) {
+          retriedSw = true;
+          try {
+            final dynamic native = player.platform;
+            await native?.setProperty('hwdec', 'no', waitForInitialization: false);
+            await player.open(Media(uri), play: true);
+          } catch (_) {}
+        }
+      });
 
       await player.setPlaylistMode(PlaylistMode.single);
       await player.setVolume(0.0); // Muted peek by default

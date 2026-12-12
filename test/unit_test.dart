@@ -11,6 +11,7 @@ import 'package:aerofiles/services/archive_service.dart';
 import 'package:aerofiles/services/security/biometric_service.dart';
 import 'package:aerofiles/services/settings_service.dart';
 import 'package:aerofiles/services/app_update_service.dart';
+import 'package:aerofiles/services/media/media_player_service.dart';
 import 'package:aerofiles/services/media/video_editor_service.dart';
 import 'package:aerofiles/services/vfs/local_vfs.dart';
 import 'package:aerofiles/screens/common/archive_unpack_dialog.dart';
@@ -25,11 +26,11 @@ import 'package:aerofiles/widgets/media_quick_preview_modal.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.6.1 > v2.6.0', () {
+    test('Detects newer remote version v2.7.0 > v2.6.1', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.6.1',
-        localVersion: '2.6.0',
-        localBuildNumber: '39',
+        remoteTag: 'v2.7.0',
+        localVersion: '2.6.1',
+        localBuildNumber: '40',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -37,20 +38,20 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.6.1',
-        localVersion: '2.6.1',
-        localBuildNumber: '40',
+        remoteTag: 'v2.7.0',
+        localVersion: '2.7.0',
+        localBuildNumber: '41',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.6.1 (Build 40)',
+        releaseTitle: 'AeroFiles v2.7.0 (Build 41)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.6.1+41',
-        localVersion: '2.6.1',
-        localBuildNumber: '40',
+        remoteTag: 'v2.7.0+42',
+        localVersion: '2.7.0',
+        localBuildNumber: '41',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -734,6 +735,52 @@ void main() {
       await tester.pump();
 
       expect(find.text('Swipe down test'), findsNothing);
+    });
+  });
+
+  group('MX-Style Decoder Fallback Tests', () {
+    test('Decoder modes expose expected labels and mpv hwdec flags', () {
+      expect(VideoDecoderMode.hwPlus.shortLabel, 'HW+');
+      expect(VideoDecoderMode.hwPlus.mpvHwdec, 'mediacodec-copy');
+      expect(VideoDecoderMode.hw.shortLabel, 'HW');
+      expect(VideoDecoderMode.hw.mpvHwdec, 'mediacodec');
+      expect(VideoDecoderMode.sw.shortLabel, 'SW');
+      expect(VideoDecoderMode.sw.mpvHwdec, 'no');
+    });
+
+    test('nextFallbackDecoder steps HW -> HW+ -> SW cleanly without repeating tried modes', () {
+      expect(
+        MediaPlayerService.nextFallbackDecoder(VideoDecoderMode.hw, {}),
+        VideoDecoderMode.hwPlus,
+      );
+      expect(
+        MediaPlayerService.nextFallbackDecoder(
+          VideoDecoderMode.hwPlus,
+          {VideoDecoderMode.hwPlus},
+        ),
+        VideoDecoderMode.sw,
+      );
+      expect(
+        MediaPlayerService.nextFallbackDecoder(
+          VideoDecoderMode.hw,
+          {VideoDecoderMode.hw, VideoDecoderMode.hwPlus},
+        ),
+        VideoDecoderMode.sw,
+      );
+      expect(
+        MediaPlayerService.nextFallbackDecoder(
+          VideoDecoderMode.sw,
+          {VideoDecoderMode.hwPlus, VideoDecoderMode.sw},
+        ),
+        VideoDecoderMode.hw,
+      );
+      expect(
+        MediaPlayerService.nextFallbackDecoder(
+          VideoDecoderMode.sw,
+          {VideoDecoderMode.hw, VideoDecoderMode.hwPlus, VideoDecoderMode.sw},
+        ),
+        isNull,
+      );
     });
   });
 }

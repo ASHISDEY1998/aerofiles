@@ -90,9 +90,9 @@ class SmbVfs implements VfsProvider {
       final isRange = rangeHeader != null && rangeHeader.startsWith('bytes=');
 
       int start = 0;
-      int end = totalSize - 1;
+      int end = totalSize > 0 ? totalSize - 1 : 0;
 
-      if (isRange) {
+      if (isRange && totalSize > 0) {
         final rParts = rangeHeader.substring(6).split('-');
         if (rParts.isNotEmpty && rParts[0].isNotEmpty) {
           start = int.tryParse(rParts[0]) ?? 0;
@@ -100,9 +100,11 @@ class SmbVfs implements VfsProvider {
         if (rParts.length > 1 && rParts[1].isNotEmpty) {
           end = int.tryParse(rParts[1]) ?? (totalSize - 1);
         }
+        start = start.clamp(0, totalSize - 1);
+        end = end.clamp(start, totalSize - 1);
       }
 
-      final contentLength = (end - start) + 1;
+      final contentLength = totalSize > 0 ? (end - start) + 1 : 0;
       final response = request.response;
 
       // Determine accurate MIME content type
@@ -156,13 +158,20 @@ class SmbVfs implements VfsProvider {
       response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
       response.headers.set('Access-Control-Allow-Origin', '*');
 
-      if (isRange) {
+      if (isRange && totalSize > 0) {
         response.statusCode = HttpStatus.partialContent;
         response.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/$totalSize');
       } else {
         response.statusCode = HttpStatus.ok;
       }
-      response.headers.contentLength = contentLength;
+      if (totalSize > 0) {
+        response.headers.contentLength = contentLength;
+      }
+
+      if (request.method == 'HEAD' || contentLength == 0) {
+        await response.close();
+        return;
+      }
 
       bool clientClosed = false;
       response.done.catchError((_) {
