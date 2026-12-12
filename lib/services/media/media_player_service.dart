@@ -106,6 +106,7 @@ class MediaPlayerService {
   MpegTsInspectionResult? _lastInspection;
   bool sawMpegTsProbeFailure = false;
   bool usedTsRepairProxy = false;
+  bool userSelectedDecoder = false;
 
   final List<StreamSubscription> _subs = [];
   VoidCallback? _controllerNotifierListener;
@@ -332,6 +333,8 @@ class MediaPlayerService {
       'audio-codec-name',
       'ao-current',
       'estimated-vf-fps',
+      'decoder-frame-drop-count',
+      'frame-drop-count',
       'wid',
       'android-surface-size',
       'gpu-context',
@@ -385,7 +388,7 @@ class MediaPlayerService {
         'demuxer-lavf-analyzeduration': '8.0',
         'demuxer-lavf-probesize': '16777216',
         'demuxer-lavf-buffersize': '8388608',
-        'demuxer-lavf-o': 'scan_all_pmts=1',
+        'demuxer-lavf-o': 'scan_all_pmts=1,correct_ts_overflow=1',
         'force-seekable': 'yes',
         'hr-seek': 'default',
         'sub-auto': 'fuzzy',
@@ -402,7 +405,8 @@ class MediaPlayerService {
   }
 
   /// Dynamically switches between `HW+`, `HW`, and `SW` decoder modes.
-  Future<void> setDecoderMode(VideoDecoderMode mode) async {
+  Future<void> setDecoderMode(VideoDecoderMode mode, {bool byUser = false}) async {
+    if (byUser) userSelectedDecoder = true;
     decoderMode.value = mode;
     try {
       await _configFuture;
@@ -522,6 +526,12 @@ class MediaPlayerService {
           _recordTrace(
             'Engaged MpegTsRepairProxy ($effectiveUri, reason=${inspection.repairReason})',
           );
+          // Disguised/broken-PMT HLS TS files often stall h264_mediacodec after ~2s;
+          // proactively use multi-threaded FFmpeg SW decode unless user picked HW/HW+.
+          if (!userSelectedDecoder && decoderMode.value != VideoDecoderMode.sw) {
+            _recordTrace('Auto-selecting SW decoder for repaired downloader MPEG-TS stream');
+            await setDecoderMode(VideoDecoderMode.sw);
+          }
         } else if (uri.startsWith('/') &&
             (uri.contains('#') || uri.contains('?'))) {
           effectiveUri = Uri.file(uri).toString();
@@ -542,6 +552,21 @@ class MediaPlayerService {
       _recordTrace('Error opening media "$uri": $e', level: 'ERROR');
       LogService.instance.error('PLAYER', 'Error opening media "$uri": $e', e, st);
     }
+  }
+
+  Future<void> logPlaybackHealthSnapshot(String tag) async {
+    try {
+      final st = player.state;
+      final fps = await _safeGetProp('estimated-vf-fps');
+      final decDrops = await _safeGetProp('decoder-frame-drop-count');
+      final voDrops = await _safeGetProp('frame-drop-count');
+      final hw = await _safeGetProp('hwdec-current');
+      _recordTrace(
+        'Health[$tag]: mode=${decoderMode.value.shortLabel} hw=$hw '
+        'pos=${st.position.inMilliseconds}ms playing=${st.playing} '
+        'dims=${st.width}x${st.height} fps=$fps decDrops=$decDrops voDrops=$voDrops',
+      );
+    } catch (_) {}
   }
 
   Future<void> play() async {

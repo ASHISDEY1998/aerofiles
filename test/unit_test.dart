@@ -26,14 +26,15 @@ import 'package:aerofiles/screens/network/aerolink_about_sheet.dart';
 import 'package:aerofiles/screens/settings/settings_screen.dart';
 import 'package:aerofiles/widgets/aero_toast.dart';
 import 'package:aerofiles/widgets/media_quick_preview_modal.dart';
+import 'package:aerofiles/widgets/player_gesture_layer.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.7.3 > v2.7.2', () {
+    test('Detects newer remote version v2.7.4 > v2.7.3', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.3',
-        localVersion: '2.7.2',
-        localBuildNumber: '43',
+        remoteTag: 'v2.7.4',
+        localVersion: '2.7.3',
+        localBuildNumber: '44',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -41,20 +42,20 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.3',
-        localVersion: '2.7.3',
-        localBuildNumber: '44',
+        remoteTag: 'v2.7.4',
+        localVersion: '2.7.4',
+        localBuildNumber: '45',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.7.3 (Build 44)',
+        releaseTitle: 'AeroFiles v2.7.4 (Build 45)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.3+45',
-        localVersion: '2.7.3',
-        localBuildNumber: '44',
+        remoteTag: 'v2.7.4+46',
+        localVersion: '2.7.4',
+        localBuildNumber: '45',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -968,6 +969,100 @@ void main() {
       expect(res.patFound, isFalse);
       expect(res.needsRepair, isTrue);
       expect(res.detectedStreams[0x0100], MpegTsStreamType.h264);
+    });
+  });
+
+  group('PlayerGestureLayer Tap Recovery & Controls Tests', () {
+    testWidgets('Single tap immediately reveals hidden controls and toggles cleanly even with slight finger drift', (tester) async {
+      bool showControls = false;
+      int doubleTaps = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                return Stack(
+                  children: [
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: Container(color: Colors.black),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: PlayerGestureLayer(
+                        onSingleTap: () => setState(() => showControls = !showControls),
+                        onDoubleTap: (_) => doubleTaps++,
+                        onScaleStart: (_) {},
+                        onScaleUpdate: (_) {},
+                        onScaleEnd: (_) => false,
+                      ),
+                    ),
+                    if (showControls)
+                      const Positioned(
+                        top: 20,
+                        left: 20,
+                        child: Text('PLAYER_CONTROLS_VISIBLE'),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('PLAYER_CONTROLS_VISIBLE'), findsNothing);
+
+      // 1. Clean single tap reveals controls immediately with 0ms delay
+      await tester.tapAt(const Offset(200, 200));
+      await tester.pump();
+      expect(find.text('PLAYER_CONTROLS_VISIBLE'), findsOneWidget);
+
+      // Wait beyond double-tap window so next tap acts as a fresh single tap
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // 2. Second single tap hides controls
+      await tester.tapAt(const Offset(200, 200));
+      await tester.pump();
+      expect(find.text('PLAYER_CONTROLS_VISIBLE'), findsNothing);
+
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // 3. Sloppy tap with 12px finger drift (claims Scale arena on tablets) MUST still reveal controls!
+      final gesture = await tester.startGesture(const Offset(200, 200));
+      await gesture.moveBy(const Offset(12, 6));
+      await gesture.up();
+      await tester.pump();
+      expect(find.text('PLAYER_CONTROLS_VISIBLE'), findsOneWidget);
+      expect(doubleTaps, 0);
+    });
+
+    testWidgets('Quick double-tap triggers onDoubleTap callback cleanly', (tester) async {
+      Offset? doubleTapPos;
+      int singleTaps = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PlayerGestureLayer(
+              onSingleTap: () => singleTaps++,
+              onDoubleTap: (pos) => doubleTapPos = pos,
+              onScaleStart: (_) {},
+              onScaleUpdate: (_) {},
+              onScaleEnd: (_) => false,
+            ),
+          ),
+        ),
+      );
+
+      await tester.tapAt(const Offset(120, 200));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tapAt(const Offset(122, 202));
+      await tester.pump();
+
+      expect(singleTaps, 1); // First tap showed immediately
+      expect(doubleTapPos, isNotNull); // Second tap inside 280ms dispatched double-tap
     });
   });
 }
