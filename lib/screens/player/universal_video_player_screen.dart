@@ -89,10 +89,11 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   Timer? _zoomHudTimer;
   _PlayerGestureMode _gestureMode = _PlayerGestureMode.none;
 
-  // Horizontal seek gestures (Smooth seeking without middle preview box)
+  // Horizontal seek gestures (Smooth seeking without flooding mpv per drag frame)
   Duration _dragStartPosition = Duration.zero;
   Duration _targetSeekPosition = Duration.zero;
   double _dragAccumulatedDx = 0.0;
+  double? _scrubSeekMs;
 
   // Vertical swipe gestures (MX Player style: Left = Brightness, Right = Volume)
   double _brightness = 0.8; // 0.0 to 1.0 (real Android window brightness)
@@ -143,14 +144,17 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     });
 
     _errorSubscription = _mediaService.player.stream.error.listen((err) {
-      if (mounted && err.trim().isNotEmpty) {
-        LogService.instance.error('PLAYER', 'Playback error for "$_currentTitle": $err');
-        if (!_attemptDecoderFallback(reason: err)) {
-          setState(() {
-            _playbackError = err;
-            _showControls = true;
-          });
-        }
+      if (!mounted || err.trim().isEmpty) return;
+      if (!MediaPlayerService.isFatalVideoPlaybackError(err)) {
+        LogService.instance.warn('PLAYER', 'Non-fatal stream warning for "$_currentTitle": $err');
+        return;
+      }
+      LogService.instance.error('PLAYER', 'Playback error for "$_currentTitle": $err');
+      if (!_attemptDecoderFallback(reason: err)) {
+        setState(() {
+          _playbackError = err;
+          _showControls = true;
+        });
       }
     });
 
@@ -335,6 +339,8 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _showResumeBanner = false;
       _triedModesForVideo.clear();
       _hasRetriedTsRepair = false;
+      _scrubSeekMs = null;
+      _mediaService.userSelectedDecoder = false;
       _scale = 1.0;
       _panOffset = Offset.zero;
     });
@@ -438,7 +444,8 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     // Normal scale (<= 1.05): single-finger gestures (Seek, Brightness, Volume)
     if (_gestureMode == _PlayerGestureMode.none) {
       _accumulatedDelta += details.focalPointDelta;
-      if (_accumulatedDelta.distance < 8.0) return; // Prevent jitter before gesture direction locked
+      // 22px activation threshold prevents tablet finger-pad jitter from stealing screen taps
+      if (_accumulatedDelta.distance < 22.0) return;
 
       if (_accumulatedDelta.dx.abs() > _accumulatedDelta.dy.abs()) {
         _gestureMode = _PlayerGestureMode.seeking;
@@ -470,8 +477,9 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         0,
         totalDuration.inSeconds > 0 ? totalDuration.inSeconds : 0,
       );
-      _targetSeekPosition = Duration(seconds: newPosSec);
-      _mediaService.player.seek(_targetSeekPosition);
+      setState(() {
+        _targetSeekPosition = Duration(seconds: newPosSec);
+      });
     } else if (_gestureMode == _PlayerGestureMode.brightness) {
       final screenHeight = MediaQuery.of(context).size.height;
       // 42% of vertical screen height sweeps full 0..100% cleanly on phones & tablets
@@ -930,6 +938,14 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       return true;
     }
 
+    if (_mediaService.decoderMode.value == VideoDecoderMode.sw) {
+      // Never auto-switch away from SW into less-compatible HW/HW+ when video dims/surface are ready
+      final st = _mediaService.player.state;
+      if ((st.width ?? 0) > 0 && (st.height ?? 0) > 0) {
+        return false;
+      }
+    }
+
     final currentMode = _mediaService.decoderMode.value;
     _triedModesForVideo.add(currentMode);
     final nextMode = MediaPlayerService.nextFallbackDecoder(currentMode, _triedModesForVideo);
@@ -999,7 +1015,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
 
     try {
       await _mediaService.setDecoderMode(mode, byUser: byUser);
-      await _mediaService.openMedia(_currentPlaybackUri);
+      await _mediaService.openMedia(_currentPlaybackUri, allowAutoSw: false);
       if (savedPos.inSeconds > 1) {
         await Future.delayed(const Duration(milliseconds: 350));
         await _mediaService.seek(savedPos);
@@ -1741,6 +1757,30 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 ),
               ),
 
+            // Horizontal Swipe Seek Preview Pill (commits once on release)
+            if (_gestureMode == _PlayerGestureMode.seeking)
+              Center(
+                child: IgnorePointer(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xCC000000),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: Colors.white24, width: 0.8),
+                    ),
+                    child: Text(
+                      _formatDuration(_targetSeekPosition),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
             // Left Brightness HUD Indicator
             if (_isAdjustingBrightness)
               Positioned(
@@ -2175,6 +2215,47 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                             ],
                           ),
                         ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+            // Always-available low-profile Show Controls corner pill when controls are hidden
+            if (!_showControls)
+              Positioned(
+                top: MediaQuery.of(context).padding.top + 10,
+                right: 14,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(18),
+                    onTap: () {
+                      setState(() => _showControls = true);
+                      _startHideTimer();
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: const Color(0x66000000),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: Colors.white24, width: 0.7),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(CupertinoIcons.slider_horizontal_3, color: Colors.white70, size: 15),
+                          SizedBox(width: 5),
+                          Text(
+                            'Controls',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              decoration: TextDecoration.none,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -2628,6 +2709,9 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                     builder: (context, posSnap) {
                       final pos = posSnap.data ?? Duration.zero;
                       final total = player.state.duration;
+                      final totalMs = total.inMilliseconds;
+                      final displayMs = _scrubSeekMs ??
+                          pos.inMilliseconds.clamp(0, totalMs > 0 ? totalMs : 0).toDouble();
 
                       return Column(
                         mainAxisSize: MainAxisSize.min,
@@ -2636,7 +2720,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Text(
-                                _formatDuration(pos),
+                                _formatDuration(Duration(milliseconds: displayMs.round())),
                                 style: const TextStyle(color: Colors.white70, fontSize: 13),
                               ),
                               Text(
@@ -2654,11 +2738,16 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                               overlayColor: const Color(0x330A84FF),
                             ),
                             child: Slider(
-                              value: pos.inMilliseconds.clamp(0, total.inMilliseconds).toDouble(),
-                              max: total.inMilliseconds > 0 ? total.inMilliseconds.toDouble() : 1.0,
+                              value: displayMs.clamp(0.0, totalMs > 0 ? totalMs.toDouble() : 1.0),
+                              max: totalMs > 0 ? totalMs.toDouble() : 1.0,
                               onChanged: (val) {
                                 _startHideTimer();
+                                setState(() => _scrubSeekMs = val);
+                              },
+                              onChangeEnd: (val) {
+                                setState(() => _scrubSeekMs = null);
                                 player.seek(Duration(milliseconds: val.toInt()));
+                                _startHideTimer();
                               },
                             ),
                           ),

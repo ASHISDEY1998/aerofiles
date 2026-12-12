@@ -74,6 +74,23 @@ class MediaPlayerService {
     }
   }
 
+  /// Returns `true` only for fatal video/demuxer/codec errors where switching
+  /// video decoders or showing the error card makes sense. Transient audio-frame
+  /// glitches, seek queue rejections, and probe warnings are handled in-stream.
+  static bool isFatalVideoPlaybackError(String error) {
+    final lower = error.toLowerCase();
+    if (lower.contains('error decoding audio') ||
+        lower.contains('audio device underrun') ||
+        lower.contains('error running command') ||
+        lower.contains('property not found') ||
+        lower.contains('failed to create file cache') ||
+        lower.contains('http-header-fields') ||
+        lower.contains('cannot copy surface of this format')) {
+      return false;
+    }
+    return true;
+  }
+
   /// Selects the next untried decoder fallback in priority order (`HW -> HW+ -> SW`).
   static VideoDecoderMode? nextFallbackDecoder(
     VideoDecoderMode current,
@@ -412,20 +429,21 @@ class MediaPlayerService {
       await _configFuture;
       final dynamic native = player.platform;
       if (native != null) {
-        await native.setProperty('hwdec', mode.mpvHwdec, waitForInitialization: false);
-        await native.setProperty(
-          'vd-lavc-threads',
-          mode == VideoDecoderMode.sw ? '6' : '4',
-          waitForInitialization: false,
-        );
+        // Clear/apply vf BEFORE changing hwdec so format=yuv420p never breaks mediacodec surface init
         await native.setProperty(
           'vf',
           mode == VideoDecoderMode.sw ? 'format=yuv420p' : '',
           waitForInitialization: false,
         );
+        await native.setProperty(
+          'vd-lavc-threads',
+          mode == VideoDecoderMode.sw ? '6' : '4',
+          waitForInitialization: false,
+        );
+        await native.setProperty('hwdec', mode.mpvHwdec, waitForInitialization: false);
         await native.setProperty('vid', 'auto', waitForInitialization: false);
       }
-      LogService.instance.info('PLAYER', 'Decoder switched to ${mode.shortLabel} (${mode.mpvHwdec})');
+      _recordTrace('Decoder switched to ${mode.shortLabel} (${mode.mpvHwdec}) byUser=$byUser');
     } catch (e) {
       LogService.instance.warn('PLAYER', 'Error switching decoder mode: $e');
     }
@@ -498,6 +516,7 @@ class MediaPlayerService {
     String uri, {
     bool autoPlay = true,
     bool forceTsRepair = false,
+    bool allowAutoSw = true,
   }) async {
     try {
       await _configFuture;
@@ -527,8 +546,8 @@ class MediaPlayerService {
             'Engaged MpegTsRepairProxy ($effectiveUri, reason=${inspection.repairReason})',
           );
           // Disguised/broken-PMT HLS TS files often stall h264_mediacodec after ~2s;
-          // proactively use multi-threaded FFmpeg SW decode unless user picked HW/HW+.
-          if (!userSelectedDecoder && decoderMode.value != VideoDecoderMode.sw) {
+          // proactively use multi-threaded FFmpeg SW decode unless explicitly overridden.
+          if (allowAutoSw && !userSelectedDecoder && decoderMode.value != VideoDecoderMode.sw) {
             _recordTrace('Auto-selecting SW decoder for repaired downloader MPEG-TS stream');
             await setDecoderMode(VideoDecoderMode.sw);
           }

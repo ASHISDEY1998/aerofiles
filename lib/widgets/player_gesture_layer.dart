@@ -1,10 +1,22 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
+
+class _TrackedTouch {
+  final Offset startGlobal;
+  final Offset startLocal;
+  bool expired = false;
+  Timer? timer;
+
+  _TrackedTouch({
+    required this.startGlobal,
+    required this.startLocal,
+  });
+}
 
 /// Reliable video-player gesture overlay supporting instant single-tap control
 /// toggling (`0ms` delay), fast double-tap actions, and 1/2-finger drag/pinch
-/// gestures without ever locking out taps when controls auto-hide.
+/// gestures without locking out taps when controls auto-hide or when a palm/
+/// thumb rests on the tablet bezel edge.
 class PlayerGestureLayer extends StatefulWidget {
   final VoidCallback onSingleTap;
   final void Function(Offset localPosition) onDoubleTap;
@@ -33,23 +45,19 @@ class PlayerGestureLayer extends StatefulWidget {
 }
 
 class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
-  int _activeCount = 0;
-  bool _wasMultiTouch = false;
-  Offset _downPos = Offset.zero;
-  Offset _downLocalPos = Offset.zero;
-  bool _withinTapHoldWindow = true;
-  bool _handledInCurrentTouch = false;
+  final Map<int, _TrackedTouch> _touches = {};
+  bool _handledInCurrentCycle = false;
 
   Offset? _lastTapPos;
   Timer? _doubleTapWindowTimer;
-  Timer? _tapHoldTimer;
-  Timer? _staleTouchTimer;
 
   @override
   void dispose() {
     _doubleTapWindowTimer?.cancel();
-    _tapHoldTimer?.cancel();
-    _staleTouchTimer?.cancel();
+    for (final t in _touches.values) {
+      t.timer?.cancel();
+    }
+    _touches.clear();
     super.dispose();
   }
 
@@ -73,65 +81,41 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (event) {
-        if (_activeCount <= 0) {
-          _activeCount = 0;
-          _wasMultiTouch = false;
-        }
-        _activeCount++;
-        // Guard against missed cancel events on Android bezel/edge touches.
-        _staleTouchTimer?.cancel();
-        _staleTouchTimer = Timer(const Duration(seconds: 2), () {
-          _activeCount = 0;
-          _wasMultiTouch = false;
+        _handledInCurrentCycle = false;
+        _touches.remove(event.pointer)?.timer?.cancel();
+        final touch = _TrackedTouch(
+          startGlobal: event.position,
+          startLocal: event.localPosition,
+        );
+        touch.timer = Timer(const Duration(milliseconds: 450), () {
+          touch.expired = true;
         });
-
-        if (_activeCount == 1) {
-          _downPos = event.position;
-          _downLocalPos = event.localPosition;
-          _handledInCurrentTouch = false;
-          _withinTapHoldWindow = true;
-          _tapHoldTimer?.cancel();
-          _tapHoldTimer = Timer(const Duration(milliseconds: 450), () {
-            _withinTapHoldWindow = false;
-          });
-        } else {
-          _wasMultiTouch = true;
-        }
+        _touches[event.pointer] = touch;
       },
       onPointerUp: (event) {
-        _activeCount = math.max(0, _activeCount - 1);
-        if (_activeCount == 0) {
-          _staleTouchTimer?.cancel();
-          _tapHoldTimer?.cancel();
-        }
-        if (_activeCount == 0 &&
-            !_wasMultiTouch &&
-            !_handledInCurrentTouch &&
-            _withinTapHoldWindow) {
-          final dist = (event.position - _downPos).distance;
-          final tapLocal = _downLocalPos;
+        final touch = _touches.remove(event.pointer);
+        touch?.timer?.cancel();
+        if (touch != null && !touch.expired && !_handledInCurrentCycle) {
+          final dist = (event.position - touch.startGlobal).distance;
           if (dist < 22.0) {
+            final localPos = touch.startLocal;
             Future.microtask(() {
-              if (mounted && !_handledInCurrentTouch) {
-                _handledInCurrentTouch = true;
-                _dispatchTap(tapLocal);
+              if (mounted && !_handledInCurrentCycle) {
+                _handledInCurrentCycle = true;
+                _dispatchTap(localPos);
               }
             });
           }
         }
       },
-      onPointerCancel: (_) {
-        _activeCount = math.max(0, _activeCount - 1);
-        if (_activeCount == 0) {
-          _staleTouchTimer?.cancel();
-          _tapHoldTimer?.cancel();
-        }
+      onPointerCancel: (event) {
+        _touches.remove(event.pointer)?.timer?.cancel();
       },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapUp: (details) {
-          if (!_handledInCurrentTouch) {
-            _handledInCurrentTouch = true;
+          if (!_handledInCurrentCycle) {
+            _handledInCurrentCycle = true;
             _dispatchTap(details.localPosition);
           }
         },
@@ -140,7 +124,7 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
         onScaleEnd: (details) {
           final consumedByDragOrZoom = widget.onScaleEnd(details);
           if (consumedByDragOrZoom) {
-            _handledInCurrentTouch = true;
+            _handledInCurrentCycle = true;
           }
         },
         child: widget.child ?? const SizedBox.expand(),

@@ -30,11 +30,11 @@ import 'package:aerofiles/widgets/player_gesture_layer.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.7.4 > v2.7.3', () {
+    test('Detects newer remote version v2.7.5 > v2.7.4', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.4',
-        localVersion: '2.7.3',
-        localBuildNumber: '44',
+        remoteTag: 'v2.7.5',
+        localVersion: '2.7.4',
+        localBuildNumber: '45',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -42,20 +42,20 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.4',
-        localVersion: '2.7.4',
-        localBuildNumber: '45',
+        remoteTag: 'v2.7.5',
+        localVersion: '2.7.5',
+        localBuildNumber: '46',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.7.4 (Build 45)',
+        releaseTitle: 'AeroFiles v2.7.5 (Build 46)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.4+46',
-        localVersion: '2.7.4',
-        localBuildNumber: '45',
+        remoteTag: 'v2.7.5+47',
+        localVersion: '2.7.5',
+        localBuildNumber: '46',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -797,6 +797,14 @@ void main() {
       expect(report, contains('MPV[vo/gpu/INFO] test surface trace'));
       logSvc.clearPlaybackTrace();
     });
+
+    test('isFatalVideoPlaybackError ignores transient audio/seek errors and catches fatal video errors', () {
+      expect(MediaPlayerService.isFatalVideoPlaybackError('Error decoding audio.'), isFalse);
+      expect(MediaPlayerService.isFatalVideoPlaybackError('error running command _command(seek, 394.9640, absolute)'), isFalse);
+      expect(MediaPlayerService.isFatalVideoPlaybackError('Failed to create file cache.'), isFalse);
+      expect(MediaPlayerService.isFatalVideoPlaybackError('Failed to initialize decoder'), isTrue);
+      expect(MediaPlayerService.isFatalVideoPlaybackError('Failed to open file'), isTrue);
+    });
   });
 
   group('MpegTsRepairProxy & Container Inspector Tests', () {
@@ -1063,6 +1071,44 @@ void main() {
 
       expect(singleTaps, 1); // First tap showed immediately
       expect(doubleTapPos, isNotNull); // Second tap inside 280ms dispatched double-tap
+    });
+
+    testWidgets('Screen tap still reveals controls even while another thumb/palm rests on tablet bezel', (tester) async {
+      bool showControls = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => PlayerGestureLayer(
+                onSingleTap: () => setState(() => showControls = !showControls),
+                onDoubleTap: (_) {},
+                onScaleStart: (_) {},
+                onScaleUpdate: (_) {},
+                onScaleEnd: (_) => false,
+                child: Center(
+                  child: Text(showControls ? 'VISIBLE' : 'HIDDEN'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('HIDDEN'), findsOneWidget);
+
+      // Simulate user holding tablet edge with left thumb while tapping screen with right finger
+      final bezelThumb = await tester.startGesture(const Offset(5, 300));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final centerTap = await tester.startGesture(const Offset(250, 200));
+      await tester.pump(const Duration(milliseconds: 40));
+      await centerTap.up();
+      await tester.pump();
+
+      expect(find.text('VISIBLE'), findsOneWidget);
+      await bezelThumb.up();
+      await tester.pump();
     });
   });
 }
