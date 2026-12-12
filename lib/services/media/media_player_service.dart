@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -97,7 +98,15 @@ class MediaPlayerService {
   late final Player player;
   late final VideoController controller;
   final ValueNotifier<VideoDecoderMode> decoderMode = ValueNotifier<VideoDecoderMode>(VideoDecoderMode.hwPlus);
+  final List<String> playerSessionLogs = [];
   late final Future<void> _configFuture;
+
+  final List<StreamSubscription> _subs = [];
+  VoidCallback? _controllerNotifierListener;
+  dynamic _attachedPlatformController;
+  VoidCallback? _texIdListener;
+  VoidCallback? _rectListener;
+  VoidCallback? _widListener;
 
   bool _isDisposed = false;
   void Function()? onAudioFocusInterrupted;
@@ -105,12 +114,30 @@ class MediaPlayerService {
   void Function()? onMediaNext;
   void Function()? onMediaPrevious;
 
+  void _recordTrace(String message, {String level = 'INFO'}) {
+    final ts = DateTime.now().toIso8601String().substring(11, 23);
+    final line = '[$ts] [$level] $message';
+    playerSessionLogs.add(line);
+    if (playerSessionLogs.length > 600) {
+      playerSessionLogs.removeAt(0);
+    }
+    LogService.instance.recordPlaybackTrace(message);
+    if (level == 'ERROR') {
+      LogService.instance.error('PLAYER', message);
+    } else if (level == 'WARN') {
+      LogService.instance.warn('PLAYER', message);
+    } else {
+      LogService.instance.info('PLAYER', message);
+    }
+  }
+
   MediaPlayerService({VideoDecoderMode initialMode = VideoDecoderMode.hwPlus}) {
     decoderMode.value = initialMode;
     ensureInitialized();
     player = Player(
       configuration: const PlayerConfiguration(
         title: 'AeroFiles Universal Player',
+        logLevel: MPVLogLevel.v,
         bufferSize: 64 * 1024 * 1024, // 64MB buffer for smooth local & network playback
         protocolWhitelist: [
           '*',
@@ -141,6 +168,8 @@ class MediaPlayerService {
       ),
     );
 
+    _recordTrace('Engine created with initialMode=${initialMode.shortLabel} (${initialMode.mpvHwdec})');
+    _attachTelemetryListeners();
     _configFuture = _configureEngineProperties();
 
     _audioChannel.setMethodCallHandler((call) async {
@@ -167,15 +196,146 @@ class MediaPlayerService {
       }
     });
 
-    player.stream.playing.listen((isPlaying) {
+    _subs.add(player.stream.playing.listen((isPlaying) {
       if (Platform.isAndroid) {
         _audioChannel.invokeMethod('updatePlaybackState', {'isPlaying': isPlaying});
       }
-    });
+    }));
 
-    player.stream.error.listen((error) {
-      LogService.instance.error('PLAYER', 'media_kit player error: $error');
-    });
+    _subs.add(player.stream.error.listen((error) {
+      if (error.trim().isNotEmpty) {
+        _recordTrace('MPV_ERROR: $error', level: 'ERROR');
+      }
+    }));
+  }
+
+  void _attachTelemetryListeners() {
+    _subs.add(player.stream.log.listen((log) {
+      final txt = log.text.trim();
+      if (txt.isEmpty) return;
+      final prefix = log.prefix;
+      final lvl = log.level.toUpperCase();
+      // Filter noisy per-packet timing lines while keeping all decoder/vo/surface/ffmpeg logs
+      if (lvl == 'TRACE' || txt.contains('A-V:') || txt.contains('status line')) return;
+      _recordTrace('MPV[$prefix/$lvl] $txt');
+    }));
+
+    _subs.add(player.stream.tracks.listen((tracks) {
+      final vTracks = tracks.video
+          .where((v) => v.id != 'auto' && v.id != 'no')
+          .map((v) => 'id=${v.id} codec=${v.codec} dec=${v.decoder} ${v.w}x${v.h}@${v.fps}fps')
+          .join('; ');
+      final aTracks = tracks.audio
+          .where((a) => a.id != 'auto' && a.id != 'no')
+          .map((a) => 'id=${a.id} codec=${a.codec} ch=${a.channels} rate=${a.samplerate}')
+          .join('; ');
+      _recordTrace('Tracks: video=[$vTracks] audio=[$aTracks]');
+    }));
+
+    _subs.add(player.stream.videoParams.listen((p) {
+      _recordTrace(
+        'VideoParams: w=${p.w} h=${p.h} dw=${p.dw} dh=${p.dh} '
+        'pixfmt=${p.pixelformat} hwPixfmt=${p.hwPixelformat} '
+        'matrix=${p.colormatrix} primaries=${p.primaries} gamma=${p.gamma} rot=${p.rotate}',
+      );
+    }));
+
+    _controllerNotifierListener = () {
+      final plat = controller.notifier.value;
+      if (plat == null || identical(plat, _attachedPlatformController)) return;
+      _attachedPlatformController = plat;
+      _recordTrace('PlatformVideoController attached: ${plat.runtimeType}');
+
+      _texIdListener = () => _recordTrace('Surface texture id -> ${plat.id.value}');
+      _rectListener = () => _recordTrace('Surface rect -> ${plat.rect.value}');
+      plat.id.addListener(_texIdListener!);
+      plat.rect.addListener(_rectListener!);
+
+      try {
+        final dynamic dynPlat = plat;
+        final widNotifier = dynPlat.wid;
+        if (widNotifier is ValueNotifier<int?>) {
+          _widListener = () => _recordTrace('Android Surface wid -> ${widNotifier.value}');
+          widNotifier.addListener(_widListener!);
+          _recordTrace('Initial Surface wid=${widNotifier.value} id=${plat.id.value} rect=${plat.rect.value}');
+        }
+      } catch (_) {}
+    };
+    controller.notifier.addListener(_controllerNotifierListener!);
+    if (controller.notifier.value != null) {
+      _controllerNotifierListener!();
+    }
+  }
+
+  Future<String> _safeGetProp(String key) async {
+    try {
+      final dynamic native = player.platform;
+      if (native == null) return '<no-platform>';
+      final val = await native.getProperty(key, waitForInitialization: false);
+      return val?.toString() ?? '<null>';
+    } catch (e) {
+      return '<err: $e>';
+    }
+  }
+
+  /// Generates a complete diagnostic snapshot + libmpv trace for troubleshooting.
+  Future<String> buildDiagnosticReport({
+    required String title,
+    required String uri,
+  }) async {
+    final buf = StringBuffer();
+    buf.writeln('=== AeroFiles Video Playback Diagnostic Report ===');
+    buf.writeln('Generated: ${DateTime.now().toIso8601String()}');
+    buf.writeln('OS: ${Platform.operatingSystem} ${Platform.operatingSystemVersion}');
+    buf.writeln('Title: $title');
+    buf.writeln('URI: $uri');
+    if (uri.startsWith('/')) {
+      try {
+        final f = File(uri);
+        buf.writeln('LocalFile: exists=${f.existsSync()} size=${f.existsSync() ? f.lengthSync() : -1}');
+      } catch (e) {
+        buf.writeln('LocalFile check err: $e');
+      }
+    }
+
+    final st = player.state;
+    buf.writeln('DecoderMode: ${decoderMode.value.shortLabel} (${decoderMode.value.mpvHwdec})');
+    buf.writeln('PlayerState: playing=${st.playing} buffering=${st.buffering} completed=${st.completed}');
+    buf.writeln('Position: ${st.position} / ${st.duration}');
+    buf.writeln('StateDims: ${st.width}x${st.height} volume=${st.volume} rate=${st.rate}');
+    buf.writeln('SelectedTracks: video=${st.track.video.id}(${st.track.video.codec}) audio=${st.track.audio.id}(${st.track.audio.codec})');
+    buf.writeln('Surface: id=${controller.id.value} rect=${controller.rect.value} platform=${controller.notifier.value?.runtimeType} completed=${controller.platform.isCompleted}');
+
+    const propKeys = [
+      'vo',
+      'vo-configured',
+      'vid',
+      'hwdec',
+      'hwdec-current',
+      'video-codec',
+      'video-format',
+      'video-out-params',
+      'audio-codec-name',
+      'ao-current',
+      'estimated-vf-fps',
+      'wid',
+      'android-surface-size',
+      'gpu-context',
+      'opengl-es',
+      'fbo-format',
+      'vd-lavc-dr',
+      'vf',
+    ];
+    buf.writeln('\n--- Live libmpv Properties ---');
+    for (final k in propKeys) {
+      buf.writeln('$k = ${await _safeGetProp(k)}');
+    }
+
+    buf.writeln('\n--- Playback Session Trace (${playerSessionLogs.length} lines) ---');
+    for (final line in playerSessionLogs) {
+      buf.writeln(line);
+    }
+    return buf.toString();
   }
 
   Future<void> _configureEngineProperties() async {
@@ -210,8 +370,9 @@ class MediaPlayerService {
       for (final entry in props.entries) {
         await native.setProperty(entry.key, entry.value, waitForInitialization: false);
       }
+      _recordTrace('Configured mpv props: hwdec=${mode.mpvHwdec}, fbo=rgba8, dr=no, vf=${props['vf']}');
     } catch (e) {
-      LogService.instance.warn('PLAYER', 'Could not apply all mpv properties: $e');
+      _recordTrace('Could not apply all mpv properties: $e', level: 'WARN');
     }
   }
 
@@ -298,7 +459,7 @@ class MediaPlayerService {
       if (uri.startsWith('/') && (uri.contains('#') || uri.contains('?'))) {
         effectiveUri = Uri.file(uri).toString();
       }
-      LogService.instance.info('PLAYER', 'media_kit opening (${decoderMode.value.shortLabel}) uri: $effectiveUri');
+      _recordTrace('media_kit opening (${decoderMode.value.shortLabel}) uri: $effectiveUri');
       if (autoPlay) {
         await requestAudioFocus();
       }
@@ -307,6 +468,7 @@ class MediaPlayerService {
         play: autoPlay,
       );
     } catch (e, st) {
+      _recordTrace('Error opening media "$uri": $e', level: 'ERROR');
       LogService.instance.error('PLAYER', 'Error opening media "$uri": $e', e, st);
     }
   }
@@ -360,6 +522,26 @@ class MediaPlayerService {
   void dispose() {
     if (!_isDisposed) {
       _isDisposed = true;
+      for (final s in _subs) {
+        s.cancel();
+      }
+      _subs.clear();
+      if (_controllerNotifierListener != null) {
+        controller.notifier.removeListener(_controllerNotifierListener!);
+      }
+      if (_attachedPlatformController != null) {
+        if (_texIdListener != null) {
+          _attachedPlatformController.id.removeListener(_texIdListener!);
+        }
+        if (_rectListener != null) {
+          _attachedPlatformController.rect.removeListener(_rectListener!);
+        }
+        try {
+          if (_widListener != null && _attachedPlatformController.wid is ValueNotifier<int?>) {
+            (_attachedPlatformController.wid as ValueNotifier<int?>).removeListener(_widListener!);
+          }
+        } catch (_) {}
+      }
       decoderMode.dispose();
       abandonAudioFocus();
       player.dispose();

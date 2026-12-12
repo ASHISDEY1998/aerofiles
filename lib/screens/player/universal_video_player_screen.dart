@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/log_service.dart';
@@ -956,52 +958,199 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
           'Switch Hardware / Software decoding (MX-style fallback)\n'
           'Video: $dims ($vCodec) • Surface: $surfaceText',
         ),
-        actions: VideoDecoderMode.values.map((mode) {
-          final isSelected = mode == current;
-          return CupertinoActionSheetAction(
+        actions: [
+          ...VideoDecoderMode.values.map((mode) {
+            final isSelected = mode == current;
+            return CupertinoActionSheetAction(
+              onPressed: () {
+                Navigator.pop(ctx);
+                if (mode != current) {
+                  _triedModesForVideo.clear();
+                  _switchDecoderAndReload(mode);
+                }
+              },
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (isSelected) ...[
+                        const Icon(CupertinoIcons.checkmark_alt, color: AppleColors.systemBlue, size: 18),
+                        const SizedBox(width: 6),
+                      ],
+                      Text(
+                        mode.title,
+                        style: TextStyle(
+                          color: isSelected
+                              ? AppleColors.systemBlue
+                              : (isDark ? Colors.white : Colors.black),
+                          fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    mode.subtitle,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: isDark ? Colors.white60 : Colors.black54,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+          CupertinoActionSheetAction(
             onPressed: () {
               Navigator.pop(ctx);
-              if (mode != current) {
-                _triedModesForVideo.clear();
-                _switchDecoderAndReload(mode);
-              }
+              _showPlaybackLogSheet();
             },
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+            child: const Row(
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    if (isSelected) ...[
-                      const Icon(CupertinoIcons.checkmark_alt, color: AppleColors.systemBlue, size: 18),
-                      const SizedBox(width: 6),
-                    ],
-                    Text(
-                      mode.title,
-                      style: TextStyle(
-                        color: isSelected
-                            ? AppleColors.systemBlue
-                            : (isDark ? Colors.white : Colors.black),
-                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 2),
+                Icon(CupertinoIcons.doc_text_search, size: 18, color: AppleColors.systemTeal),
+                SizedBox(width: 8),
                 Text(
-                  mode.subtitle,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: isDark ? Colors.white60 : Colors.black54,
-                  ),
+                  'View / Share Playback Log',
+                  style: TextStyle(color: AppleColors.systemTeal, fontWeight: FontWeight.w600),
                 ),
               ],
             ),
-          );
-        }).toList(),
+          ),
+        ],
         cancelButton: CupertinoActionSheetAction(
           onPressed: () => Navigator.pop(ctx),
           child: const Text('Cancel'),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showPlaybackLogSheet() async {
+    final wasPlaying = _mediaService.player.state.playing;
+    if (wasPlaying) {
+      await _mediaService.pause();
+    }
+    final report = await _mediaService.buildDiagnosticReport(
+      title: _currentTitle,
+      uri: _currentPlaybackUri,
+    );
+    if (!mounted) return;
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    showCupertinoModalPopup(
+      context: context,
+      builder: (modalCtx) => Material(
+        color: Colors.transparent,
+        child: DefaultTextStyle(
+          style: TextStyle(
+            color: isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight,
+            decoration: TextDecoration.none,
+            fontFamily: '.SF Pro Text',
+          ),
+          child: Container(
+            height: MediaQuery.of(context).size.height * 0.85,
+            decoration: BoxDecoration(
+              color: isDark ? AppleColors.darkElevated : AppleColors.lightCard,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                children: [
+                  const SizedBox(height: 8),
+                  Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: isDark ? Colors.white24 : Colors.black26,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        CupertinoButton(
+                          padding: EdgeInsets.zero,
+                          onPressed: () => Navigator.pop(modalCtx),
+                          child: const Text('Close', style: TextStyle(decoration: TextDecoration.none)),
+                        ),
+                        Text(
+                          'Playback Debug Log',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                            color: isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight,
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CupertinoButton(
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              onPressed: () async {
+                                try {
+                                  final tmpDir = await getTemporaryDirectory();
+                                  final f = File('${tmpDir.path}/aerofiles_video_log.txt');
+                                  await f.writeAsString(report, flush: true);
+                                  await SharePlus.instance.share(
+                                    ShareParams(
+                                      files: [XFile(f.path)],
+                                      subject: 'AeroFiles Video Playback Log',
+                                    ),
+                                  );
+                                } catch (e) {
+                                  if (mounted) {
+                                    _showPlayerToast('Share failed: $e', tone: AeroToastTone.error);
+                                  }
+                                }
+                              },
+                              child: const Text('Share', style: TextStyle(decoration: TextDecoration.none)),
+                            ),
+                            CupertinoButton(
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              onPressed: () async {
+                                await Clipboard.setData(ClipboardData(text: report));
+                                if (modalCtx.mounted) Navigator.pop(modalCtx);
+                                if (mounted) {
+                                  _showPlayerToast(
+                                    'Playback log copied to clipboard',
+                                    tone: AeroToastTone.success,
+                                  );
+                                }
+                              },
+                              child: const Text('Copy', style: TextStyle(fontWeight: FontWeight.w700, decoration: TextDecoration.none)),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(14),
+                      child: SelectableText(
+                        report,
+                        style: TextStyle(
+                          fontFamily: 'Courier',
+                          fontSize: 11,
+                          height: 1.4,
+                          color: isDark ? Colors.white70 : Colors.black87,
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -1679,6 +1828,13 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                             color: Colors.white12,
                             borderRadius: BorderRadius.circular(12),
+                            onPressed: _showPlaybackLogSheet,
+                            child: const Text('Debug Log', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                          ),
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            color: Colors.white12,
+                            borderRadius: BorderRadius.circular(12),
                             onPressed: () {
                               if (_playlist.isNotEmpty && _currentIndex >= 0 && _currentIndex < _playlist.length) {
                                 FileOperationService.instance.openWith(_playlist[_currentIndex]);
@@ -2027,6 +2183,12 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                               ),
                             ),
                           ),
+                          // 1-tap Playback Debug Log button
+                          IconButton(
+                            icon: const Icon(CupertinoIcons.doc_text_search, color: Colors.white, size: 20),
+                            tooltip: 'Playback Debug Log',
+                            onPressed: _showPlaybackLogSheet,
+                          ),
                           // Rotate Screen Toggle Button
                           IconButton(
                             icon: Icon(
@@ -2154,6 +2316,9 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                                   case 'speed':
                                     _showSpeedSelector();
                                     break;
+                                  case 'debug_log':
+                                    _showPlaybackLogSheet();
+                                    break;
                                   case 'delete':
                                     _confirmDeleteCurrentVideo();
                                     break;
@@ -2218,6 +2383,16 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                                       const Icon(CupertinoIcons.speedometer, color: Colors.white, size: 20),
                                       const SizedBox(width: 12),
                                       Text('Speed (${_playbackSpeed}x)', style: const TextStyle(color: Colors.white)),
+                                    ],
+                                  ),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'debug_log',
+                                  child: Row(
+                                    children: [
+                                      Icon(CupertinoIcons.doc_text_search, color: AppleColors.systemTeal, size: 20),
+                                      SizedBox(width: 12),
+                                      Text('Playback Debug Log', style: TextStyle(color: AppleColors.systemTeal)),
                                     ],
                                   ),
                                 ),

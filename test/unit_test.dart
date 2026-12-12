@@ -11,6 +11,7 @@ import 'package:aerofiles/services/archive_service.dart';
 import 'package:aerofiles/services/security/biometric_service.dart';
 import 'package:aerofiles/services/settings_service.dart';
 import 'package:aerofiles/services/app_update_service.dart';
+import 'package:aerofiles/services/log_service.dart';
 import 'package:aerofiles/services/media/media_player_service.dart';
 import 'package:aerofiles/services/media/video_editor_service.dart';
 import 'package:aerofiles/services/vfs/local_vfs.dart';
@@ -26,11 +27,11 @@ import 'package:aerofiles/widgets/media_quick_preview_modal.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.7.1 > v2.7.0', () {
+    test('Detects newer remote version v2.7.2 > v2.7.1', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.1',
-        localVersion: '2.7.0',
-        localBuildNumber: '41',
+        remoteTag: 'v2.7.2',
+        localVersion: '2.7.1',
+        localBuildNumber: '42',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -38,20 +39,20 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.1',
-        localVersion: '2.7.1',
-        localBuildNumber: '42',
+        remoteTag: 'v2.7.2',
+        localVersion: '2.7.2',
+        localBuildNumber: '43',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.7.1 (Build 42)',
+        releaseTitle: 'AeroFiles v2.7.2 (Build 43)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.7.1+43',
-        localVersion: '2.7.1',
-        localBuildNumber: '42',
+        remoteTag: 'v2.7.2+44',
+        localVersion: '2.7.2',
+        localBuildNumber: '43',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -781,6 +782,17 @@ void main() {
         ),
         isNull,
       );
+    });
+
+    test('LogService always records playback traces into diagnostic report', () async {
+      final logSvc = LogService.instance;
+      logSvc.clearPlaybackTrace();
+      logSvc.recordPlaybackTrace('MPV[vo/gpu/INFO] test surface trace');
+      final report = await logSvc.getLogContent();
+      expect(logSvc.playbackTrace.length, 1);
+      expect(report, contains('Recent Video Player / libmpv Trace'));
+      expect(report, contains('MPV[vo/gpu/INFO] test surface trace'));
+      logSvc.clearPlaybackTrace();
     });
   });
 }

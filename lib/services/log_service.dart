@@ -37,11 +37,29 @@ class LogService extends ChangeNotifier {
   bool _isLoggingEnabled = false;
   File? _logFile;
   final List<LogEntry> _recentEntries = [];
+  final List<String> _playbackTrace = [];
   int _entryCount = 0;
 
   bool get isLoggingEnabled => _isLoggingEnabled;
   int get entryCount => _entryCount;
   List<LogEntry> get recentEntries => List.unmodifiable(_recentEntries);
+  List<String> get playbackTrace => List.unmodifiable(_playbackTrace);
+
+  /// Always captures low-level playback / libmpv trace lines in memory (up to 600)
+  /// so users can share video diagnostics even if Settings logging was off.
+  void recordPlaybackTrace(String line) {
+    final ts = DateTime.now().toIso8601String().substring(11, 23);
+    final formatted = '[$ts] $line';
+    _playbackTrace.add(formatted);
+    if (_playbackTrace.length > 600) {
+      _playbackTrace.removeAt(0);
+    }
+    if (_isLoggingEnabled) {
+      _appendToFile(formatted);
+    }
+  }
+
+  void clearPlaybackTrace() => _playbackTrace.clear();
 
   int get logSizeBytes {
     try {
@@ -165,6 +183,13 @@ class LogService extends ChangeNotifier {
       }
     } catch (e) {
       buffer.writeln('Error reading log file: $e');
+    }
+
+    if (_playbackTrace.isNotEmpty) {
+      buffer.writeln('\n=== Recent Video Player / libmpv Trace ===');
+      for (final line in _playbackTrace) {
+        buffer.writeln(line);
+      }
     }
 
     return buffer.toString();
