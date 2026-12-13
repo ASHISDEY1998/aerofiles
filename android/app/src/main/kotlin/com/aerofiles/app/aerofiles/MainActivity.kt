@@ -67,6 +67,9 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.alexmercerind.media_kit_video.NativeVideoLayer.setLogSink { msg ->
+            NativeDiagnostics.log("INFO", "VIDEOLAYER", msg)
+        }
         UsbMonitor.register(applicationContext)
         UsbMonitor.setStateChangedListener {
             runOnUiThread {

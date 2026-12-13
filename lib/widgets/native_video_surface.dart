@@ -105,11 +105,13 @@ class _NativeVideoSurfaceState extends State<NativeVideoSurface> with WidgetsBin
     final box = context.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
     final size = box.size;
+    // Until both the layout and the video size are known the native layer centers the video itself.
+    if (size.width <= 0 || size.height <= 0 || _videoW <= 0 || _videoH <= 0) return;
     final origin = box.localToGlobal(Offset.zero);
     final dpr = View.of(context).devicePixelRatio;
 
-    final vw = _videoW > 0 ? _videoW.toDouble() : size.width;
-    final vh = _videoH > 0 ? _videoH.toDouble() : size.height;
+    final vw = _videoW.toDouble();
+    final vh = _videoH.toDouble();
     double w;
     double h;
     switch (widget.fit) {
@@ -129,12 +131,17 @@ class _NativeVideoSurfaceState extends State<NativeVideoSurface> with WidgetsBin
     final center = Offset(size.width / 2, size.height / 2);
     final left = center.dx + widget.pan.dx - (w / 2) * widget.scale;
     final top = center.dy + widget.pan.dy - (h / 2) * widget.scale;
-    final rect = [
-      ((origin.dx + left) * dpr).round(),
-      ((origin.dy + top) * dpr).round(),
-      (w * widget.scale * dpr).round(),
-      (h * widget.scale * dpr).round(),
+    final raw = [
+      (origin.dx + left) * dpr,
+      (origin.dy + top) * dpr,
+      w * widget.scale * dpr,
+      h * widget.scale * dpr,
     ];
+    if (raw.any((v) => !v.isFinite)) {
+      LogService.instance.warn('PLAYER', 'Native video rect skipped (non-finite): $raw size=$size video=${_videoW}x$_videoH');
+      return;
+    }
+    final rect = raw.map((v) => v.round()).toList();
     if (_lastRect != null &&
         _lastRect![0] == rect[0] &&
         _lastRect![1] == rect[1] &&

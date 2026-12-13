@@ -175,10 +175,16 @@ public class VideoOutput {
             }
             externalSurface = external;
             externalSizeListener = sizeListener;
-            if (width > 0 && height > 0 && sizeListener != null) {
-                sizeListener.onVideoSize(width, height);
+            if (width > 0 && height > 0) {
+                if (sizeListener != null) {
+                    sizeListener.onVideoSize(width, height);
+                }
+                sendExternalWid();
+            } else {
+                // Video size unknown yet: setSurfaceSize() routes mpv here once it is known, so mpv
+                // never configures a 1x1 window.
+                NativeVideoLayer.log("External surface attached; waiting for video size");
             }
-            sendExternalWid();
         }
     }
 
@@ -193,6 +199,7 @@ public class VideoOutput {
             externalWid = 0;
             externalSizeListener = null;
             if (!disposed) {
+                NativeVideoLayer.log("mpv -> hidden texture surface wid=" + wid + " (native surface detached)");
                 textureUpdateCallback.onTextureUpdate(id, wid, Math.max(width, 1), Math.max(height, 1));
             }
             releaseSurfaceLater(null, oldWid);
@@ -203,6 +210,7 @@ public class VideoOutput {
     private void sendExternalWid() {
         final long oldWid = externalWid;
         externalWid = newGlobalObjectRef(externalSurface);
+        NativeVideoLayer.log("mpv -> native SurfaceView wid=" + externalWid + " size=" + width + "x" + height);
         textureUpdateCallback.onTextureUpdate(id, externalWid, Math.max(width, 1), Math.max(height, 1));
         releaseSurfaceLater(null, oldWid);
     }
