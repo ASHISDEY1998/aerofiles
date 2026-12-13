@@ -73,6 +73,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        NativeDiagnostics.log("INFO", "LIFECYCLE", "Activity onResume")
         UsbMonitor.register(applicationContext)
         runOnUiThread {
             usbMethodChannel?.invokeMethod("onUsbStateChanged", null)
@@ -594,6 +595,11 @@ class MainActivity : FlutterFragmentActivity() {
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "setNativeDiagnostics" -> {
+                    NativeDiagnostics.configure(call.argument<String>("logPath"))
+                    NativeDiagnostics.hookSurfaces(this)
+                    result.success(true)
+                }
                 "requestAudioFocus" -> {
                     setupAudioFocus()
                     result.success(true)
@@ -1330,7 +1336,25 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    override fun onPause() {
+        NativeDiagnostics.log("INFO", "LIFECYCLE", "Activity onPause")
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        NativeDiagnostics.log("INFO", "LIFECYCLE", "Window focus changed: hasFocus=$hasFocus")
+        if (hasFocus) NativeDiagnostics.hookSurfaces(this)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        NativeDiagnostics.log("WARN", "LIFECYCLE", "onTrimMemory level=$level")
+    }
+
     override fun onDestroy() {
+        NativeDiagnostics.log("INFO", "LIFECYCLE", "Activity onDestroy")
         UsbMonitor.setStateChangedListener(null)
         abandonAudioFocus()
         releaseMediaSession()

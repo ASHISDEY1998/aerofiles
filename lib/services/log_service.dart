@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -40,6 +41,8 @@ class LogService extends ChangeNotifier {
   int _entryCount = 0;
   final List<String> _pendingLines = [];
   Future<void>? _activeFlush;
+
+  static const MethodChannel _nativeChannel = MethodChannel('com.aerofiles.app/storage');
 
   bool get isLoggingEnabled => _isLoggingEnabled;
   int get entryCount => _entryCount;
@@ -87,6 +90,7 @@ class LogService extends ChangeNotifier {
       if (_isLoggingEnabled) {
         info('APP', 'Logging service initialized (Session start)');
       }
+      await _syncNativeDiagnostics();
     } catch (e) {
       debugPrint('LogService init error: $e');
     }
@@ -105,7 +109,21 @@ class LogService extends ChangeNotifier {
       } else {
         info('APP', 'Diagnostics logging DISABLED by user');
       }
+      await _syncNativeDiagnostics();
     } catch (_) {}
+  }
+
+  /// Lets the Android side (main-thread watchdog, surface + lifecycle events) append to the same log file.
+  Future<void> _syncNativeDiagnostics() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await flush();
+      await _nativeChannel.invokeMethod('setNativeDiagnostics', {
+        'logPath': _isLoggingEnabled ? _logFile?.path : null,
+      });
+    } catch (e) {
+      debugPrint('Native diagnostics sync failed: $e');
+    }
   }
 
   void info(String tag, String message) {

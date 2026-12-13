@@ -504,6 +504,42 @@ class MediaPlayerService {
     } catch (_) {}
   }
 
+  /// One-line mpv engine snapshot for diagnostics. Includes how long the (synchronous FFI)
+  /// property reads took, since a slow read blocks the Dart UI thread.
+  Future<String> engineDiagnosticsSnapshot() async {
+    const keys = [
+      'current-vo',
+      'vo-configured',
+      'hwdec-current',
+      'video-codec',
+      'file-format',
+      'vid',
+      'aid',
+      'container-fps',
+      'estimated-vf-fps',
+      'frame-drop-count',
+      'decoder-frame-drop-count',
+      'vo-delayed-frame-count',
+      'avsync',
+      'demuxer-cache-duration',
+      'paused-for-cache',
+      'core-idle',
+    ];
+    final sw = Stopwatch()..start();
+    final parts = <String>[];
+    for (final key in keys) {
+      parts.add('$key=${await _safeGetProp(key)}');
+    }
+    final plat = controller.notifier.value;
+    String wid = '?';
+    try {
+      final dynamic dynPlat = plat;
+      wid = '${dynPlat?.wid?.value}';
+    } catch (_) {}
+    return '${parts.join(' ')} | tex=${controller.id.value} rect=${controller.rect.value} wid=$wid '
+        '| readMs=${sw.elapsedMilliseconds}';
+  }
+
   Future<void> play() async {
     await requestAudioFocus();
     return player.play();

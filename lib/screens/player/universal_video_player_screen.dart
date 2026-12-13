@@ -19,6 +19,7 @@ import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/player_gesture_layer.dart';
+import '../../services/media/player_diagnostics.dart';
 import 'video_trim_screen.dart';
 
 class UniversalVideoPlayerScreen extends StatefulWidget {
@@ -52,6 +53,7 @@ enum _PlayerGestureMode {
 
 class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen> {
   late final MediaPlayerService _mediaService;
+  late final PlayerDiagnostics _diagnostics;
   late List<VfsNode> _playlist;
   late int _currentIndex;
   late String _currentTitle;
@@ -126,6 +128,8 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _currentIndex = widget.initialIndex;
     _currentTitle = widget.title;
     _currentPlaybackUri = widget.playbackUri;
+    _diagnostics = PlayerDiagnostics(service: _mediaService, uiState: _describeUiState);
+    _diagnostics.start(_currentTitle, _currentPlaybackUri);
 
     LogService.instance.info('PLAYER', 'Opening initial video: "$_currentTitle" uri: $_currentPlaybackUri (index: $_currentIndex)');
     _triedModesForVideo.clear();
@@ -286,6 +290,11 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       }
     });
   }
+
+  String _describeUiState() =>
+      'controls=$_showControls gesture=${_gestureMode.name} scale=${_scale.toStringAsFixed(2)} '
+      'switching=$_isSwitchingVideo error=${_playbackError != null} landscape=$_isLandscape '
+      'hideTimer=${_hideTimer?.isActive ?? false} mounted=$mounted';
 
   void _toggleControls() {
     setState(() {
@@ -851,6 +860,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
 
   @override
   void dispose() {
+    _diagnostics.stop('player closed');
     _hideTimer?.cancel();
     _hideVerticalHudTimer?.cancel();
     _fitHudTimer?.cancel();
@@ -1551,7 +1561,11 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
           }
           return KeyEventResult.ignored;
         },
-        child: Scaffold(
+        child: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: _diagnostics.onPointerDown,
+          onPointerUp: _diagnostics.onPointerUp,
+          child: Scaffold(
           backgroundColor: Colors.black,
       body: Stack(
         children: [
@@ -2613,6 +2627,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     ),
           ],
         ),
+      ),
       ),
     ),
   );
