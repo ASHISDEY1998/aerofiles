@@ -12,6 +12,8 @@ import androidx.annotation.NonNull;
 import java.util.HashMap;
 
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
+import io.flutter.embedding.engine.plugins.activity.ActivityAware;
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler;
@@ -20,9 +22,11 @@ import io.flutter.plugin.common.MethodChannel.Result;
 /**
  * MediaKitVideoPlugin
  */
-public class MediaKitVideoPlugin implements FlutterPlugin, MethodCallHandler {
+public class MediaKitVideoPlugin implements FlutterPlugin, MethodCallHandler, ActivityAware {
     private MethodChannel channel;
     private VideoOutputManager videoOutputManager;
+    private android.app.Activity activity;
+    private NativeVideoLayer nativeVideoLayer;
 
     @Override
     public void onAttachedToEngine(@NonNull FlutterPluginBinding flutterPluginBinding) {
@@ -66,6 +70,36 @@ public class MediaKitVideoPlugin implements FlutterPlugin, MethodCallHandler {
                 result.success(null);
                 break;
             }
+            case "NativeVideoLayer.Attach": {
+                if (activity == null) {
+                    result.success(false);
+                    break;
+                }
+                if (nativeVideoLayer == null) {
+                    nativeVideoLayer = new NativeVideoLayer(activity, videoOutputManager);
+                }
+                nativeVideoLayer.attach(Long.parseLong(call.argument("handle")));
+                result.success(true);
+                break;
+            }
+            case "NativeVideoLayer.SetRect": {
+                if (nativeVideoLayer != null) {
+                    nativeVideoLayer.setRect(
+                            (int) call.argument("left"),
+                            (int) call.argument("top"),
+                            (int) call.argument("width"),
+                            (int) call.argument("height"));
+                }
+                result.success(null);
+                break;
+            }
+            case "NativeVideoLayer.Detach": {
+                if (nativeVideoLayer != null) {
+                    nativeVideoLayer.detach();
+                }
+                result.success(null);
+                break;
+            }
             case "Utils.IsEmulator": {
                 result.success(Utils.isEmulator());
                 break;
@@ -75,6 +109,30 @@ public class MediaKitVideoPlugin implements FlutterPlugin, MethodCallHandler {
                 break;
             }
         }
+    }
+
+    @Override
+    public void onAttachedToActivity(@NonNull ActivityPluginBinding binding) {
+        activity = binding.getActivity();
+    }
+
+    @Override
+    public void onDetachedFromActivityForConfigChanges() {
+        onDetachedFromActivity();
+    }
+
+    @Override
+    public void onReattachedToActivityForConfigChanges(@NonNull ActivityPluginBinding binding) {
+        onAttachedToActivity(binding);
+    }
+
+    @Override
+    public void onDetachedFromActivity() {
+        if (nativeVideoLayer != null) {
+            nativeVideoLayer.destroy();
+            nativeVideoLayer = null;
+        }
+        activity = null;
     }
 
     @Override

@@ -32,6 +32,7 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
 import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.android.FlutterActivityLaunchConfigs.BackgroundMode
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
@@ -59,6 +60,10 @@ class MainActivity : FlutterFragmentActivity() {
 
     private var initialUsbIntentData: Map<String, String>? = null
     private var initialViewIntentData: Map<String, String>? = null
+
+    // Transparent FlutterView: the video player's native SurfaceView (media_kit_video NativeVideoLayer)
+    // sits behind Flutter and shows through the player's transparent video area, MX Player style.
+    override fun getBackgroundMode(): BackgroundMode = BackgroundMode.transparent
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

@@ -46,6 +46,12 @@ public class VideoOutputManager {
         }
     }
 
+    public VideoOutput get(long handle) {
+        synchronized (lock) {
+            return videoOutputs.get(handle);
+        }
+    }
+
     public void setSurfaceSize(long handle, int width, int height) {
         synchronized (lock) {
             Log.i(TAG, String.format(Locale.ENGLISH, "com.alexmercerind.media_kit_video.VideoOutputManager.setSurfaceSize: %d %d %d", handle, width, height));

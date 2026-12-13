@@ -64,6 +64,16 @@ public class VideoOutput {
     private Surface surface;
     private boolean disposed = false;
 
+    // Native SurfaceView surface (NativeVideoLayer). While attached, mpv renders straight to the
+    // display layer and Flutter's texture compositing is bypassed entirely.
+    private Surface externalSurface;
+    private long externalWid = 0;
+    private ExternalSizeListener externalSizeListener;
+
+    public interface ExternalSizeListener {
+        void onVideoSize(int width, int height);
+    }
+
     private final TextureUpdateCallback textureUpdateCallback;
 
     private final TextureRegistry.SurfaceTextureEntry surfaceTextureEntry;
@@ -84,6 +94,10 @@ public class VideoOutput {
                 return;
             }
             disposed = true;
+            releaseSurfaceLater(null, externalWid);
+            externalSurface = null;
+            externalWid = 0;
+            externalSizeListener = null;
             // Detach mpv from the surface before the backing SurfaceTexture is released.
             textureUpdateCallback.onTextureUpdate(id, 0, width, height);
             releaseSurfaceLater(surface, wid);
@@ -103,6 +117,18 @@ public class VideoOutput {
     public void setSurfaceSize(int width, int height) {
         synchronized (lock) {
             if (disposed || width <= 0 || height <= 0) {
+                return;
+            }
+            if (externalSurface != null) {
+                if (this.width == width && this.height == height) {
+                    return;
+                }
+                this.width = width;
+                this.height = height;
+                if (externalSizeListener != null) {
+                    externalSizeListener.onVideoSize(width, height);
+                }
+                sendExternalWid();
                 return;
             }
             if (surface != null && this.width == width && this.height == height) {
@@ -127,6 +153,58 @@ public class VideoOutput {
                 Log.e(TAG, "setSurfaceSize", e);
             }
         }
+    }
+
+    public int getWidth() {
+        synchronized (lock) {
+            return width;
+        }
+    }
+
+    public int getHeight() {
+        synchronized (lock) {
+            return height;
+        }
+    }
+
+    /** Routes mpv output to a native SurfaceView surface. Must be called on the main thread. */
+    public void attachExternalSurface(Surface external, ExternalSizeListener sizeListener) {
+        synchronized (lock) {
+            if (disposed || external == null) {
+                return;
+            }
+            externalSurface = external;
+            externalSizeListener = sizeListener;
+            if (width > 0 && height > 0 && sizeListener != null) {
+                sizeListener.onVideoSize(width, height);
+            }
+            sendExternalWid();
+        }
+    }
+
+    /** Switches mpv back to the (hidden) texture surface before the native surface goes away. */
+    public void detachExternalSurface() {
+        synchronized (lock) {
+            if (externalSurface == null) {
+                return;
+            }
+            final long oldWid = externalWid;
+            externalSurface = null;
+            externalWid = 0;
+            externalSizeListener = null;
+            if (!disposed) {
+                textureUpdateCallback.onTextureUpdate(id, wid, Math.max(width, 1), Math.max(height, 1));
+            }
+            releaseSurfaceLater(null, oldWid);
+        }
+    }
+
+    // A fresh global ref gives Dart a new wid value, which re-applies android-surface-size + vo.
+    private void sendExternalWid() {
+        final long oldWid = externalWid;
+        externalWid = newGlobalObjectRef(externalSurface);
+        textureUpdateCallback.onTextureUpdate(id, externalWid, Math.max(width, 1), Math.max(height, 1));
+        releaseSurfaceLater(null, oldWid);
     }
 
     // mpv may still be presenting into the previous Surface until it has processed the vo/wid switch.

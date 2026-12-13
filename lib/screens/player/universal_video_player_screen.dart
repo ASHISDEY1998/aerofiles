@@ -4,7 +4,6 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path/path.dart' as p;
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
@@ -19,6 +18,7 @@ import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/player_gesture_layer.dart';
+import '../../widgets/native_video_surface.dart';
 import '../../services/media/player_diagnostics.dart';
 import 'video_trim_screen.dart';
 
@@ -296,7 +296,40 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       'switching=$_isSwitchingVideo error=${_playbackError != null} landscape=$_isLandscape '
       'hideTimer=${_hideTimer?.isActive ?? false} mounted=$mounted';
 
+  // Root-level tap safety net: a tap anywhere always brings hidden controls back, even if the
+  // gesture layer below missed it (device log showed taps reaching the screen but never the layer).
+  Offset? _rootDownPos;
+  DateTime? _rootDownAt;
+  int _tapsHandled = 0;
+  int _tapsHandledAtDown = 0;
+
+  void _onRootPointerDown(PointerDownEvent e) {
+    _diagnostics.onPointerDown(e);
+    _rootDownPos = e.position;
+    _rootDownAt = DateTime.now();
+    _tapsHandledAtDown = _tapsHandled;
+  }
+
+  void _onRootPointerUp(PointerUpEvent e) {
+    _diagnostics.onPointerUp(e);
+    final downPos = _rootDownPos;
+    final downAt = _rootDownAt;
+    _rootDownPos = null;
+    if (downPos == null || downAt == null) return;
+    final isTap = (e.position - downPos).distance < 24 &&
+        DateTime.now().difference(downAt).inMilliseconds < 500;
+    if (!isTap) return;
+    // Runs after the gesture layer's microtask / tap recognizer for this same pointer-up.
+    Timer(const Duration(milliseconds: 30), () {
+      if (!mounted || _showControls || _tapsHandled != _tapsHandledAtDown) return;
+      setState(() => _showControls = true);
+      LogService.instance.info('PLAYER', 'Controls shown (root tap fallback)');
+      _startHideTimer();
+    });
+  }
+
   void _toggleControls() {
+    _tapsHandled++;
     setState(() {
       _showControls = !_showControls;
     });
@@ -1176,6 +1209,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   }
 
   void _onDoubleTapAt(Offset localPosition) {
+    _tapsHandled++;
     final screenWidth = MediaQuery.of(context).size.width;
     final dx = localPosition.dx;
     final currentPos = _mediaService.player.state.position;
@@ -1563,36 +1597,22 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         },
         child: Listener(
           behavior: HitTestBehavior.translucent,
-          onPointerDown: _diagnostics.onPointerDown,
-          onPointerUp: _diagnostics.onPointerUp,
+          onPointerDown: _onRootPointerDown,
+          onPointerUp: _onRootPointerUp,
           child: Scaffold(
-          backgroundColor: Colors.black,
+          // Transparent so the native video layer (black backdrop + SurfaceView) shows through.
+          backgroundColor: Colors.transparent,
       body: Stack(
         children: [
-          // Video Output isolated in RepaintBoundary so control fades never trigger texture/layer teardown
+          // Video is drawn by a native SurfaceView behind the transparent FlutterView (MX style);
+          // this only positions it for fit / pinch-zoom / pan.
           Positioned.fill(
             child: IgnorePointer(
-              child: RepaintBoundary(
-                child: Center(
-                  child: ClipRect(
-                    child: Transform(
-                      alignment: Alignment.center,
-                      // ignore: deprecated_member_use
-                      transform: Matrix4.identity()
-                        // ignore: deprecated_member_use
-                        ..translate(_panOffset.dx, _panOffset.dy)
-                        // ignore: deprecated_member_use
-                        ..scale(_scale),
-                      child: Video(
-                        controller: _mediaService.controller,
-                        width: double.infinity,
-                        height: double.infinity,
-                        fit: _videoFit,
-                        controls: NoVideoControls,
-                      ),
-                    ),
-                  ),
-                ),
+              child: NativeVideoSurface(
+                controller: _mediaService.controller,
+                fit: _videoFit,
+                scale: _scale,
+                pan: _panOffset,
               ),
             ),
           ),

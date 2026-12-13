@@ -75,7 +75,7 @@ class PlayerDiagnostics with WidgetsBindingObserver {
       }
       _log(
         'SESSION app=${info.version}+${info.buildNumber} os="${Platform.operatingSystemVersion}" '
-        'view=${view?.physicalSize} dpr=${view?.devicePixelRatio} '
+        'view=${_size(view?.physicalSize)} dpr=${view?.devicePixelRatio} '
         'mode=${service.decoderMode.value.shortLabel} title="$title" uri=$uri$fileInfo',
       );
     } catch (e) {
@@ -178,8 +178,10 @@ class PlayerDiagnostics with WidgetsBindingObserver {
   @override
   void didChangeMetrics() {
     final view = ui.PlatformDispatcher.instance.implicitView;
-    _log('metrics changed: size=${view?.physicalSize} padding=${view?.padding} insets=${view?.viewInsets}');
+    _log('metrics changed: size=${_size(view?.physicalSize)} padTop=${view?.padding.top} padBottom=${view?.padding.bottom}');
   }
+
+  static String _size(ui.Size? s) => s == null ? 'null' : '${s.width.toStringAsFixed(0)}x${s.height.toStringAsFixed(0)}';
 
   void stop(String reason) {
     if (_heartbeat == null) return;

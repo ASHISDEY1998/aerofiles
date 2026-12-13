@@ -30,11 +30,11 @@ import 'package:aerofiles/widgets/player_gesture_layer.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.8.4 > v2.8.3', () {
+    test('Detects newer remote version v2.8.5 > v2.8.4', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.4',
-        localVersion: '2.8.3',
-        localBuildNumber: '52',
+        remoteTag: 'v2.8.5',
+        localVersion: '2.8.4',
+        localBuildNumber: '53',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -42,20 +42,20 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.4',
-        localVersion: '2.8.4',
-        localBuildNumber: '53',
+        remoteTag: 'v2.8.5',
+        localVersion: '2.8.5',
+        localBuildNumber: '54',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.8.4 (Build 53)',
+        releaseTitle: 'AeroFiles v2.8.5 (Build 54)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.4+54',
-        localVersion: '2.8.4',
-        localBuildNumber: '53',
+        remoteTag: 'v2.8.5+55',
+        localVersion: '2.8.5',
+        localBuildNumber: '54',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
