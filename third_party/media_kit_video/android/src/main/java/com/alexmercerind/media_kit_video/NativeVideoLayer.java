@@ -47,7 +47,9 @@ public final class NativeVideoLayer implements SurfaceHolder.Callback {
     private final FrameLayout container;
     private final SurfaceView surfaceView;
 
-    private long handle = -1;
+    // Player handles are native pointers and are often negative, so use a flag, not a sentinel.
+    private long handle = 0;
+    private boolean hasHandle = false;
     private boolean surfaceReady = false;
     private boolean hasDartRect = false;
     private int videoWidth = 0;
@@ -76,10 +78,11 @@ public final class NativeVideoLayer implements SurfaceHolder.Callback {
     }
 
     void attach(long handle) {
-        if (this.handle != handle) {
+        if (hasHandle && this.handle != handle) {
             detach();
         }
         this.handle = handle;
+        hasHandle = true;
         hasDartRect = false;
         container.setVisibility(View.VISIBLE);
         // Replaces the Video widget's wakelock while the player is on screen.
@@ -128,7 +131,7 @@ public final class NativeVideoLayer implements SurfaceHolder.Callback {
     }
 
     void detach() {
-        if (handle < 0) {
+        if (!hasHandle) {
             return;
         }
         log("detach handle=" + handle);
@@ -136,7 +139,7 @@ public final class NativeVideoLayer implements SurfaceHolder.Callback {
         if (output != null) {
             output.detachExternalSurface();
         }
-        handle = -1;
+        hasHandle = false;
         container.setKeepScreenOn(false);
         container.setVisibility(View.GONE);
     }
@@ -171,7 +174,7 @@ public final class NativeVideoLayer implements SurfaceHolder.Callback {
     public void surfaceCreated(SurfaceHolder holder) {
         surfaceReady = true;
         log("surfaceCreated handle=" + handle);
-        if (handle >= 0) {
+        if (hasHandle) {
             routeToSurface();
         }
     }
@@ -185,7 +188,7 @@ public final class NativeVideoLayer implements SurfaceHolder.Callback {
     public void surfaceDestroyed(SurfaceHolder holder) {
         surfaceReady = false;
         log("surfaceDestroyed handle=" + handle);
-        if (handle >= 0) {
+        if (hasHandle) {
             final VideoOutput output = videoOutputManager.get(handle);
             if (output != null) {
                 output.detachExternalSurface();

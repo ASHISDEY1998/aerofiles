@@ -1602,7 +1602,10 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
           child: Scaffold(
           // Transparent so the native video layer (black backdrop + SurfaceView) shows through.
           backgroundColor: Colors.transparent,
-      body: Stack(
+      // SizedBox.expand: a loose Stack whose only non-positioned child is a SizedBox.shrink()
+      // collapses to 0x0, clipping away video + controls and making every tap miss.
+      body: SizedBox.expand(
+        child: Stack(
         children: [
           // Video is drawn by a native SurfaceView behind the transparent FlutterView (MX style);
           // this only positions it for fit / pinch-zoom / pan.
@@ -2646,6 +2649,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       ),
     ),
           ],
+        ),
         ),
       ),
       ),
