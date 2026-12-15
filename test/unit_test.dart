@@ -30,70 +30,81 @@ import 'package:aerofiles/widgets/player_gesture_layer.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.8.9 > v2.8.8', () {
-      final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.9',
-        localVersion: '2.8.8',
-        localBuildNumber: '57',
+    test('Detects newer remote version v2.9.0 > v2.8.9 and overrides v2.9.0-beta.1', () {
+      final hasUpdateFromStable = AppUpdateService.isUpdateAvailable(
+        remoteTag: 'v2.9.0',
+        localVersion: '2.8.9',
+        localBuildNumber: '58',
         remotePublishedAt: DateTime.now(),
+        releaseTitle: 'AeroFiles v2.9.0 (Build 60)',
       );
-      expect(hasUpdate, isTrue);
+      expect(hasUpdateFromStable, isTrue);
+
+      final betaOverridesCleanly = AppUpdateService.isUpdateAvailable(
+        remoteTag: 'v2.9.0',
+        localVersion: '2.9.0-beta.1',
+        localBuildNumber: '2059',
+        remotePublishedAt: DateTime.now(),
+        releaseTitle: 'AeroFiles v2.9.0 (Build 60)',
+        betaEnrolled: false,
+      );
+      expect(betaOverridesCleanly, isTrue);
     });
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.9',
-        localVersion: '2.8.9',
-        localBuildNumber: '58',
+        remoteTag: 'v2.9.0',
+        localVersion: '2.9.0',
+        localBuildNumber: '60',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.8.9 (Build 58)',
+        releaseTitle: 'AeroFiles v2.9.0 (Build 60)',
       );
       expect(hasUpdate, isFalse);
     });
 
-    test('Handles Flutter split-ABI build numbers (2058 == Build 58) without false downgrade', () {
+    test('Handles Flutter split-ABI build numbers (2060 == Build 60) without false downgrade', () {
       final sameArm64Build = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.9',
-        localVersion: '2.8.9',
-        localBuildNumber: '2058',
+        remoteTag: 'v2.9.0',
+        localVersion: '2.9.0',
+        localBuildNumber: '2060',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.8.9 (Build 58)',
+        releaseTitle: 'AeroFiles v2.9.0 (Build 60)',
       );
       expect(sameArm64Build, isFalse);
 
-      expect(AppUpdateService.normalizeBuildNumber(2058), 58);
-      expect(AppUpdateService.normalizeBuildNumber(1058), 58);
-      expect(AppUpdateService.normalizeBuildNumber(4058), 58);
-      expect(AppUpdateService.normalizeBuildNumber(58), 58);
+      expect(AppUpdateService.normalizeBuildNumber(2060), 60);
+      expect(AppUpdateService.normalizeBuildNumber(1060), 60);
+      expect(AppUpdateService.normalizeBuildNumber(4060), 60);
+      expect(AppUpdateService.normalizeBuildNumber(60), 60);
     });
 
-    test('When opted out of Beta (betaEnrolled=false), Stable always outranks installed Beta', () {
-      expect(
-        AppUpdateService.compareVersionsForChannel('v2.8.9', '2.9.0-beta.1', betaEnrolled: false),
-        1,
+    test('Opted-out Beta waits for forward Stable build instead of prompting older APK downgrade', () {
+      final olderStableIgnored = AppUpdateService.isUpdateAvailable(
+        remoteTag: 'v2.8.9',
+        localVersion: '2.9.0-beta.1',
+        localBuildNumber: '2059',
+        remotePublishedAt: DateTime.now(),
+        releaseTitle: 'AeroFiles v2.8.9 (Build 58)',
+        betaEnrolled: false,
       );
-      expect(
-        AppUpdateService.isUpdateAvailable(
-          remoteTag: 'v2.8.9',
-          localVersion: '2.9.0-beta.1',
-          localBuildNumber: '2059',
-          remotePublishedAt: DateTime.now(),
-          releaseTitle: 'AeroFiles v2.8.9 (Build 58)',
-          betaEnrolled: false,
-        ),
-        isTrue,
+      expect(olderStableIgnored, isFalse);
+
+      final forwardStableInstalls = AppUpdateService.isUpdateAvailable(
+        remoteTag: 'v2.9.0',
+        localVersion: '2.9.0-beta.1',
+        localBuildNumber: '2059',
+        remotePublishedAt: DateTime.now(),
+        releaseTitle: 'AeroFiles v2.9.0 (Build 60)',
+        betaEnrolled: false,
       );
-      expect(
-        AppUpdateService.compareVersionsForChannel('v2.8.9', '2.9.0-beta.1', betaEnrolled: true),
-        -1,
-      );
+      expect(forwardStableInstalls, isTrue);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.9+59',
-        localVersion: '2.8.9',
-        localBuildNumber: '2058',
+        remoteTag: 'v2.9.0+61',
+        localVersion: '2.9.0',
+        localBuildNumber: '2060',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -141,34 +152,6 @@ void main() {
 
       final betaPick = AppUpdateService.selectTargetRelease(releases, betaEnrolled: true);
       expect(betaPick?['tag_name'], 'v2.9.0-beta.2');
-    });
-
-    test('AppUpdateInfo.canInstallInPlace detects higher vs downgrade buildNumber', () {
-      final upgrade = AppUpdateInfo(
-        currentVersion: '2.9.0-beta.1',
-        latestVersion: '2.9.0',
-        releaseTitle: 'AeroFiles v2.9.0 (Build 60)',
-        releaseNotes: '',
-        apkUrl: 'https://example.com/app.apk',
-        apkSize: 100,
-        hasUpdate: true,
-        currentBuildNumber: 58,
-        remoteBuildNumber: 60,
-      );
-      expect(upgrade.canInstallInPlace, isTrue);
-
-      final downgrade = AppUpdateInfo(
-        currentVersion: '2.9.0-beta.1',
-        latestVersion: '2.8.8',
-        releaseTitle: 'AeroFiles v2.8.8 (Build 57)',
-        releaseNotes: '',
-        apkUrl: 'https://example.com/app.apk',
-        apkSize: 100,
-        hasUpdate: false,
-        currentBuildNumber: 58,
-        remoteBuildNumber: 57,
-      );
-      expect(downgrade.canInstallInPlace, isFalse);
     });
   });
 
@@ -1295,8 +1278,8 @@ void main() {
     });
   });
 
-  group('Beta Enrollment & Rollback UI Tests', () {
-    testWidgets('Beta Program alert & Rollback to Stable visibility in SettingsScreen', (tester) async {
+  group('Beta Enrollment UI Tests', () {
+    testWidgets('Beta Program alert & manual downgrade note in SettingsScreen (no Rollback row)', (tester) async {
       await SettingsService.instance.setBetaEnrolled(false);
       await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
       await tester.pump();
@@ -1307,39 +1290,38 @@ void main() {
       expect(find.text('Beta Program (Dev Builds)'), findsOneWidget);
       expect(find.text('Rollback to Stable'), findsNothing);
 
-      // Tapping Beta Program opens confirmation alert before enrolling
+      // Tapping Beta Program opens confirmation alert explaining forward-only Stable override
       await tester.tap(find.text('Beta Program (Dev Builds)'));
       await tester.pumpAndSettle();
 
       expect(find.text('Join Beta Program?'), findsOneWidget);
-      expect(find.textContaining('dev branch'), findsOneWidget);
+      expect(find.textContaining('next Stable release overrides it automatically'), findsOneWidget);
+      expect(find.textContaining('manually uninstalling Beta'), findsOneWidget);
 
-      // Cancel keeps betaEnrolled false and keeps Rollback hidden
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(SettingsService.instance.betaEnrolled, isFalse);
-      expect(find.text('Rollback to Stable'), findsNothing);
 
-      // Enrolling via setBetaEnrolled reveals Rollback to Stable button
+      // Even when enrolled, no Rollback row appears
       await SettingsService.instance.setBetaEnrolled(true);
       await tester.pump();
-      expect(find.text('Rollback to Stable'), findsOneWidget);
+      expect(find.text('Rollback to Stable'), findsNothing);
 
       await SettingsService.instance.setBetaEnrolled(false);
     });
 
     testWidgets('promptUpdate displays BETA alert only when enrolled in Beta', (tester) async {
       final betaInfo = AppUpdateInfo(
-        currentVersion: '2.8.8',
-        latestVersion: '2.9.0-beta.1',
-        releaseTitle: 'AeroFiles v2.9.0-beta.1 (Build 58)',
+        currentVersion: '2.9.0',
+        latestVersion: '2.9.1-beta.1',
+        releaseTitle: 'AeroFiles v2.9.1-beta.1 (Build 61)',
         releaseNotes: 'Test notes',
         apkUrl: 'https://example.com/beta.apk',
         apkSize: 1024 * 1024,
         hasUpdate: true,
         isPrerelease: true,
-        currentBuildNumber: 57,
-        remoteBuildNumber: 58,
+        currentBuildNumber: 60,
+        remoteBuildNumber: 61,
       );
 
       await tester.pumpWidget(
@@ -1361,13 +1343,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Beta Update Available'), findsNothing);
 
-      // Enrolled user gets Beta alert + Rollback to Stable button
+      // Enrolled user gets Beta alert without a Rollback button
       await SettingsService.instance.setBetaEnrolled(true);
       await tester.tap(find.text('OPEN_PROMPT'));
       await tester.pumpAndSettle();
       expect(find.text('Beta Update Available'), findsOneWidget);
       expect(find.text('BETA'), findsOneWidget);
-      expect(find.text('Rollback to Stable'), findsOneWidget);
+      expect(find.text('Rollback to Stable'), findsNothing);
       expect(find.text('Install Beta'), findsOneWidget);
 
       await tester.tap(find.text('Later'));

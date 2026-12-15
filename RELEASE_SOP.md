@@ -19,7 +19,7 @@ AeroFiles follows strict Semantic Versioning (`MAJOR.MINOR.PATCH+BUILD`, plus op
 | **`dev`** | **Beta Testing** | Pre-release (`--prerelease`) | **Only** devices enrolled in **Settings → Beta Program (Dev Builds)** |
 
 * **Rule:** Never build or push untested features directly to `main`. Develop on `dev`, publish a `--prerelease` beta for OTA tablet testing, and merge `dev → main` only after testing passes.
-* **Rollback:** Beta devices can tap **Settings → Rollback to Stable** anytime to unenroll and restore Stable (`/releases/latest`, saving the APK to Downloads if Android blocks a `versionCode` downgrade).
+* **Opting Out / Returning to Stable:** Turning off **Settings → Beta Program (Dev Builds)** switches the device back to `/releases/latest` so the next forward Stable release overrides the Beta build cleanly in place. Returning to an *older* Stable build requires manually uninstalling the Beta app first (export any Safe Vault files beforehand) and installing the Stable APK.
 
 ### GitHub Security Rules & Branch Protection
 

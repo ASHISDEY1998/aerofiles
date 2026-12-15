@@ -30,19 +30,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _logService = LogService.instance;
   bool _isCheckingUpdate = false;
   bool _isUploadingLog = false;
-  String _appVersion = '';
-
-  bool get _isPrereleaseBuild => _appVersion.contains('-');
-
-  @override
-  void initState() {
-    super.initState();
-    PackageInfo.fromPlatform().then((info) {
-      if (mounted) {
-        setState(() => _appVersion = info.version);
-      }
-    }).catchError((_) {});
-  }
 
   Future<void> _handleCheckUpdate() async {
     setState(() => _isCheckingUpdate = true);
@@ -80,14 +67,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       AeroToast.show(
         context,
-        message: 'Beta updates disabled — Stable channel active',
+        message: 'Beta disabled — next Stable release will update automatically',
         tone: AeroToastTone.success,
       );
     }
-  }
-
-  Future<void> _handleRollbackToStable() async {
-    await AppUpdateService.instance.promptRollbackToStable(context);
   }
 
   Widget _buildSquircleIcon(IconData icon, Color bgColor, {Color iconColor = Colors.white, double size = 18}) {
@@ -728,15 +711,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         onTap: () => _handleToggleBeta(!_settings.betaEnrolled),
                         isDark: isDark,
                       ),
-                      if (_settings.betaEnrolled || _isPrereleaseBuild)
-                        _buildRowItem(
-                          icon: _buildSquircleIcon(CupertinoIcons.arrow_uturn_left_circle_fill, AppleColors.systemRed),
-                          title: 'Rollback to Stable',
-                          subtitle: 'Leave Beta and restore latest Stable release',
-                          trailing: const Icon(CupertinoIcons.chevron_right, size: 14, color: AppleColors.textTertiary),
-                          onTap: _handleRollbackToStable,
-                          isDark: isDark,
-                        ),
                       _buildRowItem(
                         icon: _buildSquircleIcon(CupertinoIcons.doc_plaintext, AppleColors.catSystem),
                         title: 'License Agreement (EULA)',
@@ -784,8 +758,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         trailing: FutureBuilder<PackageInfo>(
                           future: PackageInfo.fromPlatform(),
                           builder: (context, snapshot) {
-                            final version = snapshot.hasData ? snapshot.data!.version : '2.8.9';
-                            final rawBuild = int.tryParse(snapshot.hasData ? snapshot.data!.buildNumber : '58') ?? 58;
+                            final version = snapshot.hasData ? snapshot.data!.version : '2.9.0';
+                            final rawBuild = int.tryParse(snapshot.hasData ? snapshot.data!.buildNumber : '60') ?? 60;
                             final build = AppUpdateService.normalizeBuildNumber(rawBuild);
                             return Text(
                               '$version (Build $build)',
