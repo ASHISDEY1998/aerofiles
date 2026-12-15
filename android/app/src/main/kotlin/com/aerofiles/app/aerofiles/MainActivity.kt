@@ -46,6 +46,8 @@ class MainActivity : FlutterFragmentActivity() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val TRANSFER_CHANNEL_ID = "aerofiles_transfers"
     private val TRANSFER_NOTIFICATION_ID = 2001
+    private val CLEAR_APP_CACHE_REQUEST = 4107
+    private var pendingCacheClearResult: MethodChannel.Result? = null
 
     private var audioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -1067,6 +1069,15 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                     }
                 }
+                "clearOtherAppsCache" -> clearOtherAppsCache(result)
+                "openStorageSettings" -> {
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
                 "clearThumbnailCache" -> {
                     thumbnailExecutor.execute {
                         try {
@@ -1342,6 +1353,45 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
         }
+    }
+
+    /** Shows the system dialog that clears every app's cache on shared storage (Android 11+). */
+    private fun clearOtherAppsCache(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            result.success("unsupported")
+            return
+        }
+        if (!Environment.isExternalStorageManager()) {
+            result.success("no_permission")
+            return
+        }
+        if (pendingCacheClearResult != null) {
+            result.success("cancelled")
+            return
+        }
+        pendingCacheClearResult = result
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(
+                Intent(android.os.storage.StorageManager.ACTION_CLEAR_APP_CACHE),
+                CLEAR_APP_CACHE_REQUEST
+            )
+        } catch (e: Exception) {
+            Log.w("AeroFiles", "System cache dialog unavailable", e)
+            pendingCacheClearResult = null
+            result.success("unsupported")
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == CLEAR_APP_CACHE_REQUEST) {
+            pendingCacheClearResult?.success(if (resultCode == RESULT_OK) "cleared" else "cancelled")
+            pendingCacheClearResult = null
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onPause() {

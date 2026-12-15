@@ -4,10 +4,12 @@ import '../../models/storage_info.dart';
 import '../../models/vfs_node.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/storage_analyzer_service.dart';
+import '../../services/storage_cleanup_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
 import '../../widgets/storage_donut_chart.dart';
+import 'storage_cleanup_screen.dart';
 
 class StorageAnalysisScreen extends StatefulWidget {
   final String rootPath;
@@ -21,6 +23,7 @@ class StorageAnalysisScreen extends StatefulWidget {
 class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
   final _analyzer = StorageAnalyzerService();
   StorageInfo? _info;
+  int? _cleanableBytes;
   bool _isLoading = true;
   int _selectedTabIndex = 0; // 0: Overview, 1: Large Files, 2: Duplicates
 
@@ -32,6 +35,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
 
   Future<void> _runAnalysis() async {
     setState(() => _isLoading = true);
+    _refreshCleanable();
     final result = await _analyzer.analyze(widget.rootPath);
     if (mounted) {
       setState(() {
@@ -39,6 +43,27 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
         _isLoading = false;
       });
     }
+  }
+
+  Future<void> _refreshCleanable() async {
+    final scan = await StorageCleanupService().scan(widget.rootPath);
+    if (mounted) {
+      setState(() => _cleanableBytes = scan.bytesIn(StorageCleanupService.defaultSelection));
+    }
+  }
+
+  Future<void> _openCleanup() async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => StorageCleanupScreen(rootPath: widget.rootPath)),
+    );
+    if (changed == true && mounted) _runAnalysis();
+  }
+
+  String get _cleanupSubtitle {
+    final bytes = _cleanableBytes;
+    if (bytes == null) return 'Checking cache and temp files...';
+    if (bytes == 0) return 'Clear cache, app cache and temp files';
+    return '${StorageInfo.formatBytes(bytes)} of cache and temp files can be removed';
   }
 
   int get _totalWastedDuplicateBytes {
@@ -316,6 +341,39 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
         ),
         const SizedBox(height: 16),
         // Quick Action Cards
+        AppleCard(
+          onTap: _openCleanup,
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: AppleColors.systemBlue.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(CupertinoIcons.sparkles, color: AppleColors.systemBlue, size: 24),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Cleanup', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
+                    const SizedBox(height: 2),
+                    Text(
+                      _cleanupSubtitle,
+                      style: const TextStyle(color: AppleColors.textSecondary, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(CupertinoIcons.chevron_right, size: 14, color: AppleColors.textTertiary),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
         if (_info!.duplicateGroups.isNotEmpty)
           AppleCard(
             onTap: () => setState(() => _selectedTabIndex = 2),
