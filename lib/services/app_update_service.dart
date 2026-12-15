@@ -9,6 +9,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../theme/apple_theme.dart';
+import 'settings_service.dart';
 
 class AppUpdateInfo {
   final String currentVersion;
@@ -19,6 +20,9 @@ class AppUpdateInfo {
   final int apkSize;
   final bool hasUpdate;
   final DateTime? publishedAt;
+  final bool isPrerelease;
+  final int? remoteBuildNumber;
+  final int? currentBuildNumber;
 
   AppUpdateInfo({
     required this.currentVersion,
@@ -29,15 +33,28 @@ class AppUpdateInfo {
     required this.apkSize,
     required this.hasUpdate,
     this.publishedAt,
+    this.isPrerelease = false,
+    this.remoteBuildNumber,
+    this.currentBuildNumber,
   });
+
+  /// Android blocks in-place PackageManager installs to an equal or lower `versionCode`.
+  bool get canInstallInPlace {
+    if (remoteBuildNumber != null && currentBuildNumber != null) {
+      return remoteBuildNumber! > currentBuildNumber!;
+    }
+    return hasUpdate;
+  }
 }
 
 class AppUpdateService {
   static final AppUpdateService instance = AppUpdateService._();
   AppUpdateService._();
 
-  static const String _releasesApiUrl =
+  static const String _latestStableApiUrl =
       'https://api.github.com/repos/ASHISDEY1998/aerofiles/releases/latest';
+  static const String _allReleasesApiUrl =
+      'https://api.github.com/repos/ASHISDEY1998/aerofiles/releases?per_page=15';
 
   /// Release compilation timestamp (UTC) for legacy testing.
   static final DateTime localReleaseDate = DateTime.utc(2026, 11, 24, 23, 56, 0);
@@ -45,34 +62,119 @@ class AppUpdateService {
   bool _isChecking = false;
   bool _isDialogShowing = false;
 
-  /// Compares [remote] version against [local] version.
-  /// Returns 1 if remote > local, -1 if remote < local, 0 if identical.
+  /// Extracts numeric build code from tag `+NN` suffix or `Build NN` in release title.
+  static int? extractBuildNumber(String tag, [String? releaseTitle]) {
+    if (tag.contains('+')) {
+      final parsed = int.tryParse(tag.split('+').last.trim());
+      if (parsed != null) return parsed;
+    }
+    if (releaseTitle != null) {
+      final match = RegExp(r'Build\s+(\d+)', caseSensitive: false).firstMatch(releaseTitle);
+      if (match != null) {
+        return int.tryParse(match.group(1)!);
+      }
+    }
+    return null;
+  }
+
+  /// Compares [remote] version against [local] version using SemVer pre-release ordering:
+  /// `2.9.0` (stable) > `2.9.0-beta.2` > `2.9.0-beta.1` > `2.8.8`.
+  /// If core and pre-release match and both inputs include `+build`, compares build numbers.
   static int compareVersions(String remote, String local) {
-    final cleanRemote = remote.replaceAll(RegExp(r'^[vV]'), '').trim();
-    final cleanLocal = local.replaceAll(RegExp(r'^[vV]'), '').trim();
+    final remoteTrim = remote.replaceAll(RegExp(r'^[vV]'), '').trim();
+    final localTrim = local.replaceAll(RegExp(r'^[vV]'), '').trim();
 
-    final rParts = cleanRemote
-        .split(RegExp(r'[.+_-]'))
-        .map((e) => int.tryParse(e) ?? 0)
-        .toList();
-    final lParts = cleanLocal
-        .split(RegExp(r'[.+_-]'))
-        .map((e) => int.tryParse(e) ?? 0)
-        .toList();
+    final remoteBuild = remoteTrim.contains('+') ? int.tryParse(remoteTrim.split('+').last.trim()) : null;
+    final localBuild = localTrim.contains('+') ? int.tryParse(localTrim.split('+').last.trim()) : null;
 
-    final maxLen = rParts.length > lParts.length ? rParts.length : lParts.length;
-    for (int i = 0; i < maxLen; i++) {
-      final rVal = i < rParts.length ? rParts[i] : 0;
-      final lVal = i < lParts.length ? lParts[i] : 0;
+    final cleanRemote = remoteTrim.split('+').first.trim();
+    final cleanLocal = localTrim.split('+').first.trim();
+
+    final rHyphen = cleanRemote.indexOf('-');
+    final lHyphen = cleanLocal.indexOf('-');
+
+    final rCoreStr = rHyphen >= 0 ? cleanRemote.substring(0, rHyphen) : cleanRemote;
+    final lCoreStr = lHyphen >= 0 ? cleanLocal.substring(0, lHyphen) : cleanLocal;
+    final rPreStr = rHyphen >= 0 ? cleanRemote.substring(rHyphen + 1) : '';
+    final lPreStr = lHyphen >= 0 ? cleanLocal.substring(lHyphen + 1) : '';
+
+    final rCore = rCoreStr.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+    final lCore = lCoreStr.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+
+    final maxCoreLen = rCore.length > lCore.length ? rCore.length : lCore.length;
+    for (int i = 0; i < maxCoreLen; i++) {
+      final rVal = i < rCore.length ? rCore[i] : 0;
+      final lVal = i < lCore.length ? lCore[i] : 0;
       if (rVal > lVal) return 1;
       if (rVal < lVal) return -1;
+    }
+
+    if (rPreStr.isNotEmpty || lPreStr.isNotEmpty) {
+      if (rPreStr.isEmpty && lPreStr.isNotEmpty) return 1;
+      if (rPreStr.isNotEmpty && lPreStr.isEmpty) return -1;
+
+      final rPreParts = rPreStr.split(RegExp(r'[._-]'));
+      final lPreParts = lPreStr.split(RegExp(r'[._-]'));
+      final maxPreLen = rPreParts.length > lPreParts.length ? rPreParts.length : lPreParts.length;
+      for (int i = 0; i < maxPreLen; i++) {
+        if (i >= rPreParts.length) return -1;
+        if (i >= lPreParts.length) return 1;
+        final rNum = int.tryParse(rPreParts[i]);
+        final lNum = int.tryParse(lPreParts[i]);
+        if (rNum != null && lNum != null) {
+          if (rNum > lNum) return 1;
+          if (rNum < lNum) return -1;
+        } else {
+          final cmp = rPreParts[i].compareTo(lPreParts[i]);
+          if (cmp != 0) return cmp > 0 ? 1 : -1;
+        }
+      }
+    }
+
+    if (remoteBuild != null && localBuild != null) {
+      if (remoteBuild > localBuild) return 1;
+      if (remoteBuild < localBuild) return -1;
     }
     return 0;
   }
 
+  /// Picks the highest-version non-draft GitHub release matching channel policy.
+  /// Pre-releases are skipped unless [betaEnrolled] is true.
+  static Map<String, dynamic>? selectTargetRelease(
+    List<dynamic> releases, {
+    required bool betaEnrolled,
+  }) {
+    Map<String, dynamic>? best;
+    for (final item in releases) {
+      if (item is! Map<String, dynamic>) continue;
+      if (item['draft'] == true) continue;
+      final isPre = item['prerelease'] == true;
+      if (isPre && !betaEnrolled) continue;
+
+      if (best == null) {
+        best = item;
+        continue;
+      }
+
+      final tagA = (item['tag_name'] as String?) ?? '';
+      final tagB = (best['tag_name'] as String?) ?? '';
+      final verCmp = compareVersions(tagA, tagB);
+      if (verCmp > 0) {
+        best = item;
+      } else if (verCmp == 0) {
+        final buildA = extractBuildNumber(tagA, item['name'] as String?) ?? 0;
+        final buildB = extractBuildNumber(tagB, best['name'] as String?) ?? 0;
+        if (buildA > buildB) {
+          best = item;
+        }
+      }
+    }
+    return best;
+  }
+
   /// Determines whether an update is available by evaluating Semantic Versioning,
-  /// build numbers, and optional explicit build dates.
-  /// Prevents false positives where identical versions trigger update prompts.
+  /// build numbers, and channel enrollment.
+  /// Beta pre-releases never trigger an update unless [betaEnrolled] is true.
   static bool isUpdateAvailable({
     required String remoteTag,
     required String localVersion,
@@ -80,23 +182,20 @@ class AppUpdateService {
     required DateTime? remotePublishedAt,
     DateTime? localBuildDate,
     String? releaseTitle,
+    bool isPrerelease = false,
+    bool betaEnrolled = false,
   }) {
-    // 1. Semantic Version comparison
+    if (isPrerelease && !betaEnrolled) {
+      return false;
+    }
+
+    // 1. Semantic Version comparison (supports `-beta.N` / `-dev.N` ordering)
     final semVerComparison = compareVersions(remoteTag, localVersion);
     if (semVerComparison > 0) return true;
     if (semVerComparison < 0) return false;
 
     // 2. If SemVer versions are identical, compare build numbers if present
-    int? remoteBuild;
-    if (remoteTag.contains('+')) {
-      remoteBuild = int.tryParse(remoteTag.split('+').last);
-    }
-    if (remoteBuild == null && releaseTitle != null) {
-      final match = RegExp(r'Build\s+(\d+)', caseSensitive: false).firstMatch(releaseTitle);
-      if (match != null) {
-        remoteBuild = int.tryParse(match.group(1)!);
-      }
-    }
+    final remoteBuild = extractBuildNumber(remoteTag, releaseTitle);
     final localBuild = int.tryParse(localBuildNumber);
     if (remoteBuild != null && localBuild != null) {
       if (remoteBuild > localBuild) return true;
@@ -130,102 +229,138 @@ class AppUpdateService {
     return 'arm64'; // Default to arm64-v8a for modern Android
   }
 
-  Future<AppUpdateInfo?> checkForUpdate() async {
+  Future<AppUpdateInfo?> checkForUpdate({bool? betaEnrolled}) async {
     if (_isChecking) return null;
     _isChecking = true;
 
+    final isBeta = betaEnrolled ?? SettingsService.instance.betaEnrolled;
     try {
-      final packageInfo = await PackageInfo.fromPlatform();
-      final currentVersion = packageInfo.version;
-      final currentBuildNumber = packageInfo.buildNumber;
-
-      final client = HttpClient();
-      client.connectionTimeout = const Duration(seconds: 8);
-      final request = await client.getUrl(Uri.parse(_releasesApiUrl));
-      request.headers.set('User-Agent', 'AeroFiles-Android-App');
-      request.headers.set('Accept', 'application/vnd.github.v3+json');
-
-      final response = await request.close();
-      if (response.statusCode != 200) {
-        client.close();
-        return null;
-      }
-
-      final body = await response.transform(utf8.decoder).join();
-      client.close();
-
-      final json = jsonDecode(body) as Map<String, dynamic>;
-      final rawTag = (json['tag_name'] as String?) ?? '';
-      final releaseTitle = (json['name'] as String?) ?? 'AeroFiles Update';
-      final releaseNotes = (json['body'] as String?) ?? '';
-      final assets = (json['assets'] as List<dynamic>?) ?? [];
-      final publishedAtStr = json['published_at'] as String?;
-      final publishedAt = publishedAtStr != null ? DateTime.tryParse(publishedAtStr) : null;
-
-      // Select best APK asset matching device architecture
-      final targetAbi = _detectDeviceAbi();
-      String apkUrl = '';
-      int apkSize = 0;
-
-      // 1. Try matching target ABI (e.g. AeroFiles-arm64-v8a.apk)
-      for (final asset in assets) {
-        final name = (asset['name'] as String?) ?? '';
-        if (name.toLowerCase().endsWith('.apk') && name.toLowerCase().contains(targetAbi)) {
-          apkUrl = (asset['browser_download_url'] as String?) ?? '';
-          apkSize = (asset['size'] as int?) ?? 0;
-          break;
-        }
-      }
-
-      // 2. Try universal AeroFiles.apk
-      if (apkUrl.isEmpty) {
-        for (final asset in assets) {
-          final name = (asset['name'] as String?) ?? '';
-          final lower = name.toLowerCase();
-          if (lower.endsWith('.apk') && !lower.contains('armv7') && !lower.contains('x86')) {
-            apkUrl = (asset['browser_download_url'] as String?) ?? '';
-            apkSize = (asset['size'] as int?) ?? 0;
-            break;
-          }
-        }
-      }
-
-      // 3. Fallback to any APK
-      if (apkUrl.isEmpty) {
-        for (final asset in assets) {
-          final name = (asset['name'] as String?) ?? '';
-          if (name.toLowerCase().endsWith('.apk')) {
-            apkUrl = (asset['browser_download_url'] as String?) ?? '';
-            apkSize = (asset['size'] as int?) ?? 0;
-            break;
-          }
-        }
-      }
-
-      final hasUpdate = isUpdateAvailable(
-        remoteTag: rawTag,
-        localVersion: currentVersion,
-        localBuildNumber: currentBuildNumber,
-        remotePublishedAt: publishedAt,
-        releaseTitle: releaseTitle,
-      ) && apkUrl.isNotEmpty;
-
-      return AppUpdateInfo(
-        currentVersion: currentVersion,
-        latestVersion: rawTag.replaceAll(RegExp(r'^[vV]'), ''),
-        releaseTitle: releaseTitle,
-        releaseNotes: releaseNotes,
-        apkUrl: apkUrl,
-        apkSize: apkSize,
-        hasUpdate: hasUpdate,
-        publishedAt: publishedAt,
-      );
+      return await _fetchReleaseInfo(useBetaFeed: isBeta, betaEnrolled: isBeta);
     } catch (e) {
       debugPrint('Check for update error: $e');
       return null;
     } finally {
       _isChecking = false;
     }
+  }
+
+  /// Fetches the latest Stable (`/releases/latest`) release for Rollback to Stable.
+  Future<AppUpdateInfo?> fetchLatestStableRelease() async {
+    try {
+      return await _fetchReleaseInfo(useBetaFeed: false, betaEnrolled: false);
+    } catch (e) {
+      debugPrint('Fetch stable release error: $e');
+      return null;
+    }
+  }
+
+  Future<AppUpdateInfo?> _fetchReleaseInfo({
+    required bool useBetaFeed,
+    required bool betaEnrolled,
+  }) async {
+    final packageInfo = await PackageInfo.fromPlatform();
+    final currentVersion = packageInfo.version;
+    final currentBuildNumber = packageInfo.buildNumber;
+
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 8);
+    final uri = Uri.parse(useBetaFeed ? _allReleasesApiUrl : _latestStableApiUrl);
+    final request = await client.getUrl(uri);
+    request.headers.set('User-Agent', 'AeroFiles-Android-App');
+    request.headers.set('Accept', 'application/vnd.github.v3+json');
+
+    final response = await request.close();
+    if (response.statusCode != 200) {
+      client.close();
+      return null;
+    }
+
+    final body = await response.transform(utf8.decoder).join();
+    client.close();
+
+    final decoded = jsonDecode(body);
+    final Map<String, dynamic>? json;
+    if (useBetaFeed && decoded is List<dynamic>) {
+      json = selectTargetRelease(decoded, betaEnrolled: betaEnrolled);
+    } else if (decoded is Map<String, dynamic>) {
+      json = decoded;
+    } else {
+      json = null;
+    }
+    if (json == null) return null;
+
+    final rawTag = (json['tag_name'] as String?) ?? '';
+    final releaseTitle = (json['name'] as String?) ?? 'AeroFiles Update';
+    final releaseNotes = (json['body'] as String?) ?? '';
+    final isPrerelease = json['prerelease'] == true;
+    final assets = (json['assets'] as List<dynamic>?) ?? [];
+    final publishedAtStr = json['published_at'] as String?;
+    final publishedAt = publishedAtStr != null ? DateTime.tryParse(publishedAtStr) : null;
+
+    // Select best APK asset matching device architecture
+    final targetAbi = _detectDeviceAbi();
+    String apkUrl = '';
+    int apkSize = 0;
+
+    // 1. Try matching target ABI (e.g. AeroFiles-arm64-v8a.apk)
+    for (final asset in assets) {
+      final name = (asset['name'] as String?) ?? '';
+      if (name.toLowerCase().endsWith('.apk') && name.toLowerCase().contains(targetAbi)) {
+        apkUrl = (asset['browser_download_url'] as String?) ?? '';
+        apkSize = (asset['size'] as int?) ?? 0;
+        break;
+      }
+    }
+
+    // 2. Try universal AeroFiles.apk
+    if (apkUrl.isEmpty) {
+      for (final asset in assets) {
+        final name = (asset['name'] as String?) ?? '';
+        final lower = name.toLowerCase();
+        if (lower.endsWith('.apk') && !lower.contains('armv7') && !lower.contains('x86')) {
+          apkUrl = (asset['browser_download_url'] as String?) ?? '';
+          apkSize = (asset['size'] as int?) ?? 0;
+          break;
+        }
+      }
+    }
+
+    // 3. Fallback to any APK
+    if (apkUrl.isEmpty) {
+      for (final asset in assets) {
+        final name = (asset['name'] as String?) ?? '';
+        if (name.toLowerCase().endsWith('.apk')) {
+          apkUrl = (asset['browser_download_url'] as String?) ?? '';
+          apkSize = (asset['size'] as int?) ?? 0;
+          break;
+        }
+      }
+    }
+
+    final hasUpdate = isUpdateAvailable(
+          remoteTag: rawTag,
+          localVersion: currentVersion,
+          localBuildNumber: currentBuildNumber,
+          remotePublishedAt: publishedAt,
+          releaseTitle: releaseTitle,
+          isPrerelease: isPrerelease,
+          betaEnrolled: betaEnrolled,
+        ) &&
+        apkUrl.isNotEmpty;
+
+    return AppUpdateInfo(
+      currentVersion: currentVersion,
+      latestVersion: rawTag.replaceAll(RegExp(r'^[vV]'), ''),
+      releaseTitle: releaseTitle,
+      releaseNotes: releaseNotes,
+      apkUrl: apkUrl,
+      apkSize: apkSize,
+      hasUpdate: hasUpdate,
+      publishedAt: publishedAt,
+      isPrerelease: isPrerelease,
+      remoteBuildNumber: extractBuildNumber(rawTag, releaseTitle),
+      currentBuildNumber: int.tryParse(currentBuildNumber),
+    );
   }
 
   Future<void> installApk(File apkFile) async {
@@ -248,9 +383,12 @@ class AppUpdateService {
   void promptUpdate(BuildContext context, AppUpdateInfo info) {
     if (_isDialogShowing) return;
     if (!info.hasUpdate) return;
+    if (info.isPrerelease && !SettingsService.instance.betaEnrolled) return;
     _isDialogShowing = true;
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isBeta = info.isPrerelease;
+    final accentColor = isBeta ? AppleColors.systemOrange : AppleColors.systemBlue;
 
     showCupertinoDialog(
       context: context,
@@ -259,9 +397,18 @@ class AppUpdateService {
         title: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Icon(CupertinoIcons.arrow_down_circle_fill, color: AppleColors.systemBlue, size: 24),
+            Icon(
+              isBeta ? CupertinoIcons.exclamationmark_triangle_fill : CupertinoIcons.arrow_down_circle_fill,
+              color: accentColor,
+              size: 22,
+            ),
             const SizedBox(width: 8),
-            const Text('Update Available', style: TextStyle(fontWeight: FontWeight.bold)),
+            Flexible(
+              child: Text(
+                isBeta ? 'Beta Update Available' : 'Update Available',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
           ],
         ),
         content: Padding(
@@ -269,23 +416,69 @@ class AppUpdateService {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: isDark ? AppleColors.darkElevated : AppleColors.lightElevated,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  info.currentVersion != info.latestVersion
-                      ? 'v${info.currentVersion}  ➔  v${info.latestVersion}'
-                      : 'v${info.latestVersion}  (New Build)',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: AppleColors.systemBlue,
-                    fontSize: 13,
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: isDark ? AppleColors.darkElevated : AppleColors.lightElevated,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        info.currentVersion != info.latestVersion
+                            ? 'v${info.currentVersion}  ➔  v${info.latestVersion}'
+                            : 'v${info.latestVersion}  (New Build)',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: accentColor,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (isBeta) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: AppleColors.systemOrange.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppleColors.systemOrange, width: 0.8),
+                      ),
+                      child: const Text(
+                        'BETA',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: AppleColors.systemOrange,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (isBeta) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    color: AppleColors.systemOrange.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppleColors.systemOrange.withValues(alpha: 0.45), width: 0.7),
+                  ),
+                  child: Text(
+                    'Pre-release Beta build from dev testing. May include experimental changes or extra diagnostics. You can rollback to Stable anytime in Settings.',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: isDark ? const Color(0xFFFFD180) : const Color(0xFF9C5700),
+                    ),
                   ),
                 ),
-              ),
+              ],
               const SizedBox(height: 10),
               if (info.apkSize > 0)
                 Text(
@@ -326,9 +519,18 @@ class AppUpdateService {
             child: const Text('Later'),
             onPressed: () => Navigator.pop(ctx),
           ),
+          if (isBeta)
+            CupertinoDialogAction(
+              isDestructiveAction: true,
+              child: const Text('Rollback to Stable'),
+              onPressed: () {
+                Navigator.pop(ctx);
+                promptRollbackToStable(context);
+              },
+            ),
           CupertinoDialogAction(
             isDefaultAction: true,
-            child: const Text('Update Now'),
+            child: Text(isBeta ? 'Install Beta' : 'Update Now'),
             onPressed: () {
               Navigator.pop(ctx);
               _startDownloadAndInstall(context, info);
@@ -341,30 +543,210 @@ class AppUpdateService {
     });
   }
 
-  void _startDownloadAndInstall(BuildContext context, AppUpdateInfo info) {
+  /// Confirmation alert shown before enrolling the device in Beta (`dev`) updates.
+  Future<bool> showBetaEnrollmentDialog(BuildContext context) async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final confirmed = await showCupertinoDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(CupertinoIcons.exclamationmark_triangle_fill, color: AppleColors.systemOrange, size: 20),
+            SizedBox(width: 6),
+            Flexible(child: Text('Join Beta Program?')),
+          ],
+        ),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppleColors.systemOrange.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AppleColors.systemOrange.withValues(alpha: 0.45), width: 0.7),
+                ),
+                child: Text(
+                  'Beta builds come from the dev branch before public release and may contain experimental features or extra diagnostic logging.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isDark ? const Color(0xFFFFD180) : const Color(0xFF9C5700),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                '• Only enrolled devices see Beta updates.\n'
+                '• Production users remain on Stable.\n'
+                '• You can use Rollback to Stable anytime in Settings.',
+                style: TextStyle(fontSize: 12.5, height: 1.4),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('Cancel'),
+            onPressed: () => Navigator.pop(ctx, false),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            child: const Text('Enroll in Beta'),
+            onPressed: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  /// Unenrolls from Beta and restores the latest Stable release (or saves its APK to Downloads if Android blocks in-place downgrade).
+  Future<void> promptRollbackToStable(BuildContext context) async {
+    final confirm = await showCupertinoDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(CupertinoIcons.arrow_uturn_left_circle_fill, color: AppleColors.systemOrange, size: 20),
+            SizedBox(width: 6),
+            Flexible(child: Text('Rollback to Stable?')),
+          ],
+        ),
+        content: const Padding(
+          padding: EdgeInsets.only(top: 10),
+          child: Text(
+            'This will opt out of Beta updates and check for the latest public Stable release.',
+            style: TextStyle(fontSize: 13),
+          ),
+        ),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('Cancel'),
+            onPressed: () => Navigator.pop(ctx, false),
+          ),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            child: const Text('Rollback'),
+            onPressed: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+    await SettingsService.instance.setBetaEnrolled(false);
+    if (!context.mounted) return;
+
     showCupertinoDialog(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => _DownloadProgressDialog(info: info),
+      builder: (_) => const CupertinoAlertDialog(
+        title: Text('Checking Stable Release'),
+        content: Padding(
+          padding: EdgeInsets.only(top: 14),
+          child: CupertinoActivityIndicator(radius: 12),
+        ),
+      ),
+    );
+
+    final stable = await fetchLatestStableRelease();
+    if (!context.mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+
+    if (stable == null || stable.apkUrl.isEmpty) {
+      await showCupertinoDialog(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('Beta Disabled'),
+          content: const Padding(
+            padding: EdgeInsets.only(top: 10),
+            child: Text(
+              'You are opted out of Beta builds, but the Stable release could not be fetched right now. Check your network and try again.',
+              style: TextStyle(fontSize: 13),
+            ),
+          ),
+          actions: [
+            CupertinoDialogAction(
+              child: const Text('OK'),
+              onPressed: () => Navigator.pop(ctx),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    if (stable.canInstallInPlace) {
+      _startDownloadAndInstall(context, stable);
+      return;
+    }
+
+    // Android prevents downgrading to a lower/equal versionCode directly; offer saving Stable APK to Downloads.
+    final curBuild = stable.currentBuildNumber?.toString() ?? '?';
+    final stbBuild = stable.remoteBuildNumber?.toString() ?? '?';
+    await showCupertinoDialog(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('Beta Opted Out'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Text(
+            'Future updates will stay on the Stable channel.\n\n'
+            'Because your installed Beta (Build $curBuild) is newer than Stable v${stable.latestVersion} (Build $stbBuild), '
+            'Android requires uninstalling first to downgrade. Save the Stable APK to Downloads now, then uninstall Beta and install it.',
+            style: const TextStyle(fontSize: 12.5),
+          ),
+        ),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('Stay Until Next Stable'),
+            onPressed: () => Navigator.pop(ctx),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            child: const Text('Save Stable APK'),
+            onPressed: () {
+              Navigator.pop(ctx);
+              _startDownloadAndInstall(context, stable, saveOnly: true);
+            },
+          ),
+        ],
+      ),
     );
   }
 
-  void showUpToDateDialog(BuildContext context, String version) {
+  void _startDownloadAndInstall(BuildContext context, AppUpdateInfo info, {bool saveOnly = false}) {
+    showCupertinoDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _DownloadProgressDialog(info: info, saveOnly: saveOnly),
+    );
+  }
+
+  void showUpToDateDialog(BuildContext context, String version, {bool? betaEnrolled}) {
+    final isBeta = betaEnrolled ?? SettingsService.instance.betaEnrolled;
     showCupertinoDialog(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
         title: const Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(CupertinoIcons.checkmark_circle_fill, color: AppleColors.systemGreen, size: 24),
+            Icon(CupertinoIcons.checkmark_circle_fill, color: AppleColors.systemGreen, size: 22),
             SizedBox(width: 8),
-            Text('Up to Date'),
+            Flexible(child: Text('Up to Date')),
           ],
         ),
         content: Padding(
           padding: const EdgeInsets.only(top: 10),
           child: Text(
-            'AeroFiles v$version is currently the newest version available.',
+            'AeroFiles v$version is currently the newest version available on the ${isBeta ? 'Beta' : 'Stable'} channel.',
             style: const TextStyle(fontSize: 13),
           ),
         ),
@@ -381,8 +763,9 @@ class AppUpdateService {
 
 class _DownloadProgressDialog extends StatefulWidget {
   final AppUpdateInfo info;
+  final bool saveOnly;
 
-  const _DownloadProgressDialog({required this.info});
+  const _DownloadProgressDialog({required this.info, this.saveOnly = false});
 
   @override
   State<_DownloadProgressDialog> createState() => _DownloadProgressDialogState();
@@ -405,10 +788,23 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
     _startDownload();
   }
 
+  Future<File> _resolveTargetFile() async {
+    if (widget.saveOnly && Platform.isAndroid) {
+      const candidates = ['/storage/emulated/0/Download', '/storage/emulated/0/Downloads'];
+      for (final dirPath in candidates) {
+        final dir = Directory(dirPath);
+        if (await dir.exists()) {
+          return File('$dirPath/AeroFiles_Stable_v${widget.info.latestVersion}.apk');
+        }
+      }
+    }
+    final tempDir = await getTemporaryDirectory();
+    return File('${tempDir.path}/AeroFiles_v${widget.info.latestVersion}.apk');
+  }
+
   Future<void> _startDownload() async {
     try {
-      final tempDir = await getTemporaryDirectory();
-      final file = File('${tempDir.path}/AeroFiles_v${widget.info.latestVersion}.apk');
+      final file = await _resolveTargetFile();
       _targetFile = file;
 
       if (await file.exists()) {
@@ -450,6 +846,31 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
 
       if (_cancelled) {
         if (await file.exists()) await file.delete();
+        return;
+      }
+
+      if (widget.saveOnly) {
+        if (!mounted) return;
+        Navigator.pop(context);
+        showCupertinoDialog(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+            title: const Text('Stable APK Saved'),
+            content: Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(
+                'Saved to:\n${file.path}\n\nUninstall AeroFiles Beta, then tap this file in your Files/Downloads app to install Stable.',
+                style: const TextStyle(fontSize: 12.5),
+              ),
+            ),
+            actions: [
+              CupertinoDialogAction(
+                child: const Text('OK'),
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ],
+          ),
+        );
         return;
       }
 
@@ -509,7 +930,9 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
     }
 
     return CupertinoAlertDialog(
-      title: Text(_isInstalling ? 'Launching Installer' : 'Downloading Update'),
+      title: Text(_isInstalling
+          ? 'Launching Installer'
+          : (widget.saveOnly ? 'Saving Stable APK' : 'Downloading Update')),
       content: Padding(
         padding: const EdgeInsets.only(top: 16),
         child: Column(

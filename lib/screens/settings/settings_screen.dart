@@ -30,6 +30,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _logService = LogService.instance;
   bool _isCheckingUpdate = false;
   bool _isUploadingLog = false;
+  String _appVersion = '';
+
+  bool get _isPrereleaseBuild => _appVersion.contains('-');
+
+  @override
+  void initState() {
+    super.initState();
+    PackageInfo.fromPlatform().then((info) {
+      if (mounted) {
+        setState(() => _appVersion = info.version);
+      }
+    }).catchError((_) {});
+  }
 
   Future<void> _handleCheckUpdate() async {
     setState(() => _isCheckingUpdate = true);
@@ -48,6 +61,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
         tone: AeroToastTone.warning,
       );
     }
+  }
+
+  Future<void> _handleToggleBeta(bool enable) async {
+    if (enable) {
+      final confirmed = await AppUpdateService.instance.showBetaEnrollmentDialog(context);
+      if (!confirmed || !mounted) return;
+      await _settings.setBetaEnrolled(true);
+      if (!mounted) return;
+      AeroToast.show(
+        context,
+        message: 'Enrolled in Beta Program (dev updates enabled)',
+        tone: AeroToastTone.info,
+      );
+      await _handleCheckUpdate();
+    } else {
+      await _settings.setBetaEnrolled(false);
+      if (!mounted) return;
+      AeroToast.show(
+        context,
+        message: 'Beta updates disabled — Stable channel active',
+        tone: AeroToastTone.success,
+      );
+    }
+  }
+
+  Future<void> _handleRollbackToStable() async {
+    await AppUpdateService.instance.promptRollbackToStable(context);
   }
 
   Widget _buildSquircleIcon(IconData icon, Color bgColor, {Color iconColor = Colors.white, double size = 18}) {
@@ -665,13 +705,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       _buildRowItem(
                         icon: _buildSquircleIcon(CupertinoIcons.arrow_clockwise_circle_fill, AppleColors.systemBlue),
                         title: 'Check for Updates',
-                        subtitle: 'Check for latest release',
+                        subtitle: _settings.betaEnrolled
+                            ? 'Beta Program enabled — checks Beta & Stable builds'
+                            : 'Check for latest Stable release',
                         trailing: _isCheckingUpdate
                             ? const CupertinoActivityIndicator(radius: 8)
                             : const Icon(CupertinoIcons.chevron_right, size: 14, color: AppleColors.textTertiary),
                         onTap: _isCheckingUpdate ? null : _handleCheckUpdate,
                         isDark: isDark,
                       ),
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.lab_flask_solid, AppleColors.systemOrange),
+                        title: 'Beta Program (Dev Builds)',
+                        subtitle: _settings.betaEnrolled
+                            ? 'Enrolled — receives dev beta updates'
+                            : 'Off — Stable releases only',
+                        trailing: CupertinoSwitch(
+                          value: _settings.betaEnrolled,
+                          activeTrackColor: AppleColors.systemOrange,
+                          onChanged: _handleToggleBeta,
+                        ),
+                        onTap: () => _handleToggleBeta(!_settings.betaEnrolled),
+                        isDark: isDark,
+                      ),
+                      if (_settings.betaEnrolled || _isPrereleaseBuild)
+                        _buildRowItem(
+                          icon: _buildSquircleIcon(CupertinoIcons.arrow_uturn_left_circle_fill, AppleColors.systemRed),
+                          title: 'Rollback to Stable',
+                          subtitle: 'Leave Beta and restore latest Stable release',
+                          trailing: const Icon(CupertinoIcons.chevron_right, size: 14, color: AppleColors.textTertiary),
+                          onTap: _handleRollbackToStable,
+                          isDark: isDark,
+                        ),
                       _buildRowItem(
                         icon: _buildSquircleIcon(CupertinoIcons.doc_plaintext, AppleColors.catSystem),
                         title: 'License Agreement (EULA)',

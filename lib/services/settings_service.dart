@@ -23,6 +23,7 @@ class SettingsService extends ChangeNotifier {
   bool _showHiddenFiles = false;
   bool _autoEmptyTrash = true;
   bool _isGridView = false;
+  bool _betaEnrolled = false;
   final List<NetworkConnection> _savedConnections = [];
 
   ThemeMode get themeMode => _themeMode;
@@ -30,6 +31,7 @@ class SettingsService extends ChangeNotifier {
   bool get showHiddenFiles => _showHiddenFiles;
   bool get autoEmptyTrash => _autoEmptyTrash;
   bool get isGridView => _isGridView;
+  bool get betaEnrolled => _betaEnrolled;
   List<NetworkConnection> get savedConnections => List.unmodifiable(_savedConnections);
 
   Future<void> setGridView(bool value) async {
@@ -65,6 +67,7 @@ class SettingsService extends ChangeNotifier {
     _showHiddenFiles = _prefs.getBool('show_hidden_files') ?? false;
     _autoEmptyTrash = _prefs.getBool('auto_empty_trash') ?? true;
     _isGridView = _prefs.getBool('is_grid_view') ?? false;
+    _betaEnrolled = _prefs.getBool('beta_enrolled') ?? false;
 
     // Load saved network connections (Dual persistence: SharedPreferences + Persistent File Backup)
     _savedConnections.clear();
@@ -161,6 +164,17 @@ class SettingsService extends ChangeNotifier {
   Future<void> setAutoEmptyTrash(bool autoEmpty) async {
     _autoEmptyTrash = autoEmpty;
     notifyListeners();
-    await _prefs.setBool('auto_empty_trash', autoEmpty);
+    if (_initialized) {
+      await _prefs.setBool('auto_empty_trash', autoEmpty);
+    }
+  }
+
+  /// Controls whether the device receives pre-release Beta builds from the `dev` branch.
+  Future<void> setBetaEnrolled(bool enrolled) async {
+    _betaEnrolled = enrolled;
+    notifyListeners();
+    if (_initialized) {
+      await _prefs.setBool('beta_enrolled', enrolled);
+    }
   }
 }

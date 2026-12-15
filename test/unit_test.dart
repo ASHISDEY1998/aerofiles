@@ -30,11 +30,11 @@ import 'package:aerofiles/widgets/player_gesture_layer.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.8.7 > v2.8.6', () {
+    test('Detects newer remote version v2.8.8 > v2.8.7', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.7',
-        localVersion: '2.8.6',
-        localBuildNumber: '55',
+        remoteTag: 'v2.8.8',
+        localVersion: '2.8.7',
+        localBuildNumber: '56',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -42,23 +42,95 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.7',
-        localVersion: '2.8.7',
-        localBuildNumber: '56',
+        remoteTag: 'v2.8.8',
+        localVersion: '2.8.8',
+        localBuildNumber: '57',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.8.7 (Build 56)',
+        releaseTitle: 'AeroFiles v2.8.8 (Build 57)',
       );
       expect(hasUpdate, isFalse);
     });
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.7+57',
-        localVersion: '2.8.7',
-        localBuildNumber: '56',
+        remoteTag: 'v2.8.8+58',
+        localVersion: '2.8.8',
+        localBuildNumber: '57',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
+    });
+
+    test('Orders pre-release beta builds strictly below final stable release', () {
+      expect(AppUpdateService.compareVersions('v2.9.0', '2.9.0-beta.2'), 1);
+      expect(AppUpdateService.compareVersions('v2.9.0-beta.2', '2.9.0'), -1);
+      expect(AppUpdateService.compareVersions('v2.9.0-beta.2', '2.9.0-beta.1'), 1);
+      expect(AppUpdateService.compareVersions('v2.9.0-beta.1', '2.8.8'), 1);
+    });
+
+    test('Hides prerelease beta updates unless user is enrolled in Beta', () {
+      final hiddenForStable = AppUpdateService.isUpdateAvailable(
+        remoteTag: 'v2.9.0-beta.1',
+        localVersion: '2.8.8',
+        localBuildNumber: '57',
+        remotePublishedAt: DateTime.now(),
+        isPrerelease: true,
+        betaEnrolled: false,
+      );
+      expect(hiddenForStable, isFalse);
+
+      final visibleForBeta = AppUpdateService.isUpdateAvailable(
+        remoteTag: 'v2.9.0-beta.1',
+        localVersion: '2.8.8',
+        localBuildNumber: '57',
+        remotePublishedAt: DateTime.now(),
+        isPrerelease: true,
+        betaEnrolled: true,
+      );
+      expect(visibleForBeta, isTrue);
+    });
+
+    test('selectTargetRelease filters prereleases and drafts by betaEnrolled flag', () {
+      final releases = [
+        {'tag_name': 'v2.9.1-beta.1', 'name': 'AeroFiles v2.9.1-beta.1 (Build 60)', 'prerelease': true, 'draft': true},
+        {'tag_name': 'v2.9.0-beta.2', 'name': 'AeroFiles v2.9.0-beta.2 (Build 59)', 'prerelease': true, 'draft': false},
+        {'tag_name': 'v2.9.0-beta.1', 'name': 'AeroFiles v2.9.0-beta.1 (Build 58)', 'prerelease': true, 'draft': false},
+        {'tag_name': 'v2.8.8', 'name': 'AeroFiles v2.8.8 (Build 57)', 'prerelease': false, 'draft': false},
+      ];
+
+      final stablePick = AppUpdateService.selectTargetRelease(releases, betaEnrolled: false);
+      expect(stablePick?['tag_name'], 'v2.8.8');
+
+      final betaPick = AppUpdateService.selectTargetRelease(releases, betaEnrolled: true);
+      expect(betaPick?['tag_name'], 'v2.9.0-beta.2');
+    });
+
+    test('AppUpdateInfo.canInstallInPlace detects higher vs downgrade buildNumber', () {
+      final upgrade = AppUpdateInfo(
+        currentVersion: '2.9.0-beta.1',
+        latestVersion: '2.9.0',
+        releaseTitle: 'AeroFiles v2.9.0 (Build 60)',
+        releaseNotes: '',
+        apkUrl: 'https://example.com/app.apk',
+        apkSize: 100,
+        hasUpdate: true,
+        currentBuildNumber: 58,
+        remoteBuildNumber: 60,
+      );
+      expect(upgrade.canInstallInPlace, isTrue);
+
+      final downgrade = AppUpdateInfo(
+        currentVersion: '2.9.0-beta.1',
+        latestVersion: '2.8.8',
+        releaseTitle: 'AeroFiles v2.8.8 (Build 57)',
+        releaseNotes: '',
+        apkUrl: 'https://example.com/app.apk',
+        apkSize: 100,
+        hasUpdate: false,
+        currentBuildNumber: 58,
+        remoteBuildNumber: 57,
+      );
+      expect(downgrade.canInstallInPlace, isFalse);
     });
   });
 
@@ -1182,6 +1254,87 @@ void main() {
         expect(lines[i], contains('MPV_BURST_LINE_${i.toString().padLeft(3, '0')}_PAYLOAD'));
         expect(lines[i], startsWith('[20'));
       }
+    });
+  });
+
+  group('Beta Enrollment & Rollback UI Tests', () {
+    testWidgets('Beta Program alert & Rollback to Stable visibility in SettingsScreen', (tester) async {
+      await SettingsService.instance.setBetaEnrolled(false);
+      await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
+      await tester.pump();
+
+      await tester.drag(find.byType(ListView), const Offset(0, -800));
+      await tester.pump();
+
+      expect(find.text('Beta Program (Dev Builds)'), findsOneWidget);
+      expect(find.text('Rollback to Stable'), findsNothing);
+
+      // Tapping Beta Program opens confirmation alert before enrolling
+      await tester.tap(find.text('Beta Program (Dev Builds)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Join Beta Program?'), findsOneWidget);
+      expect(find.textContaining('dev branch'), findsOneWidget);
+
+      // Cancel keeps betaEnrolled false and keeps Rollback hidden
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(SettingsService.instance.betaEnrolled, isFalse);
+      expect(find.text('Rollback to Stable'), findsNothing);
+
+      // Enrolling via setBetaEnrolled reveals Rollback to Stable button
+      await SettingsService.instance.setBetaEnrolled(true);
+      await tester.pump();
+      expect(find.text('Rollback to Stable'), findsOneWidget);
+
+      await SettingsService.instance.setBetaEnrolled(false);
+    });
+
+    testWidgets('promptUpdate displays BETA alert only when enrolled in Beta', (tester) async {
+      final betaInfo = AppUpdateInfo(
+        currentVersion: '2.8.8',
+        latestVersion: '2.9.0-beta.1',
+        releaseTitle: 'AeroFiles v2.9.0-beta.1 (Build 58)',
+        releaseNotes: 'Test notes',
+        apkUrl: 'https://example.com/beta.apk',
+        apkSize: 1024 * 1024,
+        hasUpdate: true,
+        isPrerelease: true,
+        currentBuildNumber: 57,
+        remoteBuildNumber: 58,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => AppUpdateService.instance.promptUpdate(ctx, betaInfo),
+                child: const Text('OPEN_PROMPT'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // Non-enrolled user never sees a beta prompt
+      await SettingsService.instance.setBetaEnrolled(false);
+      await tester.tap(find.text('OPEN_PROMPT'));
+      await tester.pumpAndSettle();
+      expect(find.text('Beta Update Available'), findsNothing);
+
+      // Enrolled user gets Beta alert + Rollback to Stable button
+      await SettingsService.instance.setBetaEnrolled(true);
+      await tester.tap(find.text('OPEN_PROMPT'));
+      await tester.pumpAndSettle();
+      expect(find.text('Beta Update Available'), findsOneWidget);
+      expect(find.text('BETA'), findsOneWidget);
+      expect(find.text('Rollback to Stable'), findsOneWidget);
+      expect(find.text('Install Beta'), findsOneWidget);
+
+      await tester.tap(find.text('Later'));
+      await tester.pumpAndSettle();
+      await SettingsService.instance.setBetaEnrolled(false);
     });
   });
 }

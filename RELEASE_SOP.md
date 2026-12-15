@@ -2,15 +2,26 @@
 
 ## 1. Overview & Versioning Standard
 
-AeroFiles follows strict Semantic Versioning (`MAJOR.MINOR.PATCH+BUILD`):
+AeroFiles follows strict Semantic Versioning (`MAJOR.MINOR.PATCH+BUILD`, plus optional `-beta.N` for `dev` pre-releases):
 * **Major Bump (`X.0.0`):** Core architectural redesign or platform overhaul.
 * **Minor Bump (`2.X.0` - Second Digit):** New feature introduction (e.g. USB Drive / OTG storage, AeroLink Mesh, Safe Vault).
 * **Patch Bump (`2.3.X` - Third Digit):** Bug fixes, UI corrections, security hotfixes.
-* **Build Number (`+NN`):** Must strictly increment by 1 on every release to ensure Android OS package managers (`PackageManager`) recognize the update.
+* **Beta Pre-release (`2.X.0-beta.N+BUILD`):** Test builds cut from the `dev` branch and published with `--prerelease`. Only devices enrolled in **Settings → Beta Program (Dev Builds)** see these updates.
+* **Build Number (`+NN`):** Must strictly increment by 1 on every release (both Beta and Production) so Android `PackageManager` installs updates cleanly in place.
 
 ---
 
-## 2. GitHub Security Rules & Branch Protection
+## 2. Branching & Release Channels (`main` vs `dev`)
+
+| Branch | Channel | GitHub Release Type | Who Receives OTA Updates |
+| :--- | :--- | :--- | :--- |
+| **`main`** | **Production (Stable)** | Normal Release (`--latest`) | All users (default `Beta Program = OFF`) + Beta devices once promoted |
+| **`dev`** | **Beta Testing** | Pre-release (`--prerelease`) | **Only** devices enrolled in **Settings → Beta Program (Dev Builds)** |
+
+* **Rule:** Never build or push untested features directly to `main`. Develop on `dev`, publish a `--prerelease` beta for OTA tablet testing, and merge `dev → main` only after testing passes.
+* **Rollback:** Beta devices can tap **Settings → Rollback to Stable** anytime to unenroll and restore Stable (`/releases/latest`, saving the APK to Downloads if Android blocks a `versionCode` downgrade).
+
+### GitHub Security Rules & Branch Protection
 
 The repository is protected by enterprise-grade GitHub security policies:
 
@@ -84,16 +95,26 @@ If a large binary (like `AeroFiles.apk` or `AeroFiles.aab`) times out:
    gh release upload <TAG> release_binaries/AeroFiles.aab --clobber
    ```
 
-### C. Final Publish (Make Live & Set Latest)
-Once all 5 binaries are listed:
-```bash
-gh release edit <TAG> --draft=false --latest
-```
+### C. Final Publish
+* **For `dev` Beta Pre-releases** *(must use `--prerelease`; NEVER pass `--latest` so Production stays untouched!)*:
+  ```bash
+  gh release edit <BETA_TAG> --draft=false --prerelease
+  ```
+* **For `main` Production Releases** *(after merging verified `dev` changes into `main`)*:
+  ```bash
+  gh release edit <STABLE_TAG> --draft=false --latest
+  ```
 
 ---
 
-## 5. In-App Update Verification
+## 5. Promoting `dev` → `main` (After Tablet Verification)
+1. Ensure all tests pass and tablet verification on the latest `vX.Y.Z-beta.N` build succeeded.
+2. Merge `dev` into `main`, bump `pubspec.yaml` + `README.md` + `test/unit_test.dart` to clean `X.Y.Z+NEXT_BUILD` (dropping `-beta.N`), rebuild all 5 packages, commit, tag `vX.Y.Z`, push `main`, and publish with `--draft=false --latest`.
 
-1. When devices open AeroFiles and check for updates (`Settings → Check for Updates`), the client queries GitHub Releases API.
-2. If `remoteTag > currentVersion`, the app prompts to download and install.
-3. Verification link: `https://github.com/ASHISDEY1998/aerofiles/releases/latest`
+---
+
+## 6. In-App Update Verification
+
+1. **Production devices** (`Beta Program = OFF`) query `/releases/latest` and only ever receive `main` releases.
+2. **Enrolled Beta devices** (`Beta Program = ON`) query `/releases?per_page=15` and receive `dev` `--prerelease` builds with an explicit **BETA** alert.
+3. Verification link: `https://github.com/ASHISDEY1998/aerofiles/releases`
