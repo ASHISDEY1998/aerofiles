@@ -19,6 +19,8 @@ import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/player_gesture_layer.dart';
 import '../../widgets/native_video_surface.dart';
+import '../../widgets/delayed_spinner.dart';
+import '../../services/media/swipe_seek_controller.dart';
 import '../../services/media/player_diagnostics.dart';
 import 'video_trim_screen.dart';
 
@@ -91,8 +93,11 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
 
   // Horizontal seek gestures (Smooth seeking without flooding mpv per drag frame)
   Duration _dragStartPosition = Duration.zero;
-  Duration _targetSeekPosition = Duration.zero;
-  double _dragAccumulatedDx = 0.0;
+  // Notifier so a swipe repaints only the time pill and progress bar, not the whole screen
+  final ValueNotifier<Duration> _swipeTarget = ValueNotifier(Duration.zero);
+  late final SwipeSeekController _swipeSeek;
+  final Stopwatch _swipeClock = Stopwatch();
+  double _swipeSpeed = 0.0; // smoothed, in screen widths per second
   double? _scrubSeekMs;
 
   // Vertical swipe gestures (MX Player style: Left = Brightness, Right = Volume)
@@ -128,6 +133,20 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _currentIndex = widget.initialIndex;
     _currentTitle = widget.title;
     _currentPlaybackUri = widget.playbackUri;
+    _swipeSeek = SwipeSeekController(
+      previewSeek: _mediaService.previewSeek,
+      commitSeek: _mediaService.seek,
+      isSeeking: _mediaService.isSeeking,
+      isPlaying: () => _mediaService.player.state.playing,
+      pause: _mediaService.pause,
+      play: () async {
+        final lifecycle = WidgetsBinding.instance.lifecycleState;
+        if (!mounted || lifecycle == AppLifecycleState.paused || lifecycle == AppLifecycleState.hidden) {
+          return;
+        }
+        await _mediaService.player.play();
+      },
+    );
     _diagnostics = PlayerDiagnostics(service: _mediaService, uiState: _describeUiState);
     _diagnostics.start(_currentTitle, _currentPlaybackUri);
 
@@ -162,6 +181,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
 
     // Auto-pause when Bluetooth audio disconnects or call arrives (AudioFocus loss / Noisy)
     _mediaService.onAudioFocusInterrupted = () {
+      _swipeSeek.dropResume();
       if (mounted) {
         setState(() {
           _showControls = true;
@@ -223,6 +243,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     // Periodically save playback position every 5s
     _positionSubscription = _mediaService.player.stream.position.listen((pos) {
       final total = _mediaService.player.state.duration;
+      if (_gestureMode == _PlayerGestureMode.seeking) return;
       if (total.inSeconds > 0 && pos.inSeconds > 0 && pos.inSeconds % 5 == 0) {
         PlaybackHistoryService.instance.savePosition(_currentPlaybackUri, pos, total);
       }
@@ -374,6 +395,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _mediaService.player.state.duration,
     );
 
+    _swipeSeek.cancel();
     final node = _playlist[index];
     setState(() {
       _currentIndex = index;
@@ -422,8 +444,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _accumulatedDelta = Offset.zero;
     _baseScale = _scale;
     _dragStartPosition = _mediaService.player.state.position;
-    _targetSeekPosition = _dragStartPosition;
-    _dragAccumulatedDx = 0.0;
     _volumeGestureStart = _volume;
 
     if (details.pointerCount >= 2) {
@@ -493,10 +513,17 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
 
       if (_accumulatedDelta.dx.abs() > _accumulatedDelta.dy.abs()) {
         _gestureMode = _PlayerGestureMode.seeking;
-        _dragStartPosition = _mediaService.player.state.position;
-        _targetSeekPosition = _dragStartPosition;
-        _dragAccumulatedDx = 0.0;
-    _volumeGestureStart = _volume;
+        // A swipe right after another continues from its target, not from a half-finished seek
+        _dragStartPosition = _scrubSeekMs != null
+            ? Duration(milliseconds: _scrubSeekMs!.round())
+            : _mediaService.player.state.position;
+        _swipeTarget.value = _dragStartPosition;
+        _swipeSpeed = 0.0;
+        _swipeClock
+          ..reset()
+          ..start();
+        _swipeSeek.begin(livePreview: _mediaService.supportsLivePreview);
+        setState(() => _scrubSeekMs = null);
       } else {
         final screenWidth = MediaQuery.of(context).size.width;
         if (_startFocalPoint.dx < screenWidth * 0.5) {
@@ -514,16 +541,22 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     }
 
     if (_gestureMode == _PlayerGestureMode.seeking) {
-      _dragAccumulatedDx += details.focalPointDelta.dx;
-      final deltaSec = (_dragAccumulatedDx * 0.35).round();
-      final totalDuration = _mediaService.player.state.duration;
-      final newPosSec = (_dragStartPosition.inSeconds + deltaSec).clamp(
-        0,
-        totalDuration.inSeconds > 0 ? totalDuration.inSeconds : 0,
+      final width = MediaQuery.of(context).size.width;
+      final dx = details.focalPointDelta.dx;
+      final elapsedSec = _swipeClock.elapsedMicroseconds / 1e6;
+      _swipeClock.reset();
+      if (elapsedSec > 0.001 && width > 0) {
+        _swipeSpeed = _swipeSpeed * 0.7 + (dx.abs() / width / elapsedSec) * 0.3;
+      }
+      final total = _mediaService.player.state.duration;
+      // Unknown length (live stream): nothing to seek within
+      if (total <= Duration.zero) return;
+      _swipeTarget.value = SwipeSeekController.clampTarget(
+        _swipeTarget.value +
+            SwipeSeekController.offsetFor(dx: dx, width: width, speed: _swipeSpeed, total: total),
+        total,
       );
-      setState(() {
-        _targetSeekPosition = Duration(seconds: newPosSec);
-      });
+      _swipeSeek.update(_swipeTarget.value);
     } else if (_gestureMode == _PlayerGestureMode.brightness) {
       final screenHeight = MediaQuery.of(context).size.height;
       // 42% of vertical screen height sweeps full 0..100% cleanly on phones & tablets
@@ -547,6 +580,19 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     }
   }
 
+  Future<void> _finishSwipeSeek() async {
+    final targetMs = _swipeTarget.value.inMilliseconds.toDouble();
+    // Hold the progress bar on the target until the accurate seek lands
+    setState(() => _scrubSeekMs = targetMs);
+    final settled = await _swipeSeek.end(_swipeTarget.value);
+    if (settled && mounted && _scrubSeekMs == targetMs) {
+      setState(() => _scrubSeekMs = null);
+    }
+  }
+
+  String _formatSwipeDelta(Duration delta) =>
+      '[${delta.isNegative ? '-' : '+'}${_formatDuration(delta.abs())}]';
+
   bool _onScaleEnd(ScaleEndDetails details) {
     final mode = _gestureMode;
     _gestureMode = _PlayerGestureMode.none;
@@ -569,7 +615,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _startHideTimer();
       return true;
     } else if (mode == _PlayerGestureMode.seeking) {
-      _mediaService.player.seek(_targetSeekPosition);
+      _finishSwipeSeek();
       _startHideTimer();
       return true;
     } else if (mode == _PlayerGestureMode.brightness || mode == _PlayerGestureMode.volume) {
@@ -894,6 +940,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   @override
   void dispose() {
     _diagnostics.stop('player closed');
+    _swipeSeek.cancel();
     _hideTimer?.cancel();
     _hideVerticalHudTimer?.cancel();
     _fitHudTimer?.cancel();
@@ -924,6 +971,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations([]);
 
+    _swipeTarget.dispose();
     super.dispose();
   }
 
@@ -1636,9 +1684,10 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
               stream: _mediaService.player.stream.buffering,
               builder: (context, buffSnap) {
                 final isBuffering = buffSnap.data ?? false;
-                if (!isBuffering && !_isSwitchingVideo) return const SizedBox.shrink();
-                return const Center(
-                  child: CupertinoActivityIndicator(radius: 20, color: Colors.white),
+                return DelayedSpinner(
+                  active: isBuffering &&
+                      !_isSwitchingVideo &&
+                      _gestureMode != _PlayerGestureMode.seeking,
                 );
               },
             ),
@@ -1653,25 +1702,48 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 ),
               ),
 
-            // Horizontal Swipe Seek Preview Pill (commits once on release)
+            // Horizontal Swipe Seek Pill, kept above center so the preview frame stays visible
             if (_gestureMode == _PlayerGestureMode.seeking)
-              Center(
+              Align(
+                alignment: const Alignment(0, -0.6),
                 child: IgnorePointer(
                   child: Container(
+                    width: 240,
                     padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                     decoration: BoxDecoration(
                       color: const Color(0xCC000000),
                       borderRadius: BorderRadius.circular(18),
                       border: Border.all(color: Colors.white24, width: 0.8),
                     ),
-                    child: Text(
-                      _formatDuration(_targetSeekPosition),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        decoration: TextDecoration.none,
-                      ),
+                    child: ValueListenableBuilder<Duration>(
+                      valueListenable: _swipeTarget,
+                      builder: (context, target, _) {
+                        final totalMs = _mediaService.player.state.duration.inMilliseconds;
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            FittedBox(
+                              child: Text(
+                                '${_formatDuration(target)} ${_formatSwipeDelta(target - _dragStartPosition)}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w700,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                  decoration: TextDecoration.none,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            LinearProgressIndicator(
+                              value: totalMs > 0 ? (target.inMilliseconds / totalMs).clamp(0.0, 1.0) : 0.0,
+                              minHeight: 3,
+                              color: AppleColors.systemBlue,
+                              backgroundColor: Colors.white24,
+                            ),
+                          ],
+                        );
+                      },
                     ),
                   ),
                 ),
@@ -2590,10 +2662,14 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                       end: Alignment.bottomCenter,
                     ),
                   ),
-                  child: StreamBuilder<Duration>(
+                  child: ValueListenableBuilder<Duration>(
+                    valueListenable: _swipeTarget,
+                    builder: (context, swipeTarget, _) => StreamBuilder<Duration>(
                     stream: player.stream.position,
                     builder: (context, posSnap) {
-                      final pos = posSnap.data ?? Duration.zero;
+                      final pos = _gestureMode == _PlayerGestureMode.seeking
+                          ? swipeTarget
+                          : posSnap.data ?? player.state.position;
                       final total = player.state.duration;
                       final totalMs = total.inMilliseconds;
                       final displayMs = _scrubSeekMs ??
@@ -2640,6 +2716,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                         ],
                       );
                     },
+                    ),
                   ),
                 ),
               ),

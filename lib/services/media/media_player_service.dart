@@ -443,6 +443,7 @@ class MediaPlayerService {
 
       String effectiveUri = uri;
       final localPath = _resolveLocalFilePath(uri);
+      _supportsLivePreview = localPath != null || uri.startsWith('content://');
       if (localPath != null) {
         final inspection = await MpegTsContainerInspector.inspectFile(
           localPath,
@@ -556,6 +557,29 @@ class MediaPlayerService {
   }
 
   Future<void> seek(Duration duration) => player.seek(duration);
+
+  /// Whether frames can follow the finger while swiping. Network streams would have to download
+  /// data for every step, so they only seek on release.
+  bool get supportsLivePreview => _supportsLivePreview;
+  bool _supportsLivePreview = false;
+
+  /// Fast seek to the keyframe before [target] (no decoding up to the exact frame).
+  Future<void> previewSeek(Duration target) async {
+    if (_isDisposed) return;
+    try {
+      final dynamic native = player.platform;
+      await native.command([
+        'seek',
+        (target.inMilliseconds / 1000).toStringAsFixed(3),
+        'absolute+keyframes',
+      ]);
+    } catch (e) {
+      _recordTrace('Preview seek failed: $e', level: 'WARN');
+    }
+  }
+
+  /// True until mpv has shown the first frame after a seek.
+  Future<bool> isSeeking() async => !_isDisposed && await _safeGetProp('seeking') == 'yes';
 
   /// Sets volume (`0.0..100.0` hardware OS stream, plus `100.0..200.0` software boost).
   Future<void> setVolume(double volume) async {
