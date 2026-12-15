@@ -62,7 +62,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
   String get _cleanupSubtitle {
     final bytes = _cleanableBytes;
     if (bytes == null) return 'Checking cache and temp files...';
-    if (bytes == 0) return 'Clear cache, app cache and temp files';
+    if (bytes == 0) return 'Clear cache, temp files and WhatsApp sent items';
     return '${StorageInfo.formatBytes(bytes)} of cache and temp files can be removed';
   }
 

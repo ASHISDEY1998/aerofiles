@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
 import '../../models/storage_info.dart';
-import '../../services/storage_analyzer_service.dart';
 import '../../services/storage_cleanup_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
@@ -115,70 +114,6 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
           : '$freed. ${result.failedCount} files could not be deleted',
       tone: result.failedCount == 0 ? AeroToastTone.success : AeroToastTone.warning,
     );
-  }
-
-  Future<void> _clearOtherApps() async {
-    setState(() => _busy = true);
-    final analyzer = StorageAnalyzerService();
-    final before = (await analyzer.getHardwareStorage(path: widget.rootPath))['free']!;
-    final result = await _cleanup.clearOtherAppsCache();
-    final after = (await analyzer.getHardwareStorage(path: widget.rootPath))['free']!;
-    if (!mounted) return;
-    setState(() => _busy = false);
-
-    final freed = after - before;
-    switch (result) {
-      case AppCacheClearResult.cleared || AppCacheClearResult.partial when freed > 1024 * 1024:
-        _changed = true;
-        AeroToast.show(
-          context,
-          message: 'App cache cleared, about ${StorageInfo.formatBytes(freed)} freed',
-          tone: AeroToastTone.success,
-        );
-      case AppCacheClearResult.cleared:
-        AeroToast.show(
-          context,
-          message: 'Done. Other apps had almost no shared cache to clear',
-          tone: AeroToastTone.success,
-        );
-      case AppCacheClearResult.cancelled:
-        break;
-      case AppCacheClearResult.noPermission:
-        AeroToast.show(
-          context,
-          message: 'Allow "All files access" for AeroFiles first',
-          tone: AeroToastTone.warning,
-        );
-      case AppCacheClearResult.partial ||
-            AppCacheClearResult.blocked ||
-            AppCacheClearResult.unsupported:
-        await _offerSettings();
-    }
-  }
-
-  Future<void> _offerSettings() async {
-    final open = await showCupertinoDialog<bool>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('Your Phone Did Not Allow This'),
-        content: const Text(
-          'This phone does not let AeroFiles clear other apps\' cache in one go.\n\n'
-          'You can do it in Settings: open Apps, choose an app, then Storage, then Clear Cache.',
-        ),
-        actions: [
-          CupertinoDialogAction(
-            child: const Text('Close'),
-            onPressed: () => Navigator.pop(ctx, false),
-          ),
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            child: const Text('Open Settings'),
-            onPressed: () => Navigator.pop(ctx, true),
-          ),
-        ],
-      ),
-    );
-    if (open == true && mounted) await _openSettings();
   }
 
   Future<void> _openWhatsApp() async {
@@ -390,18 +325,10 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
                     ),
                   ),
                   _row(
-                    icon: CupertinoIcons.square_grid_2x2_fill,
-                    color: AppleColors.systemPurple,
-                    title: 'Clear App Cache',
-                    subtitle: 'Cache other apps keep in shared storage. Android asks you to confirm.',
-                    onTap: _busy ? null : _clearOtherApps,
-                    trailing: chevron,
-                  ),
-                  _row(
                     icon: CupertinoIcons.gear_alt_fill,
                     color: AppleColors.systemTeal,
                     title: 'Phone Storage Settings',
-                    subtitle: 'Android only lets you clear an app\'s private cache from here',
+                    subtitle: 'Clear the cache of other apps from here',
                     onTap: _openSettings,
                     trailing: chevron,
                   ),

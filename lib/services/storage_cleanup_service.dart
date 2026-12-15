@@ -26,19 +26,6 @@ class CleanupResult {
   const CleanupResult(this.freedBytes, this.deletedCount, this.failedCount);
 }
 
-enum AppCacheClearResult {
-  cleared,
-
-  /// Android ran the cleanup but reported that some folders could not be cleared.
-  partial,
-  cancelled,
-  noPermission,
-
-  /// Android (or the phone maker's version of it) closed its dialog without showing it.
-  blocked,
-  unsupported,
-}
-
 extension CleanupScanTotals on CleanupScan {
   int bytesOf(CleanupCategory category) =>
       (this[category] ?? const []).fold(0, (sum, file) => sum + file.size);
@@ -81,23 +68,6 @@ class StorageCleanupService {
           '${result.freedBytes} bytes, ${result.failedCount} failed',
     );
     return result;
-  }
-
-  /// Opens Android's own "clear cache" dialog, the only way an app may clear other apps' cache.
-  /// It covers their cache on shared storage, not their private internal cache.
-  Future<AppCacheClearResult> clearOtherAppsCache() async {
-    try {
-      return switch (await _channel.invokeMethod<String>('clearOtherAppsCache')) {
-        'cleared' => AppCacheClearResult.cleared,
-        'partial' => AppCacheClearResult.partial,
-        'cancelled' => AppCacheClearResult.cancelled,
-        'blocked' => AppCacheClearResult.blocked,
-        'no_permission' => AppCacheClearResult.noPermission,
-        _ => AppCacheClearResult.unsupported,
-      };
-    } catch (_) {
-      return AppCacheClearResult.unsupported;
-    }
   }
 
   Future<bool> openStorageSettings() async {

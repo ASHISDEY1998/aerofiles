@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:aerofiles/screens/local/storage_cleanup_screen.dart';
 import 'package:aerofiles/screens/local/whatsapp_sent_screen.dart';
 import 'package:aerofiles/services/recycle_bin_service.dart';
 import 'package:aerofiles/services/whatsapp_sent_service.dart';
@@ -15,7 +14,6 @@ void main() {
   late String root;
   const media = 'Android/media/com.whatsapp/WhatsApp/Media';
   const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
-  const storageChannel = MethodChannel('com.aerofiles.app/storage');
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   setUp(() {
@@ -26,7 +24,6 @@ void main() {
   });
   tearDown(() {
     messenger.setMockMethodCallHandler(pathChannel, null);
-    messenger.setMockMethodCallHandler(storageChannel, null);
     temp.deleteSync(recursive: true);
   });
 
@@ -109,28 +106,5 @@ void main() {
     expect(other.existsSync(), isTrue);
     expect(find.text('chosen.pdf'), findsNothing);
     await tester.pump(const Duration(seconds: 10));
-  });
-
-  testWidgets('explains and offers settings when the phone blocks cache clearing', (tester) async {
-    usePhoneSize(tester);
-    final calls = <String>[];
-    messenger.setMockMethodCallHandler(storageChannel, (call) async {
-      calls.add(call.method);
-      return switch (call.method) {
-        'clearOtherAppsCache' => 'blocked',
-        'openStorageSettings' => true,
-        _ => null,
-      };
-    });
-    Directory(root).createSync(recursive: true);
-    await tester.pumpWidget(MaterialApp(home: StorageCleanupScreen(rootPath: root)));
-    await settle(tester);
-    await tester.scrollUntilVisible(find.text('Clear App Cache'), 100);
-    await tester.pump();
-    await tester.tap(find.text('Clear App Cache'));
-    await settle(tester);
-    await tester.tap(find.text('Open Settings'));
-    await settle(tester);
-    expect(calls, contains('openStorageSettings'));
   });
 }
