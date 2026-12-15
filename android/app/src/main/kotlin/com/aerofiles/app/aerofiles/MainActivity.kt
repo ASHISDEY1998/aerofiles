@@ -48,6 +48,7 @@ class MainActivity : FlutterFragmentActivity() {
     private val TRANSFER_NOTIFICATION_ID = 2001
     private val CLEAR_APP_CACHE_REQUEST = 4107
     private var pendingCacheClearResult: MethodChannel.Result? = null
+    private var cacheClearStartedAt = 0L
 
     private var audioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -1370,6 +1371,7 @@ class MainActivity : FlutterFragmentActivity() {
             return
         }
         pendingCacheClearResult = result
+        cacheClearStartedAt = android.os.SystemClock.elapsedRealtime()
         try {
             @Suppress("DEPRECATION")
             startActivityForResult(
@@ -1386,7 +1388,17 @@ class MainActivity : FlutterFragmentActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == CLEAR_APP_CACHE_REQUEST) {
-            pendingCacheClearResult?.success(if (resultCode == RESULT_OK) "cleared" else "cancelled")
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - cacheClearStartedAt
+            NativeDiagnostics.log("INFO", "CLEANUP", "System cache dialog: result=$resultCode after ${elapsedMs}ms")
+            val outcome = when {
+                resultCode == RESULT_OK -> "cleared"
+                // Any other code is the error Android hit while clearing
+                resultCode != RESULT_CANCELED -> "partial"
+                // Nobody reads and dismisses a dialog this fast: it was closed without being shown
+                elapsedMs < 1000 -> "blocked"
+                else -> "cancelled"
+            }
+            pendingCacheClearResult?.success(outcome)
             pendingCacheClearResult = null
             return
         }

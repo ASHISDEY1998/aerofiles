@@ -121,14 +121,35 @@ class RecycleBinService {
     }
   }
 
-  Future<bool> moveToTrash(String filePath) async {
+  /// Moves many files, saving the bin's index in steps instead of once per file.
+  /// Returns the paths that were moved.
+  Future<Set<String>> moveAllToTrash(
+    List<String> paths, {
+    void Function(int done)? onProgress,
+  }) async {
+    final moved = <String>{};
+    for (final (index, path) in paths.indexed) {
+      if (await moveToTrash(path, saveIndex: index % 25 == 24)) moved.add(path);
+      onProgress?.call(index + 1);
+    }
+    await _saveMetadata();
+    return moved;
+  }
+
+  Future<bool> moveToTrash(String filePath, {bool saveIndex = true}) async {
     if (_trashDir == null) await init();
 
     try {
       final isDir = await FileSystemEntity.isDirectory(filePath);
       final name = p.basename(filePath);
       final stat = await FileStat.stat(filePath);
-      final trashId = '${DateTime.now().millisecondsSinceEpoch}_$name';
+      // Same-named files trashed within one millisecond must not overwrite each other
+      var stamp = DateTime.now().millisecondsSinceEpoch;
+      while (await FileSystemEntity.type(p.join(_trashDir!.path, '${stamp}_$name')) !=
+          FileSystemEntityType.notFound) {
+        stamp++;
+      }
+      final trashId = '${stamp}_$name';
       final targetPath = p.join(_trashDir!.path, trashId);
 
       // Attempt atomic filesystem move
@@ -169,7 +190,7 @@ class RecycleBinService {
 
       _items.insert(0, item);
       _recentlyTrashed.add(item);
-      await _saveMetadata();
+      if (saveIndex) await _saveMetadata();
       await notifyMediaScanner(filePath);
       return true;
     } catch (_) {

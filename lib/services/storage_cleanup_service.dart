@@ -26,7 +26,18 @@ class CleanupResult {
   const CleanupResult(this.freedBytes, this.deletedCount, this.failedCount);
 }
 
-enum AppCacheClearResult { cleared, cancelled, noPermission, unsupported }
+enum AppCacheClearResult {
+  cleared,
+
+  /// Android ran the cleanup but reported that some folders could not be cleared.
+  partial,
+  cancelled,
+  noPermission,
+
+  /// Android (or the phone maker's version of it) closed its dialog without showing it.
+  blocked,
+  unsupported,
+}
 
 extension CleanupScanTotals on CleanupScan {
   int bytesOf(CleanupCategory category) =>
@@ -78,7 +89,9 @@ class StorageCleanupService {
     try {
       return switch (await _channel.invokeMethod<String>('clearOtherAppsCache')) {
         'cleared' => AppCacheClearResult.cleared,
+        'partial' => AppCacheClearResult.partial,
         'cancelled' => AppCacheClearResult.cancelled,
+        'blocked' => AppCacheClearResult.blocked,
         'no_permission' => AppCacheClearResult.noPermission,
         _ => AppCacheClearResult.unsupported,
       };

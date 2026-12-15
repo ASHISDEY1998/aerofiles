@@ -8,6 +8,8 @@ import '../../services/storage_cleanup_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
+import '../../services/whatsapp_sent_service.dart';
+import 'whatsapp_sent_screen.dart';
 
 /// Lets the user review and remove cache and temp files. Pops with true if anything was cleaned.
 class StorageCleanupScreen extends StatefulWidget {
@@ -23,6 +25,7 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
   final _cleanup = StorageCleanupService();
   final _selected = {...StorageCleanupService.defaultSelection};
   CleanupScan? _scan;
+  int? _whatsAppBytes;
   bool _busy = false;
   bool _changed = false;
 
@@ -62,6 +65,9 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
   Future<void> _load() async {
     final scan = await _cleanup.scan(widget.rootPath);
     if (mounted) setState(() => _scan = scan);
+    final sent = await WhatsAppSentService().scan(widget.rootPath);
+    final bytes = sent.values.expand((items) => items).fold<int>(0, (sum, n) => sum + n.size);
+    if (mounted) setState(() => _whatsAppBytes = bytes);
   }
 
   Set<CleanupCategory> get _toClean =>
@@ -120,15 +126,19 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
     if (!mounted) return;
     setState(() => _busy = false);
 
+    final freed = after - before;
     switch (result) {
-      case AppCacheClearResult.cleared:
+      case AppCacheClearResult.cleared || AppCacheClearResult.partial when freed > 1024 * 1024:
         _changed = true;
-        final freed = after - before;
         AeroToast.show(
           context,
-          message: freed > 1024 * 1024
-              ? 'App cache cleared, about ${StorageInfo.formatBytes(freed)} freed'
-              : 'App cache cleared',
+          message: 'App cache cleared, about ${StorageInfo.formatBytes(freed)} freed',
+          tone: AeroToastTone.success,
+        );
+      case AppCacheClearResult.cleared:
+        AeroToast.show(
+          context,
+          message: 'Done. Other apps had almost no shared cache to clear',
           tone: AeroToastTone.success,
         );
       case AppCacheClearResult.cancelled:
@@ -139,12 +149,45 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
           message: 'Allow "All files access" for AeroFiles first',
           tone: AeroToastTone.warning,
         );
-      case AppCacheClearResult.unsupported:
-        AeroToast.show(
-          context,
-          message: 'Not available on this phone. Use Phone Storage Settings instead.',
-          tone: AeroToastTone.warning,
-        );
+      case AppCacheClearResult.partial ||
+            AppCacheClearResult.blocked ||
+            AppCacheClearResult.unsupported:
+        await _offerSettings();
+    }
+  }
+
+  Future<void> _offerSettings() async {
+    final open = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('Your Phone Did Not Allow This'),
+        content: const Text(
+          'This phone does not let AeroFiles clear other apps\' cache in one go.\n\n'
+          'You can do it in Settings: open Apps, choose an app, then Storage, then Clear Cache.',
+        ),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('Close'),
+            onPressed: () => Navigator.pop(ctx, false),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            child: const Text('Open Settings'),
+            onPressed: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+    if (open == true && mounted) await _openSettings();
+  }
+
+  Future<void> _openWhatsApp() async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => WhatsAppSentScreen(rootPath: widget.rootPath)),
+    );
+    if (changed == true && mounted) {
+      _changed = true;
+      await _load();
     }
   }
 
@@ -327,6 +370,25 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
                   ...CleanupCategory.values.map(_categoryRow),
                   const SizedBox(height: 16),
                   _sectionTitle('Other Apps'),
+                  _row(
+                    icon: CupertinoIcons.paperplane_fill,
+                    color: AppleColors.systemGreen,
+                    title: 'WhatsApp Sent Items',
+                    subtitle: 'Choose sent images, videos, documents and audio to delete',
+                    onTap: _busy ? null : _openWhatsApp,
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_whatsAppBytes != null)
+                          Text(
+                            StorageInfo.formatBytes(_whatsAppBytes!),
+                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                          ),
+                        const SizedBox(width: 8),
+                        chevron,
+                      ],
+                    ),
+                  ),
                   _row(
                     icon: CupertinoIcons.square_grid_2x2_fill,
                     color: AppleColors.systemPurple,
