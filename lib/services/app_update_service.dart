@@ -66,15 +66,49 @@ class AppUpdateService {
   static int? extractBuildNumber(String tag, [String? releaseTitle]) {
     if (tag.contains('+')) {
       final parsed = int.tryParse(tag.split('+').last.trim());
-      if (parsed != null) return parsed;
+      if (parsed != null) return normalizeBuildNumber(parsed);
     }
     if (releaseTitle != null) {
       final match = RegExp(r'Build\s+(\d+)', caseSensitive: false).firstMatch(releaseTitle);
       if (match != null) {
-        return int.tryParse(match.group(1)!);
+        final parsed = int.tryParse(match.group(1)!);
+        if (parsed != null) return normalizeBuildNumber(parsed);
       }
     }
     return null;
+  }
+
+  /// Normalizes Flutter's `--split-per-abi` versionCode offset (e.g. `1057` armv7,
+  /// `2057` arm64-v8a, `4057` x86_64) back to the base `pubspec.yaml` build number (`57`).
+  static int normalizeBuildNumber(int rawBuild) {
+    if (rawBuild >= 1000 && rawBuild < 10000) {
+      return rawBuild % 1000;
+    }
+    return rawBuild;
+  }
+
+  /// Channel-aware comparison:
+  /// - When [betaEnrolled] is `true`, Beta builds are ranked normally (`2.9.0-beta.1` > `2.8.8`).
+  /// - When [betaEnrolled] is `false` (e.g. after opting out / on Rollback), any local Beta
+  ///   (`-beta` / `-dev`) build is always treated as lower than any Stable release so Stable
+  ///   installs like a newer update.
+  static int compareVersionsForChannel(
+    String remote,
+    String local, {
+    required bool betaEnrolled,
+  }) {
+    final cleanRemote = remote.replaceAll(RegExp(r'^[vV]'), '').split('+').first.trim();
+    final cleanLocal = local.replaceAll(RegExp(r'^[vV]'), '').split('+').first.trim();
+    final remoteIsPre = cleanRemote.contains('-');
+    final localIsPre = cleanLocal.contains('-');
+
+    if (!betaEnrolled && localIsPre && !remoteIsPre) {
+      return 1;
+    }
+    if (!betaEnrolled && remoteIsPre && !localIsPre) {
+      return -1;
+    }
+    return compareVersions(remote, local);
   }
 
   /// Compares [remote] version against [local] version using SemVer pre-release ordering:
@@ -189,14 +223,19 @@ class AppUpdateService {
       return false;
     }
 
-    // 1. Semantic Version comparison (supports `-beta.N` / `-dev.N` ordering)
-    final semVerComparison = compareVersions(remoteTag, localVersion);
+    // 1. Semantic Version comparison (when opted out of Beta, any Stable outranks local Beta)
+    final semVerComparison = compareVersionsForChannel(
+      remoteTag,
+      localVersion,
+      betaEnrolled: betaEnrolled,
+    );
     if (semVerComparison > 0) return true;
     if (semVerComparison < 0) return false;
 
-    // 2. If SemVer versions are identical, compare build numbers if present
+    // 2. If SemVer versions are identical, compare normalized build numbers
     final remoteBuild = extractBuildNumber(remoteTag, releaseTitle);
-    final localBuild = int.tryParse(localBuildNumber);
+    final rawLocalBuild = int.tryParse(localBuildNumber);
+    final localBuild = rawLocalBuild != null ? normalizeBuildNumber(rawLocalBuild) : null;
     if (remoteBuild != null && localBuild != null) {
       if (remoteBuild > localBuild) return true;
       if (remoteBuild <= localBuild) return false;
@@ -348,6 +387,11 @@ class AppUpdateService {
         ) &&
         apkUrl.isNotEmpty;
 
+    final rawCurrentBuild = int.tryParse(currentBuildNumber);
+    final normalizedCurrentBuild =
+        rawCurrentBuild != null ? normalizeBuildNumber(rawCurrentBuild) : null;
+    final remoteBuild = extractBuildNumber(rawTag, releaseTitle);
+
     return AppUpdateInfo(
       currentVersion: currentVersion,
       latestVersion: rawTag.replaceAll(RegExp(r'^[vV]'), ''),
@@ -358,8 +402,8 @@ class AppUpdateService {
       hasUpdate: hasUpdate,
       publishedAt: publishedAt,
       isPrerelease: isPrerelease,
-      remoteBuildNumber: extractBuildNumber(rawTag, releaseTitle),
-      currentBuildNumber: int.tryParse(currentBuildNumber),
+      remoteBuildNumber: remoteBuild,
+      currentBuildNumber: normalizedCurrentBuild,
     );
   }
 
@@ -605,7 +649,8 @@ class AppUpdateService {
     return confirmed == true;
   }
 
-  /// Unenrolls from Beta and restores the latest Stable release (or saves its APK to Downloads if Android blocks in-place downgrade).
+  /// Unenrolls from Beta, compares with `betaEnrolled = false` (treating any installed Beta as
+  /// lower than Stable), and automatically downloads & launches the Stable APK installer.
   Future<void> promptRollbackToStable(BuildContext context) async {
     final confirm = await showCupertinoDialog<bool>(
       context: context,
@@ -622,7 +667,7 @@ class AppUpdateService {
         content: const Padding(
           padding: EdgeInsets.only(top: 10),
           child: Text(
-            'This will opt out of Beta updates and check for the latest public Stable release.',
+            'This will opt out of Beta updates and download & install the latest Stable release automatically.',
             style: TextStyle(fontSize: 13),
           ),
         ),
@@ -641,6 +686,8 @@ class AppUpdateService {
     );
 
     if (confirm != true) return;
+
+    // 1. Disable Beta first so channel-aware comparison ranks Stable above any installed Beta.
     await SettingsService.instance.setBetaEnrolled(false);
     if (!context.mounted) return;
 
@@ -683,50 +730,69 @@ class AppUpdateService {
       return;
     }
 
-    if (stable.canInstallInPlace) {
-      _startDownloadAndInstall(context, stable);
+    // Re-evaluate against Stable with betaEnrolled = false:
+    // if running a Beta build OR Stable is newer, auto-download and install immediately.
+    final isRunningBeta = stable.currentVersion.contains('-');
+    final needsStableInstall = isRunningBeta ||
+        compareVersionsForChannel(
+              stable.latestVersion,
+              stable.currentVersion,
+              betaEnrolled: false,
+            ) >
+            0 ||
+        (stable.remoteBuildNumber != null &&
+            stable.currentBuildNumber != null &&
+            stable.remoteBuildNumber! > stable.currentBuildNumber!);
+
+    if (!needsStableInstall) {
+      await showCupertinoDialog(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(CupertinoIcons.checkmark_circle_fill, color: AppleColors.systemGreen, size: 22),
+              SizedBox(width: 8),
+              Flexible(child: Text('Already on Stable')),
+            ],
+          ),
+          content: Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Text(
+              'Beta enrollment is now OFF. You are already running Stable v${stable.currentVersion} (Build ${stable.currentBuildNumber ?? ''}).',
+              style: const TextStyle(fontSize: 13),
+            ),
+          ),
+          actions: [
+            CupertinoDialogAction(
+              child: const Text('OK'),
+              onPressed: () => Navigator.pop(ctx),
+            ),
+          ],
+        ),
+      );
       return;
     }
 
-    // Android prevents downgrading to a lower/equal versionCode directly; offer saving Stable APK to Downloads.
-    final curBuild = stable.currentBuildNumber?.toString() ?? '?';
-    final stbBuild = stable.remoteBuildNumber?.toString() ?? '?';
-    await showCupertinoDialog(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('Beta Opted Out'),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 10),
-          child: Text(
-            'Future updates will stay on the Stable channel.\n\n'
-            'Because your installed Beta (Build $curBuild) is newer than Stable v${stable.latestVersion} (Build $stbBuild), '
-            'Android requires uninstalling first to downgrade. Save the Stable APK to Downloads now, then uninstall Beta and install it.',
-            style: const TextStyle(fontSize: 12.5),
-          ),
-        ),
-        actions: [
-          CupertinoDialogAction(
-            child: const Text('Stay Until Next Stable'),
-            onPressed: () => Navigator.pop(ctx),
-          ),
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            child: const Text('Save Stable APK'),
-            onPressed: () {
-              Navigator.pop(ctx);
-              _startDownloadAndInstall(context, stable, saveOnly: true);
-            },
-          ),
-        ],
-      ),
-    );
+    // Auto-download Stable APK to Downloads (so uninstall fallback is preserved if OS blocks downgrade)
+    // and immediately launch the Android package installer.
+    _startDownloadAndInstall(context, stable, saveToDownloads: true);
   }
 
-  void _startDownloadAndInstall(BuildContext context, AppUpdateInfo info, {bool saveOnly = false}) {
+  void _startDownloadAndInstall(
+    BuildContext context,
+    AppUpdateInfo info, {
+    bool saveOnly = false,
+    bool saveToDownloads = false,
+  }) {
     showCupertinoDialog(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => _DownloadProgressDialog(info: info, saveOnly: saveOnly),
+      builder: (ctx) => _DownloadProgressDialog(
+        info: info,
+        saveOnly: saveOnly,
+        saveToDownloads: saveToDownloads,
+      ),
     );
   }
 
@@ -764,8 +830,13 @@ class AppUpdateService {
 class _DownloadProgressDialog extends StatefulWidget {
   final AppUpdateInfo info;
   final bool saveOnly;
+  final bool saveToDownloads;
 
-  const _DownloadProgressDialog({required this.info, this.saveOnly = false});
+  const _DownloadProgressDialog({
+    required this.info,
+    this.saveOnly = false,
+    this.saveToDownloads = false,
+  });
 
   @override
   State<_DownloadProgressDialog> createState() => _DownloadProgressDialogState();
@@ -789,12 +860,13 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
   }
 
   Future<File> _resolveTargetFile() async {
-    if (widget.saveOnly && Platform.isAndroid) {
+    if ((widget.saveOnly || widget.saveToDownloads) && Platform.isAndroid) {
       const candidates = ['/storage/emulated/0/Download', '/storage/emulated/0/Downloads'];
       for (final dirPath in candidates) {
         final dir = Directory(dirPath);
         if (await dir.exists()) {
-          return File('$dirPath/AeroFiles_Stable_v${widget.info.latestVersion}.apk');
+          final prefix = widget.saveToDownloads || widget.saveOnly ? 'AeroFiles_Stable' : 'AeroFiles';
+          return File('$dirPath/${prefix}_v${widget.info.latestVersion}.apk');
         }
       }
     }

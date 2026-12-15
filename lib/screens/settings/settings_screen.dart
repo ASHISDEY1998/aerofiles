@@ -784,8 +784,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         trailing: FutureBuilder<PackageInfo>(
                           future: PackageInfo.fromPlatform(),
                           builder: (context, snapshot) {
-                            final version = snapshot.hasData ? snapshot.data!.version : '2.1.6';
-                            final build = snapshot.hasData ? snapshot.data!.buildNumber : '23';
+                            final version = snapshot.hasData ? snapshot.data!.version : '2.8.9';
+                            final rawBuild = int.tryParse(snapshot.hasData ? snapshot.data!.buildNumber : '58') ?? 58;
+                            final build = AppUpdateService.normalizeBuildNumber(rawBuild);
                             return Text(
                               '$version (Build $build)',
                               style: TextStyle(

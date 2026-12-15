@@ -30,11 +30,11 @@ import 'package:aerofiles/widgets/player_gesture_layer.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.8.8 > v2.8.7', () {
+    test('Detects newer remote version v2.8.9 > v2.8.8', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.8',
-        localVersion: '2.8.7',
-        localBuildNumber: '56',
+        remoteTag: 'v2.8.9',
+        localVersion: '2.8.8',
+        localBuildNumber: '57',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -42,20 +42,58 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.8',
-        localVersion: '2.8.8',
-        localBuildNumber: '57',
+        remoteTag: 'v2.8.9',
+        localVersion: '2.8.9',
+        localBuildNumber: '58',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.8.8 (Build 57)',
+        releaseTitle: 'AeroFiles v2.8.9 (Build 58)',
       );
       expect(hasUpdate, isFalse);
     });
 
+    test('Handles Flutter split-ABI build numbers (2058 == Build 58) without false downgrade', () {
+      final sameArm64Build = AppUpdateService.isUpdateAvailable(
+        remoteTag: 'v2.8.9',
+        localVersion: '2.8.9',
+        localBuildNumber: '2058',
+        remotePublishedAt: DateTime.now(),
+        releaseTitle: 'AeroFiles v2.8.9 (Build 58)',
+      );
+      expect(sameArm64Build, isFalse);
+
+      expect(AppUpdateService.normalizeBuildNumber(2058), 58);
+      expect(AppUpdateService.normalizeBuildNumber(1058), 58);
+      expect(AppUpdateService.normalizeBuildNumber(4058), 58);
+      expect(AppUpdateService.normalizeBuildNumber(58), 58);
+    });
+
+    test('When opted out of Beta (betaEnrolled=false), Stable always outranks installed Beta', () {
+      expect(
+        AppUpdateService.compareVersionsForChannel('v2.8.9', '2.9.0-beta.1', betaEnrolled: false),
+        1,
+      );
+      expect(
+        AppUpdateService.isUpdateAvailable(
+          remoteTag: 'v2.8.9',
+          localVersion: '2.9.0-beta.1',
+          localBuildNumber: '2059',
+          remotePublishedAt: DateTime.now(),
+          releaseTitle: 'AeroFiles v2.8.9 (Build 58)',
+          betaEnrolled: false,
+        ),
+        isTrue,
+      );
+      expect(
+        AppUpdateService.compareVersionsForChannel('v2.8.9', '2.9.0-beta.1', betaEnrolled: true),
+        -1,
+      );
+    });
+
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.8+58',
-        localVersion: '2.8.8',
-        localBuildNumber: '57',
+        remoteTag: 'v2.8.9+59',
+        localVersion: '2.8.9',
+        localBuildNumber: '2058',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
