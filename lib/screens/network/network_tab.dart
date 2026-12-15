@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../models/network_connection.dart';
 import '../../services/network/lan_scanner_service.dart';
 import '../../services/settings_service.dart';
@@ -16,6 +17,27 @@ class NetworkTab extends StatefulWidget {
   final LocalVfs localVfs;
 
   const NetworkTab({super.key, required this.localVfs});
+
+  /// Opens the Apple-standard network connection modal sheet.
+  static Future<NetworkConnection?> showNetworkConnectionSheet(
+    BuildContext context, {
+    String? prefilledHost,
+    int? prefilledPort,
+    ProtocolType? prefilledProtocol,
+    String? prefilledName,
+    NetworkConnection? existing,
+  }) {
+    return showCupertinoModalPopup<NetworkConnection>(
+      context: context,
+      builder: (ctx) => _NetworkConnectionSheet(
+        prefilledHost: prefilledHost,
+        prefilledPort: prefilledPort,
+        prefilledProtocol: prefilledProtocol,
+        prefilledName: prefilledName,
+        existing: existing,
+      ),
+    );
+  }
 
   @override
   State<NetworkTab> createState() => _NetworkTabState();
@@ -210,179 +232,23 @@ class _NetworkTabState extends State<NetworkTab> {
     String? prefilledName,
     NetworkConnection? existing,
   }) {
-    final nameController = TextEditingController(
-      text: existing?.name ?? prefilledName ?? '',
-    );
-    final hostController = TextEditingController(
-      text: existing?.host ?? prefilledHost ?? '',
-    );
-    final portController = TextEditingController(
-      text: (existing?.port ?? prefilledPort ?? 445).toString(),
-    );
-    final shareController = TextEditingController(
-      text: existing?.path.isNotEmpty == true ? existing!.path : '',
-    );
-    final userController = TextEditingController(
-      text: existing?.username ?? '',
-    );
-    final passController = TextEditingController(
-      text: existing?.password ?? '',
-    );
-    bool isAnonymous = existing?.isAnonymous ?? false;
-    ProtocolType selectedProtocol = existing?.protocol ?? prefilledProtocol ?? ProtocolType.smb;
-
-    showCupertinoModalPopup(
-      context: context,
-      builder: (ctx) => DefaultTextStyle(
-        style: const TextStyle(decoration: TextDecoration.none),
-        child: StatefulBuilder(
-          builder: (ctx, setDialogState) => Container(
-          height: MediaQuery.of(context).size.height * 0.85,
-          padding: const EdgeInsets.all(20),
-          decoration: const BoxDecoration(
-            color: AppleColors.darkElevated,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    existing != null ? 'Edit Connection' : 'Add Network Storage',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      decoration: TextDecoration.none,
-                    ),
-                  ),
-                  CupertinoButton(
-                    padding: EdgeInsets.zero,
-                    child: const Text('Save & Connect', style: TextStyle(fontWeight: FontWeight.bold)),
-                    onPressed: () async {
-                      final conn = NetworkConnection(
-                        id: existing?.id ?? DateTime.now().millisecondsSinceEpoch.toString(),
-                        name: nameController.text.trim().isNotEmpty ? nameController.text.trim() : hostController.text.trim(),
-                        protocol: selectedProtocol,
-                        host: hostController.text.trim(),
-                        port: int.tryParse(portController.text) ?? NetworkConnection.defaultPortFor(selectedProtocol),
-                        path: shareController.text.trim(),
-                        username: isAnonymous ? '' : userController.text.trim(),
-                        password: isAnonymous ? '' : passController.text.trim(),
-                        isAnonymous: isAnonymous,
-                        lastConnected: DateTime.now(),
-                      );
-
-                      await SettingsService.instance.saveConnection(conn);
-                      if (ctx.mounted) Navigator.pop(ctx);
-                      if (mounted) {
-                        setState(() {});
-                        _pingAllConnections();
-                        _openRemoteConnection(conn);
-                      }
-                    },
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              // Protocol Picker
-              SizedBox(
-                width: double.infinity,
-                child: CupertinoSegmentedControl<ProtocolType>(
-                  groupValue: selectedProtocol,
-                  selectedColor: AppleColors.systemBlue,
-                  unselectedColor: AppleColors.darkCard,
-                  borderColor: AppleColors.borderStroke,
-                  children: const {
-                    ProtocolType.smb: Text('SMB (Windows/NAS)', style: TextStyle(fontSize: 12)),
-                    ProtocolType.webdav: Text('WebDAV', style: TextStyle(fontSize: 12)),
-                    ProtocolType.sftp: Text('SFTP', style: TextStyle(fontSize: 12)),
-                    ProtocolType.ftp: Text('FTP', style: TextStyle(fontSize: 12)),
-                  },
-                  onValueChanged: (val) {
-                    setDialogState(() {
-                      selectedProtocol = val;
-                      portController.text = NetworkConnection.defaultPortFor(val).toString();
-                    });
-                  },
-                ),
-              ),
-              const SizedBox(height: 16),
-              CupertinoTextField(
-                controller: nameController,
-                placeholder: 'Display Name (e.g. ZimaOS, Synology)',
-                style: const TextStyle(color: Colors.white),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    flex: 3,
-                    child: CupertinoTextField(
-                      controller: hostController,
-                      placeholder: 'Server IP (e.g. 192.168.1.100)',
-                      style: const TextStyle(color: Colors.white),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 1,
-                    child: CupertinoTextField(
-                      controller: portController,
-                      placeholder: 'Port',
-                      style: const TextStyle(color: Colors.white),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              CupertinoTextField(
-                controller: shareController,
-                placeholder: 'Shared Folder (optional - leave blank to list all drives)',
-                style: const TextStyle(color: Colors.white),
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'Tip: For ZimaOS/CasaOS/Linux, enter your user credentials to access all hard drives and storage pools. Leave blank to explore all shares.',
-                style: TextStyle(color: AppleColors.textSecondary, fontSize: 11),
-              ),
-              const SizedBox(height: 16),
-              // Anonymous Toggle
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text('Anonymous / Guest Access', style: TextStyle(color: Colors.white, fontSize: 14)),
-                  CupertinoSwitch(
-                    value: isAnonymous,
-                    activeTrackColor: AppleColors.systemBlue,
-                    onChanged: (val) => setDialogState(() => isAnonymous = val),
-                  ),
-                ],
-              ),
-              if (!isAnonymous) ...[
-                const SizedBox(height: 10),
-                CupertinoTextField(
-                  controller: userController,
-                  placeholder: 'Username',
-                  style: const TextStyle(color: Colors.white),
-                ),
-                const SizedBox(height: 10),
-                CupertinoTextField(
-                  controller: passController,
-                  placeholder: 'Password',
-                  obscureText: true,
-                  style: const TextStyle(color: Colors.white),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    ),
-  );
-}
+    NetworkTab.showNetworkConnectionSheet(
+      context,
+      prefilledHost: prefilledHost,
+      prefilledPort: prefilledPort,
+      prefilledProtocol: prefilledProtocol,
+      prefilledName: prefilledName,
+      existing: existing,
+    ).then((conn) async {
+      if (conn == null) return;
+      await SettingsService.instance.saveConnection(conn);
+      if (mounted) {
+        setState(() {});
+        _pingAllConnections();
+        _openRemoteConnection(conn);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -413,16 +279,19 @@ class _NetworkTabState extends State<NetworkTab> {
 
                 // Network Storage Header + Add & Refresh Buttons
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
-                      'Network Storage & Servers',
-                      style: TextStyle(
-                        color: AppleColors.textSecondary,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
+                    const Expanded(
+                      child: Text(
+                        'Network Storage & Servers',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: AppleColors.textSecondary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Row(
                       children: [
                         CupertinoButton(
@@ -756,6 +625,496 @@ class _NetworkTabState extends State<NetworkTab> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _NetworkConnectionSheet extends StatefulWidget {
+  final String? prefilledHost;
+  final int? prefilledPort;
+  final ProtocolType? prefilledProtocol;
+  final String? prefilledName;
+  final NetworkConnection? existing;
+
+  const _NetworkConnectionSheet({
+    this.prefilledHost,
+    this.prefilledPort,
+    this.prefilledProtocol,
+    this.prefilledName,
+    this.existing,
+  });
+
+  @override
+  State<_NetworkConnectionSheet> createState() => _NetworkConnectionSheetState();
+}
+
+class _NetworkConnectionSheetState extends State<_NetworkConnectionSheet> {
+  late final TextEditingController _nameController;
+  late final TextEditingController _hostController;
+  late final TextEditingController _portController;
+  late final TextEditingController _shareController;
+  late final TextEditingController _userController;
+  late final TextEditingController _passController;
+
+  late ProtocolType _selectedProtocol;
+  late bool _isAnonymous;
+  bool _obscurePassword = true;
+  String? _validationError;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedProtocol = widget.existing?.protocol ?? widget.prefilledProtocol ?? ProtocolType.smb;
+    _isAnonymous = widget.existing?.isAnonymous ?? false;
+    _nameController = TextEditingController(text: widget.existing?.name ?? widget.prefilledName ?? '');
+    _hostController = TextEditingController(text: widget.existing?.host ?? widget.prefilledHost ?? '');
+    _portController = TextEditingController(
+      text: (widget.existing?.port ?? widget.prefilledPort ?? NetworkConnection.defaultPortFor(_selectedProtocol))
+          .toString(),
+    );
+    _shareController = TextEditingController(
+      text: widget.existing?.path.isNotEmpty == true ? widget.existing!.path : '',
+    );
+    _userController = TextEditingController(text: widget.existing?.username ?? '');
+    _passController = TextEditingController(text: widget.existing?.password ?? '');
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _hostController.dispose();
+    _portController.dispose();
+    _shareController.dispose();
+    _userController.dispose();
+    _passController.dispose();
+    super.dispose();
+  }
+
+  String _protocolSubtitle(ProtocolType protocol) {
+    switch (protocol) {
+      case ProtocolType.smb:
+        return 'Windows / Samba / ZimaOS / NAS share';
+      case ProtocolType.webdav:
+        return 'HTTP / HTTPS WebDAV server';
+      case ProtocolType.sftp:
+        return 'Encrypted SSH File Transfer';
+      case ProtocolType.ftp:
+        return 'Standard FTP server';
+      case ProtocolType.gdrive:
+        return 'Google Drive cloud storage';
+      case ProtocolType.onedrive:
+        return 'OneDrive cloud storage';
+      case ProtocolType.dropbox:
+        return 'Dropbox cloud storage';
+    }
+  }
+
+  void _submit() {
+    final host = _hostController.text.trim();
+    if (host.isEmpty) {
+      setState(() => _validationError = 'Enter a server IP address or hostname.');
+      return;
+    }
+    final conn = NetworkConnection(
+      id: widget.existing?.id ?? DateTime.now().millisecondsSinceEpoch.toString(),
+      name: _nameController.text.trim().isNotEmpty ? _nameController.text.trim() : host,
+      protocol: _selectedProtocol,
+      host: host,
+      port: int.tryParse(_portController.text.trim()) ?? NetworkConnection.defaultPortFor(_selectedProtocol),
+      path: _shareController.text.trim(),
+      username: _isAnonymous ? '' : _userController.text.trim(),
+      password: _isAnonymous ? '' : _passController.text.trim(),
+      isAnonymous: _isAnonymous,
+      lastConnected: DateTime.now(),
+    );
+    Navigator.pop(context, conn);
+  }
+
+  Widget _buildInputField({
+    required TextEditingController controller,
+    required String placeholder,
+    IconData? prefixIcon,
+    required bool isDark,
+    bool obscureText = false,
+    bool autocorrect = true,
+    TextInputType? keyboardType,
+    List<TextInputFormatter>? inputFormatters,
+    TextInputAction textInputAction = TextInputAction.next,
+    TextAlign textAlign = TextAlign.start,
+    Widget? suffix,
+    ValueChanged<String>? onChanged,
+  }) {
+    return Container(
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF141416) : AppleColors.lightBackground,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isDark ? AppleColors.borderStroke : AppleColors.lightBorderStroke,
+          width: 0.7,
+        ),
+      ),
+      child: CupertinoTextField(
+        controller: controller,
+        placeholder: placeholder,
+        obscureText: obscureText,
+        autocorrect: autocorrect,
+        enableSuggestions: autocorrect,
+        keyboardType: keyboardType,
+        inputFormatters: inputFormatters,
+        textInputAction: textInputAction,
+        textAlign: textAlign,
+        onChanged: onChanged,
+        padding: EdgeInsets.symmetric(
+          horizontal: prefixIcon != null ? 10 : 12,
+          vertical: 13,
+        ),
+        decoration: null,
+        style: TextStyle(
+          color: isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight,
+          fontSize: 15,
+        ),
+        placeholderStyle: TextStyle(
+          color: isDark ? AppleColors.textTertiary : AppleColors.textSecondaryLight,
+          fontSize: 14,
+        ),
+        prefix: prefixIcon != null
+            ? Padding(
+                padding: const EdgeInsets.only(left: 12, right: 4),
+                child: Icon(
+                  prefixIcon,
+                  size: 17,
+                  color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
+                ),
+              )
+            : null,
+        suffix: suffix,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final viewInsetsBottom = MediaQuery.of(context).viewInsets.bottom;
+    final sheetBg = isDark ? AppleColors.darkCard : AppleColors.lightBackground;
+    final cardBg = isDark ? AppleColors.darkElevated : AppleColors.lightCard;
+    final borderCol = isDark ? AppleColors.borderStroke : AppleColors.lightBorderStroke;
+    final primaryText = isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight;
+    final secondaryText = isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight;
+
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.90,
+        ),
+        decoration: BoxDecoration(
+          color: sheetBg,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+          border: Border(top: BorderSide(color: borderCol, width: 0.6)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 10),
+              Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF48484A) : const Color(0xFFC7C7CC),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                child: Row(
+                  children: [
+                    CupertinoButton(
+                      padding: EdgeInsets.zero,
+                      minimumSize: Size.zero,
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Cancel', style: TextStyle(fontSize: 15, color: AppleColors.systemBlue)),
+                    ),
+                    Expanded(
+                      child: Text(
+                        widget.existing != null ? 'Edit Connection' : 'Add Network Storage',
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: primaryText,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.3,
+                        ),
+                      ),
+                    ),
+                    CupertinoButton(
+                      padding: EdgeInsets.zero,
+                      minimumSize: Size.zero,
+                      onPressed: _submit,
+                      child: const Text(
+                        'Save & Connect',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: AppleColors.systemBlue,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Divider(height: 0.5, thickness: 0.5, color: borderCol),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(16, 16, 16, viewInsetsBottom + 20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: double.infinity,
+                        child: CupertinoSlidingSegmentedControl<ProtocolType>(
+                          groupValue: _selectedProtocol,
+                          backgroundColor: isDark ? const Color(0xFF141416) : AppleColors.lightElevated,
+                          thumbColor: AppleColors.systemBlue,
+                          children: {
+                            ProtocolType.smb: _segmentLabel('SMB', _selectedProtocol == ProtocolType.smb, isDark),
+                            ProtocolType.webdav:
+                                _segmentLabel('WebDAV', _selectedProtocol == ProtocolType.webdav, isDark),
+                            ProtocolType.sftp: _segmentLabel('SFTP', _selectedProtocol == ProtocolType.sftp, isDark),
+                            ProtocolType.ftp: _segmentLabel('FTP', _selectedProtocol == ProtocolType.ftp, isDark),
+                          },
+                          onValueChanged: (val) {
+                            if (val == null) return;
+                            setState(() {
+                              _selectedProtocol = val;
+                              _portController.text = NetworkConnection.defaultPortFor(val).toString();
+                            });
+                          },
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Center(
+                        child: Text(
+                          _protocolSubtitle(_selectedProtocol),
+                          style: TextStyle(color: secondaryText, fontSize: 12),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'SERVER DETAILS',
+                        style: TextStyle(
+                          color: secondaryText,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: borderCol, width: 0.6),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildInputField(
+                              controller: _nameController,
+                              placeholder: 'Display Name (e.g. ZimaOS, Synology)',
+                              prefixIcon: CupertinoIcons.tag,
+                              isDark: isDark,
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _buildInputField(
+                                    controller: _hostController,
+                                    placeholder: 'Server IP (e.g. 192.168.1.100)',
+                                    prefixIcon: CupertinoIcons.globe,
+                                    autocorrect: false,
+                                    keyboardType: TextInputType.url,
+                                    isDark: isDark,
+                                    onChanged: (_) {
+                                      if (_validationError != null) {
+                                        setState(() => _validationError = null);
+                                      }
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                SizedBox(
+                                  width: 88,
+                                  child: _buildInputField(
+                                    controller: _portController,
+                                    placeholder: 'Port',
+                                    autocorrect: false,
+                                    textAlign: TextAlign.center,
+                                    keyboardType: TextInputType.number,
+                                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                                    isDark: isDark,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (_validationError != null) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                _validationError!,
+                                style: const TextStyle(color: AppleColors.systemRed, fontSize: 12),
+                              ),
+                            ],
+                            const SizedBox(height: 10),
+                            _buildInputField(
+                              controller: _shareController,
+                              placeholder: 'Shared Folder (optional)',
+                              prefixIcon: CupertinoIcons.folder,
+                              autocorrect: false,
+                              isDark: isDark,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Text(
+                          'Tip: Leave Shared Folder blank to browse all drives/pools on ZimaOS, CasaOS, or NAS.',
+                          style: TextStyle(color: secondaryText, fontSize: 11.5),
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
+                        'AUTHENTICATION',
+                        style: TextStyle(
+                          color: secondaryText,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: borderCol, width: 0.6),
+                        ),
+                        child: Column(
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  width: 30,
+                                  height: 30,
+                                  decoration: BoxDecoration(
+                                    color: AppleColors.systemBlue.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Icon(
+                                    CupertinoIcons.person_crop_circle,
+                                    size: 18,
+                                    color: AppleColors.systemBlue,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Anonymous / Guest Access',
+                                        style: TextStyle(
+                                          color: primaryText,
+                                          fontSize: 14.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      Text(
+                                        'Connect without username & password',
+                                        style: TextStyle(color: secondaryText, fontSize: 11.5),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                CupertinoSwitch(
+                                  value: _isAnonymous,
+                                  activeTrackColor: AppleColors.systemBlue,
+                                  onChanged: (val) => setState(() => _isAnonymous = val),
+                                ),
+                              ],
+                            ),
+                            if (!_isAnonymous) ...[
+                              const SizedBox(height: 12),
+                              _buildInputField(
+                                controller: _userController,
+                                placeholder: 'Username',
+                                prefixIcon: CupertinoIcons.person,
+                                autocorrect: false,
+                                isDark: isDark,
+                              ),
+                              const SizedBox(height: 10),
+                              _buildInputField(
+                                controller: _passController,
+                                placeholder: 'Password',
+                                prefixIcon: CupertinoIcons.lock,
+                                obscureText: _obscurePassword,
+                                autocorrect: false,
+                                textInputAction: TextInputAction.done,
+                                isDark: isDark,
+                                suffix: CupertinoButton(
+                                  key: const ValueKey('network_password_visibility_toggle'),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  minimumSize: Size.zero,
+                                  onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                                  child: Semantics(
+                                    label: _obscurePassword ? 'Show password' : 'Hide password',
+                                    button: true,
+                                    child: Icon(
+                                      _obscurePassword ? CupertinoIcons.eye_slash_fill : CupertinoIcons.eye_fill,
+                                      size: 18,
+                                      color: secondaryText,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _segmentLabel(String text, bool selected, bool isDark) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+      child: Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          color: selected
+              ? Colors.white
+              : (isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight),
+        ),
       ),
     );
   }

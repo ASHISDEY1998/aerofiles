@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:archive/archive_io.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -23,6 +24,7 @@ import 'package:aerofiles/screens/player/image_viewer_screen.dart';
 import 'package:aerofiles/screens/player/video_render_progress_dialog.dart';
 import 'package:aerofiles/screens/player/video_merge_dialog.dart';
 import 'package:aerofiles/screens/network/aerolink_about_sheet.dart';
+import 'package:aerofiles/screens/network/network_tab.dart';
 import 'package:aerofiles/screens/settings/settings_screen.dart';
 import 'package:aerofiles/widgets/aero_toast.dart';
 import 'package:aerofiles/widgets/media_quick_preview_modal.dart';
@@ -30,22 +32,22 @@ import 'package:aerofiles/widgets/player_gesture_layer.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.9.0 > v2.8.9 and overrides v2.9.0-beta.1', () {
+    test('Detects newer remote version v2.9.1 > v2.9.0 and overrides v2.9.1-beta.1', () {
       final hasUpdateFromStable = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.9.0',
-        localVersion: '2.8.9',
-        localBuildNumber: '58',
+        remoteTag: 'v2.9.1',
+        localVersion: '2.9.0',
+        localBuildNumber: '60',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.9.0 (Build 60)',
+        releaseTitle: 'AeroFiles v2.9.1 (Build 61)',
       );
       expect(hasUpdateFromStable, isTrue);
 
       final betaOverridesCleanly = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.9.0',
-        localVersion: '2.9.0-beta.1',
-        localBuildNumber: '2059',
+        remoteTag: 'v2.9.1',
+        localVersion: '2.9.1-beta.1',
+        localBuildNumber: '2060',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.9.0 (Build 60)',
+        releaseTitle: 'AeroFiles v2.9.1 (Build 61)',
         betaEnrolled: false,
       );
       expect(betaOverridesCleanly, isTrue);
@@ -53,48 +55,48 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.9.0',
-        localVersion: '2.9.0',
-        localBuildNumber: '60',
+        remoteTag: 'v2.9.1',
+        localVersion: '2.9.1',
+        localBuildNumber: '61',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.9.0 (Build 60)',
+        releaseTitle: 'AeroFiles v2.9.1 (Build 61)',
       );
       expect(hasUpdate, isFalse);
     });
 
-    test('Handles Flutter split-ABI build numbers (2060 == Build 60) without false downgrade', () {
+    test('Handles Flutter split-ABI build numbers (2061 == Build 61) without false downgrade', () {
       final sameArm64Build = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.9.0',
-        localVersion: '2.9.0',
-        localBuildNumber: '2060',
+        remoteTag: 'v2.9.1',
+        localVersion: '2.9.1',
+        localBuildNumber: '2061',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.9.0 (Build 60)',
+        releaseTitle: 'AeroFiles v2.9.1 (Build 61)',
       );
       expect(sameArm64Build, isFalse);
 
-      expect(AppUpdateService.normalizeBuildNumber(2060), 60);
-      expect(AppUpdateService.normalizeBuildNumber(1060), 60);
-      expect(AppUpdateService.normalizeBuildNumber(4060), 60);
-      expect(AppUpdateService.normalizeBuildNumber(60), 60);
+      expect(AppUpdateService.normalizeBuildNumber(2061), 61);
+      expect(AppUpdateService.normalizeBuildNumber(1061), 61);
+      expect(AppUpdateService.normalizeBuildNumber(4061), 61);
+      expect(AppUpdateService.normalizeBuildNumber(61), 61);
     });
 
     test('Opted-out Beta waits for forward Stable build instead of prompting older APK downgrade', () {
       final olderStableIgnored = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.8.9',
-        localVersion: '2.9.0-beta.1',
-        localBuildNumber: '2059',
+        remoteTag: 'v2.9.0',
+        localVersion: '2.9.1-beta.1',
+        localBuildNumber: '2061',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.8.9 (Build 58)',
+        releaseTitle: 'AeroFiles v2.9.0 (Build 60)',
         betaEnrolled: false,
       );
       expect(olderStableIgnored, isFalse);
 
       final forwardStableInstalls = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.9.0',
-        localVersion: '2.9.0-beta.1',
-        localBuildNumber: '2059',
+        remoteTag: 'v2.9.1',
+        localVersion: '2.9.1-beta.1',
+        localBuildNumber: '2060',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.9.0 (Build 60)',
+        releaseTitle: 'AeroFiles v2.9.1 (Build 61)',
         betaEnrolled: false,
       );
       expect(forwardStableInstalls, isTrue);
@@ -102,9 +104,9 @@ void main() {
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.9.0+61',
-        localVersion: '2.9.0',
-        localBuildNumber: '2060',
+        remoteTag: 'v2.9.1+62',
+        localVersion: '2.9.1',
+        localBuildNumber: '2061',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);
@@ -1355,6 +1357,62 @@ void main() {
       await tester.tap(find.text('Later'));
       await tester.pumpAndSettle();
       await SettingsService.instance.setBetaEnrolled(false);
+    });
+  });
+
+  group('Add Network Storage UI & Password Visibility Tests', () {
+    testWidgets('Renders Apple-standard sheet on phone width and toggles password eye icon', (tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () => NetworkTab.showNetworkConnectionSheet(ctx),
+                  child: const Text('OPEN_SHEET'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('OPEN_SHEET'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Add Network Storage'), findsOneWidget);
+      expect(find.text('SMB'), findsOneWidget);
+      expect(find.text('WebDAV'), findsOneWidget);
+      expect(find.text('SFTP'), findsOneWidget);
+      expect(find.text('FTP'), findsOneWidget);
+
+      // Password field begins obscured, eye icon toggles visibility cleanly
+      final passFinder = find.widgetWithText(CupertinoTextField, 'Password');
+      expect(passFinder, findsOneWidget);
+      expect(tester.widget<CupertinoTextField>(passFinder).obscureText, isTrue);
+
+      await tester.ensureVisible(find.byKey(const ValueKey('network_password_visibility_toggle')));
+      await tester.tap(find.byKey(const ValueKey('network_password_visibility_toggle')));
+      await tester.pump();
+      expect(tester.widget<CupertinoTextField>(passFinder).obscureText, isFalse);
+
+      await tester.tap(find.byKey(const ValueKey('network_password_visibility_toggle')));
+      await tester.pump();
+      expect(tester.widget<CupertinoTextField>(passFinder).obscureText, isTrue);
+
+      // Empty Server IP shows clean inline validation without closing modal
+      await tester.tap(find.text('Save & Connect'));
+      await tester.pump();
+      expect(find.text('Enter a server IP address or hostname.'), findsOneWidget);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
     });
   });
 }
