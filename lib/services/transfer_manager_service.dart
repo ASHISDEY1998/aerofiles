@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import '../models/vfs_node.dart';
-import 'file_operation_service.dart';
+import 'background_transfer_service.dart';
 import 'log_service.dart';
 import 'recycle_bin_service.dart';
 import 'vfs/local_vfs.dart';
@@ -32,7 +32,12 @@ class TransferTask {
   final bool isMove;
   final bool isDirectory;
   String? errorMessage;
+  bool _retried = false;
   double speedBytesPerSec;
+
+  /// Where this file comes from and goes to; transfers queued later may use other servers.
+  final VfsProvider? sourceVfs;
+  final VfsProvider? targetVfs;
 
   /// Incremented whenever this task's transferred bytes, speed, or status changes
   /// so individual transfer rows rebuild live without cloning the entire task list.
@@ -50,6 +55,8 @@ class TransferTask {
     this.isDirectory = false,
     this.errorMessage,
     this.speedBytesPerSec = 0,
+    this.sourceVfs,
+    this.targetVfs,
   });
 
   bool get isFailedOrPaused =>
@@ -110,6 +117,7 @@ class TransferManagerService {
   bool _isProcessing = false;
   bool _cancelCurrentBatch = false;
   Timer? _reconnectTimer;
+  static const _maxBackgroundWait = Duration(minutes: 30);
 
   int _lastBytesSnapshot = 0;
   DateTime _lastSnapshotTime = DateTime.now();
@@ -140,7 +148,7 @@ class TransferManagerService {
       if (node.isDirectory && sourceVfs is LocalVfs) {
         final dir = Directory(node.path);
         if (await dir.exists()) {
-          await _expandLocalDirectory(dir, node.name, targetDirPath, isMove, newTasks);
+          await _expandLocalDirectory(dir, targetDirPath, isMove, newTasks, sourceVfs, targetVfs);
         }
       } else {
         final destPath = p.join(targetDirPath, node.name);
@@ -153,6 +161,8 @@ class TransferManagerService {
             totalBytes: node.size,
             isMove: isMove,
             isDirectory: node.isDirectory,
+            sourceVfs: sourceVfs,
+            targetVfs: targetVfs,
           ),
         );
       }
@@ -172,10 +182,11 @@ class TransferManagerService {
 
   Future<void> _expandLocalDirectory(
     Directory dir,
-    String rootFolderRel,
     String targetBaseDir,
     bool isMove,
     List<TransferTask> outTasks,
+    VfsProvider sourceVfs,
+    VfsProvider targetVfs,
   ) async {
     try {
       await for (final entity in dir.list(recursive: true, followLinks: false)) {
@@ -192,6 +203,8 @@ class TransferManagerService {
               totalBytes: size,
               isMove: isMove,
               isDirectory: false,
+              sourceVfs: sourceVfs,
+              targetVfs: targetVfs,
             ),
           );
         }
@@ -224,6 +237,8 @@ class TransferManagerService {
           break;
         }
 
+        final source = current.sourceVfs ?? sourceVfs;
+        final target = current.targetVfs ?? targetVfs;
         current.status = TransferStatus.transferring;
         current.errorMessage = null;
         current.speedBytesPerSec = 0;
@@ -236,8 +251,8 @@ class TransferManagerService {
         try {
           final success = await _executeTransfer(
             task: current,
-            sourceVfs: sourceVfs,
-            targetVfs: targetVfs,
+            sourceVfs: source,
+            targetVfs: target,
           );
 
           if (_cancelCurrentBatch || current.status == TransferStatus.canceled) {
@@ -249,8 +264,8 @@ class TransferManagerService {
             // Safe Move: ONLY delete source file after remote upload verified!
             if (current.isMove) {
               try {
-                await sourceVfs.delete(current.sourcePath, moveToTrash: false);
-                if (sourceVfs is LocalVfs) {
+                await source.delete(current.sourcePath, moveToTrash: false);
+                if (source is LocalVfs) {
                   await RecycleBinService.notifyMediaScanner(current.sourcePath);
                 }
                 LogService.instance.info('TRANSFER_MGR', 'Moved: safely deleted local source ${current.sourcePath}');
@@ -258,18 +273,32 @@ class TransferManagerService {
                 LogService.instance.warn('TRANSFER_MGR', 'Could not delete source after copy: $e');
               }
             }
+          } else if (current.errorMessage == null &&
+              (source is! LocalVfs || target is! LocalVfs) &&
+              !await _isReachable(source, target)) {
+            // Network providers report a dropped connection as a plain failure
+            if (_cancelCurrentBatch || current.status == TransferStatus.canceled) {
+              current.status = TransferStatus.canceled;
+            } else {
+              _pauseForNetwork(current);
+              break;
+            }
+          } else if (current.errorMessage == null &&
+              !current._retried &&
+              current.status == TransferStatus.transferring &&
+              (source is! LocalVfs || target is! LocalVfs)) {
+            // A short Wi-Fi drop leaves a dead connection behind: reconnect and try once more
+            current._retried = true;
+            current.status = TransferStatus.pending;
+            _resetConnections(current);
           } else {
-            // Transfer returned false (check if network issue)
             current.status = TransferStatus.failed;
             current.errorMessage ??= 'Transfer failed';
           }
         } catch (e, st) {
           LogService.instance.error('TRANSFER_MGR', 'Exception on task ${current.name}: $e', e, st);
           if (_isNetworkException(e)) {
-            current.status = TransferStatus.paused;
-            current.errorMessage = 'Network connection interrupted. Waiting to resume...';
-            hasNetworkError.value = true;
-            _startNetworkReconnectionWatcher();
+            _pauseForNetwork(current);
             break; // Pause queue execution until network recovers
           } else {
             current.status = TransferStatus.failed;
@@ -285,7 +314,13 @@ class TransferManagerService {
       LogService.instance.error('TRANSFER_MGR', 'Unexpected queue processing error: $e', e, st);
     } finally {
       _isProcessing = false;
-      await FileOperationService.stopNotification();
+      if (hasNetworkError.value) {
+        // Stay alive in the background so the transfer resumes by itself
+        tasks.value = List.from(tasks.value);
+        _updateProgressMetrics();
+      } else {
+        await _stopBackground();
+      }
       _onTransferFinished.add(null);
 
       // Check if any task failed or is paused
@@ -308,6 +343,35 @@ class TransferManagerService {
     }
   }
 
+  void _pauseForNetwork(TransferTask task) {
+    task.status = TransferStatus.paused;
+    task.errorMessage = 'Network connection interrupted. Waiting to resume...';
+    task.progressTick.value++;
+    hasNetworkError.value = true;
+    _resetConnections(task);
+    _startNetworkReconnectionWatcher(task);
+  }
+
+  void _resetConnections(TransferTask task) {
+    for (final vfs in [task.sourceVfs ?? currentSourceVfs, task.targetVfs ?? currentTargetVfs]) {
+      if (vfs is SmbVfs) vfs.resetConnection();
+      if (vfs is SftpVfs) vfs.resetConnection();
+    }
+  }
+
+  Future<void> _stopBackground() {
+    final done = tasks.value.where((t) => t.status == TransferStatus.completed).length;
+    final failed = tasks.value.where((t) => t.isFailedOrPaused).length;
+    if (done == 0 && failed == 0) return BackgroundTransferService.stop();
+    return BackgroundTransferService.stop(
+      title: failed > 0 ? 'Transfer finished with errors' : 'Transfer complete',
+      content: [
+        '$done ${done == 1 ? 'file' : 'files'} transferred',
+        if (failed > 0) '$failed not transferred',
+      ].join(', '),
+    );
+  }
+
   bool _isNetworkException(dynamic e) {
     if (e is SocketException || e is TimeoutException) return true;
     final str = e.toString().toLowerCase();
@@ -323,8 +387,10 @@ class TransferManagerService {
         str.contains('handshake failed');
   }
 
-  void _startNetworkReconnectionWatcher() {
+  void _startNetworkReconnectionWatcher(TransferTask paused) {
     _reconnectTimer?.cancel();
+    final waitingSince = DateTime.now();
+    var background = true;
     LogService.instance.info('TRANSFER_MGR', 'Starting automatic network reconnection watcher...');
     _reconnectTimer = Timer.periodic(const Duration(seconds: 4), (timer) async {
       if (!hasNetworkError.value) {
@@ -332,7 +398,18 @@ class TransferManagerService {
         return;
       }
 
-      final isOnline = await _probeServerOrInternet();
+      if (background && DateTime.now().difference(waitingSince) > _maxBackgroundWait) {
+        // Keep checking while the app is open, but stop holding the phone awake for it
+        background = false;
+        await _stopBackground();
+      }
+
+      final isOnline = await _isReachable(
+        paused.sourceVfs ?? currentSourceVfs,
+        paused.targetVfs ?? currentTargetVfs,
+      );
+      // The user may have cancelled or resumed during the check
+      if (!timer.isActive || !hasNetworkError.value) return;
       if (isOnline) {
         LogService.instance.info('TRANSFER_MGR', 'Target network is back online! Automatically resuming transfers...');
         timer.cancel();
@@ -342,30 +419,41 @@ class TransferManagerService {
     });
   }
 
-  Future<bool> _probeServerOrInternet() async {
+  /// Whether the server(s) of a transfer accept connections right now.
+  Future<bool> _isReachable(VfsProvider? source, VfsProvider? target) async {
     try {
-      if (currentTargetVfs is SmbVfs) {
-        final conn = (currentTargetVfs as SmbVfs).connection;
-        final socket = await Socket.connect(conn.host, conn.port, timeout: const Duration(seconds: 2));
-        await socket.close();
-        return true;
-      } else if (currentTargetVfs is SftpVfs) {
-        final conn = (currentTargetVfs as SftpVfs).connection;
-        final socket = await Socket.connect(conn.host, conn.port, timeout: const Duration(seconds: 2));
-        await socket.close();
-        return true;
-      } else if (currentTargetVfs is WebDavVfs) {
-        final conn = (currentTargetVfs as WebDavVfs).connection;
-        final socket = await Socket.connect(conn.host, conn.port, timeout: const Duration(seconds: 2));
-        await socket.close();
-        return true;
+      var probed = false;
+      for (final vfs in [source, target]) {
+        final connection = switch (vfs) {
+          SmbVfs() => vfs.connection,
+          SftpVfs() => vfs.connection,
+          WebDavVfs() => vfs.connection,
+          _ => null,
+        };
+        if (connection == null) continue;
+        final socket = await Socket.connect(
+          connection.host,
+          connection.port,
+          timeout: const Duration(seconds: 2),
+        );
+        socket.destroy();
+        probed = true;
       }
+      if (probed) return true;
 
       final res = await InternetAddress.lookup('dns.google').timeout(const Duration(seconds: 2));
       return res.isNotEmpty && res.first.rawAddress.isNotEmpty;
     } catch (_) {
       return false;
     }
+  }
+
+  void _stopWaitingIfNothingPaused() {
+    if (!hasNetworkError.value || tasks.value.any((t) => t.isFailedOrPaused || t.isActive)) return;
+    hasNetworkError.value = false;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    BackgroundTransferService.stop();
   }
 
   void resumeTransfers() {
@@ -565,16 +653,36 @@ class TransferManagerService {
       overallSummary.value = '$completedCount of ${list.length} transferred';
     }
 
-    // Android foreground notification
-    final pctInt = (overall * 100).toInt();
-    final currentName = activeTask?.name ?? (failedCount > 0 ? 'Transfers paused' : 'Completed');
-    FileOperationService.updateNotification(
-      title: failedCount > 0
-          ? 'Transfer paused ($failedCount error${failedCount == 1 ? '' : 's'})'
-          : 'Transferring ${list.length} file${list.length == 1 ? '' : 's'} ($pctInt%)',
-      content: speedStr.isNotEmpty ? '$speedStr • $currentName' : currentName,
-      progress: pctInt,
-      max: 100,
+    _updateBackground(list, activeTask, overall, failedCount, speedStr);
+  }
+
+  void _updateBackground(
+    List<TransferTask> list,
+    TransferTask? activeTask,
+    double overall,
+    int failedCount,
+    String speedStr,
+  ) {
+    // Only a running or network-paused queue may hold the app alive
+    if (!_isProcessing && !hasNetworkError.value) return;
+    final percent = (overall * 100).toInt();
+    if (hasNetworkError.value) {
+      BackgroundTransferService.update(
+        title: 'Transfer paused ($percent%)',
+        content: 'Waiting for the network. It resumes by itself.',
+        percent: percent,
+        waiting: true,
+      );
+      return;
+    }
+    final failed = failedCount > 0 ? ', $failedCount failed' : '';
+    BackgroundTransferService.update(
+      title: 'Transferring ${list.length} file${list.length == 1 ? '' : 's'} ($percent%$failed)',
+      content: [
+        if (speedStr.isNotEmpty) speedStr,
+        activeTask?.name ?? overallSummary.value,
+      ].join(' • '),
+      percent: percent,
     );
   }
 
@@ -587,6 +695,7 @@ class TransferManagerService {
       }
     }
     tasks.value = List.from(tasks.value);
+    _stopWaitingIfNothingPaused();
     _updateProgressMetrics();
   }
 
@@ -606,7 +715,7 @@ class TransferManagerService {
     }
     tasks.value = List.from(tasks.value);
     _updateProgressMetrics();
-    FileOperationService.stopNotification();
+    BackgroundTransferService.stop();
     isTransferring.value = false;
   }
 
@@ -614,6 +723,7 @@ class TransferManagerService {
     tasks.value = tasks.value
         .where((t) => t.status == TransferStatus.pending || t.status == TransferStatus.transferring)
         .toList();
+    _stopWaitingIfNothingPaused();
     _updateProgressMetrics();
     if (tasks.value.isEmpty) {
       isTransferring.value = false;

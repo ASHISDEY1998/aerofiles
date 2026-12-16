@@ -3,10 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'screens/home_shell.dart';
+import 'screens/transfer/transfer_progress_screen.dart';
+import 'services/background_transfer_service.dart';
 import 'services/log_service.dart';
 import 'services/security/biometric_service.dart';
 import 'services/security/safe_vault_service.dart';
 import 'services/settings_service.dart';
+import 'services/transfer_manager_service.dart';
 import 'services/usb_service.dart';
 import 'theme/apple_theme.dart';
 import 'widgets/app_lock_overlay.dart';
@@ -42,6 +45,24 @@ void main() async {
 
   // Initialize USB & external storage service
   await UsbService.instance.init();
+
+  BackgroundTransferService.init(
+    onOpenTransfers: () {
+      final navigator = AeroFilesApp.navigatorKey.currentState;
+      if (navigator != null && TransferManagerService.instance.tasks.value.isNotEmpty) {
+        TransferProgressScreen.open(navigator);
+      }
+    },
+    // Reopening the app should start from the home screen, not from an old player page
+    onScreenClosed: () =>
+        AeroFilesApp.navigatorKey.currentState?.popUntil((route) => route.isFirst),
+  );
+
+  TransferManagerService.instance.isTransferring.addListener(() {
+    if (TransferManagerService.instance.isTransferring.value) {
+      BackgroundTransferService.askBatteryUnrestrictedOnce();
+    }
+  });
 
   runApp(const AeroFilesApp());
 }

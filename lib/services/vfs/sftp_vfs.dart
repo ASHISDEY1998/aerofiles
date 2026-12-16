@@ -372,13 +372,18 @@ class SftpVfs implements VfsProvider {
     }
   }
 
-  void dispose() {
-    _streamServer?.close(force: true);
-    _streamServer = null;
+  /// Drops a connection that died with the network so the next access connects again.
+  void resetConnection() {
     _sftp?.close();
     _sftp = null;
     _client?.close();
     _client = null;
+  }
+
+  void dispose() {
+    _streamServer?.close(force: true);
+    _streamServer = null;
+    resetConnection();
   }
 
   @override

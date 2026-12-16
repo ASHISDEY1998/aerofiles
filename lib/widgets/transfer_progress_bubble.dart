@@ -75,24 +75,9 @@ class _TransferProgressBubbleState extends State<TransferProgressBubble>
   }
 
   void _openTransferScreen([BuildContext? context]) {
-    final nav = AeroFilesApp.navigatorKey.currentState;
-    if (nav != null) {
-      nav.push(
-        CupertinoPageRoute(
-          builder: (_) => const TransferProgressScreen(),
-          fullscreenDialog: true,
-        ),
-      );
-      return;
-    }
-    if (context != null) {
-      Navigator.of(context, rootNavigator: true).push(
-        CupertinoPageRoute(
-          builder: (_) => const TransferProgressScreen(),
-          fullscreenDialog: true,
-        ),
-      );
-    }
+    final navigator = AeroFilesApp.navigatorKey.currentState ??
+        (context != null ? Navigator.of(context, rootNavigator: true) : null);
+    if (navigator != null) TransferProgressScreen.open(navigator);
   }
 
   @override

@@ -31,7 +31,11 @@ import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
+import io.flutter.embedding.android.FlutterFragment
 import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.android.RenderMode
+import io.flutter.embedding.android.TransparencyMode
+import io.flutter.embedding.engine.FlutterShellArgs
 import io.flutter.embedding.android.FlutterActivityLaunchConfigs.BackgroundMode
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -41,11 +45,13 @@ import java.util.concurrent.Executors
 
 class MainActivity : FlutterFragmentActivity() {
     private val CHANNEL = "com.aerofiles.app/storage"
+    private var currentEngine: FlutterEngine? = null
     private val thumbnailExecutor = Executors.newFixedThreadPool(4)
+
     private var notificationManager: NotificationManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
-    private val TRANSFER_CHANNEL_ID = "aerofiles_transfers"
-    private val TRANSFER_NOTIFICATION_ID = 2001
+    private val VIDEO_CHANNEL_ID = "aerofiles_transfers"
+    private val VIDEO_NOTIFICATION_ID = 2003
 
     private var audioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -91,6 +97,9 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.action == TransferCenter.ACTION_OPEN_TRANSFERS) {
+            currentEngine?.let { TransferCenter.openTransferScreen(it) }
+        }
         handleIncomingIntent(intent)
     }
 
@@ -487,7 +496,7 @@ class MainActivity : FlutterFragmentActivity() {
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
-                TRANSFER_CHANNEL_ID,
+                VIDEO_CHANNEL_ID,
                 "File Transfers",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
@@ -501,7 +510,8 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
-    private fun updateTransferNotification(title: String, content: String, progress: Int, max: Int) {
+    /** Progress of video trim/merge. File transfers use TransferService. */
+    private fun updateVideoNotification(title: String, content: String, progress: Int, max: Int) {
         if (notificationManager == null) createNotificationChannel()
 
         if (wakeLock == null) {
@@ -511,7 +521,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(applicationContext, TRANSFER_CHANNEL_ID)
+            Notification.Builder(applicationContext, VIDEO_CHANNEL_ID)
         } else {
             Notification.Builder(applicationContext)
         }
@@ -528,11 +538,11 @@ class MainActivity : FlutterFragmentActivity() {
             builder.setProgress(0, 0, true)
         }
 
-        notificationManager?.notify(TRANSFER_NOTIFICATION_ID, builder.build())
+        notificationManager?.notify(VIDEO_NOTIFICATION_ID, builder.build())
     }
 
-    private fun stopTransferNotification() {
-        notificationManager?.cancel(TRANSFER_NOTIFICATION_ID)
+    private fun stopVideoNotification() {
+        notificationManager?.cancel(VIDEO_NOTIFICATION_ID)
         try {
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
@@ -600,6 +610,13 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        currentEngine = flutterEngine
+        TransferCenter.attach(applicationContext, flutterEngine)
+        // True when reconnecting to a transfer whose screen was closed
+        val alreadyRunning = flutterEngine.dartExecutor.isExecutingDart
+        if (alreadyRunning && intent?.action == TransferCenter.ACTION_OPEN_TRANSFERS) {
+            TransferCenter.openTransferScreen(flutterEngine)
+        }
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -716,18 +733,6 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success(false)
                     }
                 }
-                "updateTransferNotification" -> {
-                    val title = call.argument<String>("title") ?: "Transferring Files"
-                    val content = call.argument<String>("content") ?: "In progress..."
-                    val progress = call.argument<Int>("progress") ?: 0
-                    val max = call.argument<Int>("max") ?: 100
-                    updateTransferNotification(title, content, progress, max)
-                    result.success(true)
-                }
-                "stopTransferNotification" -> {
-                    stopTransferNotification()
-                    result.success(true)
-                }
                 "trimVideo" -> {
                     val inputPath = call.argument<String>("inputPath")
                     val outputPath = call.argument<String>("outputPath")
@@ -747,7 +752,7 @@ class MainActivity : FlutterFragmentActivity() {
                     fun safeSuccess(data: Any?) {
                         if (isReplied.compareAndSet(false, true)) {
                             runOnUiThread {
-                                stopTransferNotification()
+                                stopVideoNotification()
                                 result.success(data)
                             }
                         }
@@ -755,14 +760,14 @@ class MainActivity : FlutterFragmentActivity() {
                     fun safeError(code: String, message: String?) {
                         if (isReplied.compareAndSet(false, true)) {
                             runOnUiThread {
-                                stopTransferNotification()
+                                stopVideoNotification()
                                 result.error(code, message, null)
                             }
                         }
                     }
 
                     var lastNotifiedP = -1
-                    updateTransferNotification("Trimming Video", "Rendering trimmed clip...", 0, 100)
+                    updateVideoNotification("Trimming Video", "Rendering trimmed clip...", 0, 100)
 
                     videoEditorHelper?.trimVideo(
                         inputPath,
@@ -779,7 +784,7 @@ class MainActivity : FlutterFragmentActivity() {
                                 ))
                                 if (progress != lastNotifiedP) {
                                     lastNotifiedP = progress
-                                    updateTransferNotification("Trimming Video", "Rendering: $progress%", progress, 100)
+                                    updateVideoNotification("Trimming Video", "Rendering: $progress%", progress, 100)
                                 }
                             }
                         },
@@ -816,7 +821,7 @@ class MainActivity : FlutterFragmentActivity() {
                     fun safeSuccess(data: Any?) {
                         if (isReplied.compareAndSet(false, true)) {
                             runOnUiThread {
-                                stopTransferNotification()
+                                stopVideoNotification()
                                 result.success(data)
                             }
                         }
@@ -824,14 +829,14 @@ class MainActivity : FlutterFragmentActivity() {
                     fun safeError(code: String, message: String?) {
                         if (isReplied.compareAndSet(false, true)) {
                             runOnUiThread {
-                                stopTransferNotification()
+                                stopVideoNotification()
                                 result.error(code, message, null)
                             }
                         }
                     }
 
                     var lastNotifiedP = -1
-                    updateTransferNotification("Merging Videos", "Combining ${inputPaths.size} clips...", 0, 100)
+                    updateVideoNotification("Merging Videos", "Combining ${inputPaths.size} clips...", 0, 100)
 
                     videoEditorHelper?.mergeVideos(
                         inputPaths,
@@ -846,7 +851,7 @@ class MainActivity : FlutterFragmentActivity() {
                                 ))
                                 if (progress != lastNotifiedP) {
                                     lastNotifiedP = progress
-                                    updateTransferNotification("Merging Videos", "Rendering: $progress%", progress, 100)
+                                    updateVideoNotification("Merging Videos", "Rendering: $progress%", progress, 100)
                                 }
                             }
                         },
@@ -868,7 +873,7 @@ class MainActivity : FlutterFragmentActivity() {
                 }
                 "cancelVideoProcess" -> {
                     videoEditorHelper?.cancel()
-                    stopTransferNotification()
+                    stopVideoNotification()
                     result.success(true)
                 }
                 "getVideoMetadata" -> {
@@ -1176,7 +1181,7 @@ class MainActivity : FlutterFragmentActivity() {
                     fun safeSuccess(data: Any?) {
                         if (isReplied.compareAndSet(false, true)) {
                             runOnUiThread {
-                                stopTransferNotification()
+                                stopVideoNotification()
                                 result.success(data)
                             }
                         }
@@ -1184,14 +1189,14 @@ class MainActivity : FlutterFragmentActivity() {
                     fun safeError(code: String, message: String?) {
                         if (isReplied.compareAndSet(false, true)) {
                             runOnUiThread {
-                                stopTransferNotification()
+                                stopVideoNotification()
                                 result.error(code, message, null)
                             }
                         }
                     }
 
                     var lastNotifiedP = -1
-                    updateTransferNotification("Trimming Video", "Rendering trimmed clip...", 0, 100)
+                    updateVideoNotification("Trimming Video", "Rendering trimmed clip...", 0, 100)
 
                     videoEditorHelper?.trimVideo(
                         inputPath,
@@ -1208,7 +1213,7 @@ class MainActivity : FlutterFragmentActivity() {
                                 ))
                                 if (progress != lastNotifiedP) {
                                     lastNotifiedP = progress
-                                    updateTransferNotification("Trimming Video", "Rendering: $progress%", progress, 100)
+                                    updateVideoNotification("Trimming Video", "Rendering: $progress%", progress, 100)
                                 }
                             }
                         },
@@ -1245,7 +1250,7 @@ class MainActivity : FlutterFragmentActivity() {
                     fun safeSuccess(data: Any?) {
                         if (isReplied.compareAndSet(false, true)) {
                             runOnUiThread {
-                                stopTransferNotification()
+                                stopVideoNotification()
                                 result.success(data)
                             }
                         }
@@ -1253,14 +1258,14 @@ class MainActivity : FlutterFragmentActivity() {
                     fun safeError(code: String, message: String?) {
                         if (isReplied.compareAndSet(false, true)) {
                             runOnUiThread {
-                                stopTransferNotification()
+                                stopVideoNotification()
                                 result.error(code, message, null)
                             }
                         }
                     }
 
                     var lastNotifiedP = -1
-                    updateTransferNotification("Merging Videos", "Combining ${inputPaths.size} clips...", 0, 100)
+                    updateVideoNotification("Merging Videos", "Combining ${inputPaths.size} clips...", 0, 100)
 
                     videoEditorHelper?.mergeVideos(
                         inputPaths,
@@ -1275,7 +1280,7 @@ class MainActivity : FlutterFragmentActivity() {
                                 ))
                                 if (progress != lastNotifiedP) {
                                     lastNotifiedP = progress
-                                    updateTransferNotification("Merging Videos", "Rendering: $progress%", progress, 100)
+                                    updateVideoNotification("Merging Videos", "Rendering: $progress%", progress, 100)
                                 }
                             }
                         },
@@ -1297,7 +1302,7 @@ class MainActivity : FlutterFragmentActivity() {
                 }
                 "cancelVideoProcess" -> {
                     videoEditorHelper?.cancel()
-                    stopTransferNotification()
+                    stopVideoNotification()
                     result.success(true)
                 }
                 "getVideoMetadata" -> {
@@ -1319,6 +1324,9 @@ class MainActivity : FlutterFragmentActivity() {
         }
 
         usbMethodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.aerofiles.app/usb")
+        if (alreadyRunning) {
+            initialUsbIntentData?.let { usbMethodChannel?.invokeMethod("onUsbIntent", it) }
+        }
         usbMethodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getUsbDrives" -> {
@@ -1352,6 +1360,36 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    /** Reconnects to a transfer that kept running after the app was closed. */
+    override fun provideFlutterEngine(context: Context): FlutterEngine? =
+        // A file opened from another app gets its own screen and must not take over the transfer
+        if (intent?.action == Intent.ACTION_VIEW) null else TransferCenter.takeDetachedEngine()
+
+    /** Same as the default, but with a fragment that can leave its engine running. */
+    override fun createFlutterFragment(): FlutterFragment =
+        FlutterFragment.NewEngineFragmentBuilder(TransferFlutterFragment::class.java)
+            .dartEntrypoint(dartEntrypointFunctionName)
+            .initialRoute(initialRoute)
+            .appBundlePath(appBundlePath)
+            .flutterShellArgs(FlutterShellArgs.fromIntent(intent))
+            .handleDeeplinking(shouldHandleDeeplinking())
+            .renderMode(renderMode)
+            .transparencyMode(TransparencyMode.transparent)
+            .shouldAttachEngineToActivity(shouldAttachEngineToActivity())
+            .shouldDelayFirstAndroidViewDraw(renderMode == RenderMode.surface)
+            .shouldAutomaticallyHandleOnBackPressed(true)
+            .build()
+
+    override fun onStart() {
+        super.onStart()
+        TransferCenter.onActivityStarted(this)
+    }
+
+    override fun onStop() {
+        TransferCenter.onActivityStopped()
+        super.onStop()
+    }
+
     override fun onPause() {
         NativeDiagnostics.log("INFO", "LIFECYCLE", "Activity onPause")
         super.onPause()
@@ -1375,7 +1413,11 @@ class MainActivity : FlutterFragmentActivity() {
         abandonAudioFocus()
         releaseMediaSession()
         videoEditorHelper?.cancel()
-        stopTransferNotification()
+        stopVideoNotification()
+        currentEngine?.takeIf { TransferCenter.isActive(it) && !isChangingConfigurations }?.let {
+            methodChannel?.invokeMethod("onMediaPause", null)
+            TransferCenter.notifyScreenClosed(it)
+        }
         super.onDestroy()
     }
 

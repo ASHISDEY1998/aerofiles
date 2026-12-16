@@ -7,6 +7,24 @@ import '../../theme/apple_theme.dart';
 class TransferProgressScreen extends StatelessWidget {
   const TransferProgressScreen({super.key});
 
+  static bool _isOpen = false;
+
+  /// Opens the screen unless it is already showing.
+  static Future<void> open(NavigatorState navigator) async {
+    if (_isOpen) return;
+    _isOpen = true;
+    try {
+      await navigator.push(
+        CupertinoPageRoute<void>(
+          builder: (_) => const TransferProgressScreen(),
+          fullscreenDialog: true,
+        ),
+      );
+    } finally {
+      _isOpen = false;
+    }
+  }
+
   IconData _getFileIcon(String filename, bool isDirectory) {
     if (isDirectory) return CupertinoIcons.folder_fill;
     final ext = p.extension(filename).toLowerCase();

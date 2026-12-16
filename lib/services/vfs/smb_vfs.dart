@@ -55,6 +55,14 @@ class SmbVfs implements VfsProvider {
     return pool;
   }
 
+  /// Drops connections that died with the network so the next access connects again.
+  void resetConnection() {
+    for (final pool in _activePools.values) {
+      unawaited(Future.sync(pool.disconnect).catchError((_) {}));
+    }
+    _activePools.clear();
+  }
+
   Future<void> _startStreamingBridge() async {
     if (_streamServer != null) return;
     try {

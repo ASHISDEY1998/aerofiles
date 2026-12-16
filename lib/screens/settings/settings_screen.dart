@@ -5,8 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../services/app_update_service.dart';
+import '../../services/background_transfer_service.dart';
 import '../../services/log_service.dart';
 import '../../services/media/thumbnail_service.dart';
 import '../../services/security/biometric_service.dart';
@@ -25,11 +27,46 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObserver {
   final _settings = SettingsService.instance;
   final _logService = LogService.instance;
   bool _isCheckingUpdate = false;
   bool _isUploadingLog = false;
+  bool _batteryUnrestricted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshBatteryStatus();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // The user may be coming back from the phone's own battery settings
+    if (state == AppLifecycleState.resumed) _refreshBatteryStatus();
+  }
+
+  Future<void> _refreshBatteryStatus() async {
+    final value = await BackgroundTransferService.isBatteryUnrestricted();
+    if (mounted) setState(() => _batteryUnrestricted = value);
+  }
+
+  Future<void> _handleBatteryTap() async {
+    if (_batteryUnrestricted) {
+      // Already allowed: some phones have a second limit of their own on the app info page
+      await openAppSettings();
+      return;
+    }
+    await BackgroundTransferService.requestBatteryUnrestricted();
+    await _refreshBatteryStatus();
+  }
 
   Future<void> _handleCheckUpdate() async {
     setState(() => _isCheckingUpdate = true);
@@ -387,6 +424,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           activeTrackColor: AppleColors.systemBlue,
                           onChanged: (val) => _settings.setShowHiddenFiles(val),
                         ),
+                        isDark: isDark,
+                      ),
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.battery_full, AppleColors.systemGreen),
+                        title: 'Background Transfers',
+                        subtitle: _batteryUnrestricted
+                            ? 'Allowed. If transfers still stop, tap and set Battery to No restrictions'
+                            : 'Tap to allow, so the phone does not stop transfers',
+                        trailing: Icon(
+                          _batteryUnrestricted
+                              ? CupertinoIcons.checkmark_circle_fill
+                              : CupertinoIcons.exclamationmark_circle_fill,
+                          size: 20,
+                          color: _batteryUnrestricted ? AppleColors.systemGreen : AppleColors.systemOrange,
+                        ),
+                        onTap: _handleBatteryTap,
                         showDivider: false,
                         isDark: isDark,
                       ),

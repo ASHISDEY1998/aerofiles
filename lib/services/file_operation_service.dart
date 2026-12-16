@@ -27,32 +27,6 @@ class FileOperationService {
 
   static const MethodChannel _storageChannel = MethodChannel('com.aerofiles.app/storage');
 
-  static Future<void> updateNotification({
-    required String title,
-    required String content,
-    required int progress,
-    required int max,
-  }) async {
-    try {
-      if (Platform.isAndroid) {
-        await _storageChannel.invokeMethod('updateTransferNotification', {
-          'title': title,
-          'content': content,
-          'progress': progress,
-          'max': max,
-        });
-      }
-    } catch (_) {}
-  }
-
-  static Future<void> stopNotification() async {
-    try {
-      if (Platform.isAndroid) {
-        await _storageChannel.invokeMethod('stopTransferNotification');
-      }
-    } catch (_) {}
-  }
-
   /// Checks whether any items to transfer already exist in [targetDirPath] on [targetVfs].
   /// If collisions exist, prompts the user with an alert to Cancel, Skip, or Replace.
   /// Returns the resolved list of items to transfer, or `null` if user cancelled.
