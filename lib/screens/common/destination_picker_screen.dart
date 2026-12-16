@@ -19,13 +19,48 @@ class DestinationPickerScreen extends StatefulWidget {
   final String actionTitle; // 'Copy to' or 'Move to'
   final List<VfsNode> itemsToTransfer;
   final LocalVfs localVfs;
+  final VfsProvider? initialVfs;
+  final String? initialPath;
 
   const DestinationPickerScreen({
     super.key,
     required this.actionTitle,
     required this.itemsToTransfer,
     required this.localVfs,
+    this.initialVfs,
+    this.initialPath,
   });
+
+  static String _normalize(String path) {
+    final trimmed = path.trim();
+    if (trimmed == '/') return '/';
+    var res = trimmed;
+    while (res.length > 1 && res.endsWith('/')) {
+      res = res.substring(0, res.length - 1);
+    }
+    return res;
+  }
+
+  /// Returns the one-level-up parent path bounded by [rootPath], or `null` when already at root.
+  @visibleForTesting
+  static String? parentPathFor(String currentPath, String rootPath) {
+    final normCurrent = _normalize(currentPath);
+    final normRoot = _normalize(rootPath);
+    if (normCurrent == normRoot || normCurrent.isEmpty) return null;
+
+    final rawParent = p.posix.dirname(normCurrent);
+    if (normRoot.isEmpty) {
+      return (rawParent == '.' || rawParent == '/') ? '' : rawParent;
+    }
+
+    if (rawParent == '.' || rawParent.length < normRoot.length) {
+      return normRoot;
+    }
+    if (rawParent == normRoot || normRoot == '/' || rawParent.startsWith('$normRoot/')) {
+      return rawParent;
+    }
+    return normRoot;
+  }
 
   @override
   State<DestinationPickerScreen> createState() => _DestinationPickerScreenState();
@@ -42,32 +77,81 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
   bool _isReturningTarget = false;
 
   VfsProvider? _activeNetworkVfs;
+  VfsProvider? _ownedNetworkVfs;
   NetworkConnection? _selectedConnection;
+  String? _lastLocalPath;
+  String? _lastNetworkPath;
+  late final Future<String> _downloadsPathFuture;
 
   List<NetworkConnection> get _availableConnections {
     return SettingsService.instance.savedConnections;
   }
 
+  void _disposeOwnedNetworkVfs() {
+    if (_ownedNetworkVfs is SmbVfs) {
+      (_ownedNetworkVfs as SmbVfs).dispose();
+    } else if (_ownedNetworkVfs is SftpVfs) {
+      (_ownedNetworkVfs as SftpVfs).dispose();
+    }
+    _ownedNetworkVfs = null;
+  }
+
   @override
   void initState() {
     super.initState();
-    _currentVfs = widget.localVfs;
-    _localRootPath = widget.localVfs.rootPath;
-    _currentPath = _localRootPath;
+    final mainRoot = widget.localVfs.rootPath;
+    _downloadsPathFuture = widget.localVfs.getDownloadsPath();
+    _localRootPath = mainRoot;
+    _localRootName = 'Main';
     _selectedConnection = _availableConnections.isNotEmpty ? _availableConnections.first : null;
+
+    final initVfs = widget.initialVfs;
+    final initPath = widget.initialPath;
+
+    if (initVfs is SmbVfs || initVfs is SftpVfs || initVfs is WebDavVfs) {
+      _selectedTab = 1;
+      _activeNetworkVfs = initVfs;
+      _currentVfs = initVfs!;
+      _currentPath = initPath ?? initVfs.rootPath;
+      _lastLocalPath = mainRoot;
+      _lastNetworkPath = _currentPath;
+
+      final match = _availableConnections.where((c) => c.id == initVfs.providerId);
+      if (match.isNotEmpty) {
+        _selectedConnection = match.first;
+      } else if (initVfs is SmbVfs) {
+        _selectedConnection = initVfs.connection;
+      } else if (initVfs is SftpVfs) {
+        _selectedConnection = initVfs.connection;
+      } else if (initVfs is WebDavVfs) {
+        _selectedConnection = initVfs.connection;
+      }
+    } else {
+      _selectedTab = 0;
+      _currentVfs = widget.localVfs;
+      _currentPath = (initVfs is LocalVfs && initPath != null && initPath.isNotEmpty)
+          ? initPath
+          : mainRoot;
+      for (final drive in UsbService.instance.usbDrives.value) {
+        if (_currentPath == drive.path || _currentPath.startsWith('${drive.path}/')) {
+          _localRootPath = drive.path;
+          _localRootName = drive.name;
+          break;
+        }
+      }
+      _lastLocalPath = _currentPath;
+    }
+
     UsbService.instance.refresh();
     _loadDirectory();
   }
 
   @override
   void dispose() {
-    // Only dispose if we are NOT handing this active VFS off to the caller for transfer
-    if (!_isReturningTarget) {
-      if (_activeNetworkVfs is SmbVfs) {
-        (_activeNetworkVfs as SmbVfs).dispose();
-      } else if (_activeNetworkVfs is SftpVfs) {
-        (_activeNetworkVfs as SftpVfs).dispose();
-      }
+    // Only dispose a network VFS created inside this screen that is not handed back for transfer.
+    final returningOwned = _isReturningTarget && identical(_currentVfs, _ownedNetworkVfs);
+    if (!returningOwned) {
+      _disposeOwnedNetworkVfs();
     }
     super.dispose();
   }
@@ -102,8 +186,23 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
   }
 
   void _navigateTo(String path) {
-    setState(() => _currentPath = path);
+    setState(() {
+      _currentPath = path;
+      if (_selectedTab == 0) {
+        _lastLocalPath = path;
+      } else {
+        _lastNetworkPath = path;
+      }
+    });
     _loadDirectory();
+  }
+
+  bool _navigateUp() {
+    final activeRoot = _selectedTab == 0 ? _localRootPath : _currentVfs.rootPath;
+    final parent = DestinationPickerScreen.parentPathFor(_currentPath, activeRoot);
+    if (parent == null) return true;
+    _navigateTo(parent);
+    return false;
   }
 
   Future<void> _connectToNetwork(NetworkConnection conn) async {
@@ -112,30 +211,26 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
       _selectedConnection = conn;
     });
 
-    if (_activeNetworkVfs is SmbVfs) {
-      (_activeNetworkVfs as SmbVfs).dispose();
-    } else if (_activeNetworkVfs is SftpVfs) {
-      (_activeNetworkVfs as SftpVfs).dispose();
-    }
+    _disposeOwnedNetworkVfs();
     _activeNetworkVfs = null;
 
     try {
       if (conn.protocol == ProtocolType.smb) {
         final smb = SmbVfs(conn);
         await smb.connect();
-        _activeNetworkVfs = smb;
+        _ownedNetworkVfs = smb;
       } else if (conn.protocol == ProtocolType.sftp) {
-        final sftp = SftpVfs(conn);
-        _activeNetworkVfs = sftp;
+        _ownedNetworkVfs = SftpVfs(conn);
       } else if (conn.protocol == ProtocolType.webdav) {
-        final webdav = WebDavVfs(conn);
-        _activeNetworkVfs = webdav;
+        _ownedNetworkVfs = WebDavVfs(conn);
       } else {
         throw Exception('Unsupported network protocol: ${conn.protocolName}');
       }
 
+      _activeNetworkVfs = _ownedNetworkVfs;
       _currentVfs = _activeNetworkVfs!;
       _currentPath = _activeNetworkVfs!.rootPath;
+      _lastNetworkPath = _currentPath;
       await _loadDirectory();
     } catch (e) {
       if (mounted) {
@@ -222,14 +317,40 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
     );
   }
 
+  String get _networkSegmentLabel {
+    final proto = _selectedConnection?.protocol;
+    switch (proto) {
+      case ProtocolType.webdav:
+        return 'Network (WebDAV)';
+      case ProtocolType.sftp:
+        return 'Network (SFTP)';
+      case ProtocolType.ftp:
+        return 'Network (FTP)';
+      case ProtocolType.gdrive:
+        return 'Network (Drive)';
+      case ProtocolType.smb:
+      case null:
+      default:
+        return 'Network (SMB)';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bool isSmbRoot = _selectedTab == 1 &&
         _currentVfs is SmbVfs &&
         (_currentPath.isEmpty || _currentPath == '/');
+    final activeRoot = _selectedTab == 0 ? _localRootPath : _currentVfs.rootPath;
+    final bool canGoUp = DestinationPickerScreen.parentPathFor(_currentPath, activeRoot) != null;
 
-    return Scaffold(
+    return PopScope(
+      canPop: !canGoUp,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _navigateUp();
+      },
+      child: Scaffold(
       backgroundColor: isDark ? AppleColors.pureBlack : AppleColors.lightBackground,
       appBar: AppBar(
         title: Text('${widget.actionTitle} (${widget.itemsToTransfer.length} items)'),
@@ -256,26 +377,40 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
                 selectedColor: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight,
                 unselectedColor: isDark ? AppleColors.darkCard : AppleColors.lightCard,
                 borderColor: isDark ? AppleColors.borderStroke : AppleColors.lightBorderStroke,
-                children: const {
-                  0: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
+                children: {
+                  0: const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8, horizontal: 6),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(CupertinoIcons.device_phone_portrait, size: 14),
                         SizedBox(width: 6),
-                        Text('Local Storage', style: TextStyle(fontSize: 13)),
+                        Flexible(
+                          child: Text(
+                            'Local Storage',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 13),
+                          ),
+                        ),
                       ],
                     ),
                   ),
                   1: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
+                    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(CupertinoIcons.globe, size: 14),
-                        SizedBox(width: 6),
-                        Text('Network (SMB)', style: TextStyle(fontSize: 13)),
+                        const Icon(CupertinoIcons.globe, size: 14),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            _networkSegmentLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -284,16 +419,21 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
                   setState(() => _selectedTab = tab);
                   if (tab == 0) {
                     _currentVfs = widget.localVfs;
-                    _currentPath = widget.localVfs.rootPath;
+                    _currentPath = _lastLocalPath ?? _localRootPath;
                     _loadDirectory();
                   } else {
                     if (_activeNetworkVfs != null) {
                       _currentVfs = _activeNetworkVfs!;
-                      _currentPath = _activeNetworkVfs!.rootPath;
+                      _currentPath = _lastNetworkPath ?? _activeNetworkVfs!.rootPath;
                       _loadDirectory();
                     } else if (_availableConnections.isNotEmpty) {
                       final conn = _selectedConnection ?? _availableConnections.first;
                       _connectToNetwork(conn);
+                    } else {
+                      setState(() {
+                        _folders = [];
+                        _isLoading = false;
+                      });
                     }
                   }
                 },
@@ -307,12 +447,13 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
               valueListenable: UsbService.instance.usbDrives,
               builder: (context, drives, _) {
                 return FutureBuilder<String>(
-                  future: widget.localVfs.getDownloadsPath(),
+                  future: _downloadsPathFuture,
                   builder: (context, dlSnap) {
                     final dlPath = dlSnap.data;
                     final mainRoot = widget.localVfs.rootPath;
-                    final isOnMain = _localRootPath == mainRoot && _currentPath != dlPath;
-                    final isOnDl = dlPath != null && _currentPath.startsWith(dlPath);
+                    final isOnDl = dlPath != null &&
+                        (_currentPath == dlPath || _currentPath.startsWith('$dlPath/'));
+                    final isOnMain = _localRootPath == mainRoot && !isOnDl;
 
                     return SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
@@ -329,6 +470,7 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
                                 _localRootPath = mainRoot;
                                 _localRootName = 'Main';
                                 _currentPath = mainRoot;
+                                _lastLocalPath = mainRoot;
                               });
                               _loadDirectory();
                             },
@@ -345,6 +487,7 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
                                   _localRootPath = mainRoot;
                                   _localRootName = 'Main';
                                   _currentPath = dlPath;
+                                  _lastLocalPath = dlPath;
                                 });
                                 _loadDirectory();
                               },
@@ -362,6 +505,7 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
                                   _localRootPath = drive.path;
                                   _localRootName = drive.name;
                                   _currentPath = drive.path;
+                                  _lastLocalPath = drive.path;
                                 });
                                 _loadDirectory();
                               },
@@ -399,7 +543,7 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        _selectedConnection?.name ?? 'Home NAS',
+                        _selectedConnection?.name ?? _currentVfs.displayName,
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
@@ -440,6 +584,7 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
             rootPath: _selectedTab == 0 ? _localRootPath : _currentVfs.rootPath,
             rootName: _selectedTab == 0 ? _localRootName : _currentVfs.displayName,
             onPathSelected: _navigateTo,
+            onNavigateUp: canGoUp ? _navigateUp : null,
           ),
 
           // Directory Listing
@@ -544,7 +689,11 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
                           ),
                         ),
                         Text(
-                          _currentPath.isEmpty ? '/' : p.basename(_currentPath),
+                          _currentPath.isEmpty
+                              ? '/'
+                              : (_selectedTab == 0 && _currentPath == _localRootPath
+                                  ? _localRootName
+                                  : p.posix.basename(_currentPath)),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -589,6 +738,7 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 

@@ -179,8 +179,11 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
         _currentPath.isNotEmpty &&
         _currentPath != '/' &&
         _currentPath != widget.vfs.rootPath) {
-      final parent = p.dirname(_currentPath);
-      final normalizedParent = (parent == '.' || parent == '/') ? '' : parent;
+      final parent = p.posix.dirname(_currentPath);
+      final isSlashRoot = root == '/' || widget.vfs.rootPath == '/';
+      final normalizedParent = (parent == '.' || parent == '/')
+          ? (isSlashRoot ? '/' : '')
+          : parent;
       _navigateTo(normalizedParent, recordHistory: false);
       return false;
     }
@@ -945,6 +948,8 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
           actionTitle: isMove ? 'Move to' : 'Copy to',
           itemsToTransfer: selected,
           localVfs: localVfs,
+          initialVfs: widget.vfs,
+          initialPath: _currentPath,
         ),
       ),
     );
