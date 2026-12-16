@@ -144,18 +144,11 @@ class _LocalTabState extends State<LocalTab> {
       backgroundColor: isDark ? AppleColors.pureBlack : AppleColors.lightBackground,
       body: CustomScrollView(
         slivers: [
-          CupertinoSliverNavigationBar(
-            largeTitle: Text(
-              'Local Files',
-              style: TextStyle(color: isDark ? Colors.white : AppleColors.textPrimaryLight),
-            ),
-            backgroundColor: isDark ? const Color(0xCC000000) : const Color(0xCCF2F2F7),
-            border: null,
-            trailing: SettingsNavButton(
-              onReturned: () {
-                if (mounted) setState(() {});
-              },
-            ),
+          TabSliverAppBar(
+            title: 'Local Files',
+            onSettingsReturned: () {
+              if (mounted) setState(() {});
+            },
           ),
 
           SliverPadding(
@@ -247,9 +240,13 @@ class _LocalTabState extends State<LocalTab> {
                                 child: const Row(
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
-                                    Text(
-                                      'Analyze Storage',
-                                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.white),
+                                    Flexible(
+                                      child: Text(
+                                        'Analyze Storage',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.white),
+                                      ),
                                     ),
                                     SizedBox(width: 6),
                                     Icon(CupertinoIcons.chevron_right, size: 12, color: Colors.white),

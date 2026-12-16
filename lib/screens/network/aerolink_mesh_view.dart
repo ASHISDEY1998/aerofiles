@@ -460,15 +460,17 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
                                   Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Text(
-                                        'AeroLink Mesh',
-                                        style: TextStyle(
-                                          color: isDark ? Colors.white : AppleColors.textPrimaryLight,
-                                          fontSize: 17,
-                                          fontWeight: FontWeight.bold,
+                                      Flexible(
+                                        child: Text(
+                                          'AeroLink Mesh',
+                                          style: TextStyle(
+                                            color: isDark ? Colors.white : AppleColors.textPrimaryLight,
+                                            fontSize: 17,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                         ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
                                       ),
                                       const SizedBox(width: 6),
                                       CupertinoButton(
@@ -557,16 +559,20 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
 
         // 2. Discovered Nearby Devices Header
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
-              'Nearby AeroFiles Devices',
-              style: TextStyle(
-                color: AppleColors.textSecondary,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
+            const Expanded(
+              child: Text(
+                'Nearby AeroFiles Devices',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: AppleColors.textSecondary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
+            const SizedBox(width: 8),
             ValueListenableBuilder<bool>(
               valueListenable: _service.isScanning,
               builder: (context, isScanning, _) {

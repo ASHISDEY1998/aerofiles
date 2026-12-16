@@ -382,52 +382,40 @@ class _LibraryTabState extends State<LibraryTab> {
       backgroundColor: isDark ? AppleColors.pureBlack : AppleColors.lightBackground,
       body: CustomScrollView(
         slivers: [
-          CupertinoSliverNavigationBar(
-            largeTitle: Text(
-              'Media Library',
-              style: TextStyle(color: isDark ? Colors.white : AppleColors.textPrimaryLight),
-            ),
-            backgroundColor: isDark ? const Color(0xCC000000) : const Color(0xCCF2F2F7),
-            border: null,
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CupertinoButton(
-                  key: const ValueKey('library_view_toggle_button'),
-                  padding: EdgeInsets.zero,
-                  minimumSize: Size.zero,
-                  onPressed: () {
-                    setState(() {
-                      _isGrid = !_isGrid;
-                    });
-                    SettingsService.instance.setGridView(_isGrid);
-                  },
-                  child: Icon(
-                    _isGrid ? CupertinoIcons.list_bullet : CupertinoIcons.square_grid_2x2,
-                    size: 20,
-                    color: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight,
-                  ),
+          TabSliverAppBar(
+            title: 'Media Library',
+            actions: [
+              CupertinoButton(
+                key: const ValueKey('library_view_toggle_button'),
+                padding: EdgeInsets.zero,
+                minimumSize: Size.zero,
+                onPressed: () {
+                  setState(() {
+                    _isGrid = !_isGrid;
+                  });
+                  SettingsService.instance.setGridView(_isGrid);
+                },
+                child: Icon(
+                  _isGrid ? CupertinoIcons.list_bullet : CupertinoIcons.square_grid_2x2,
+                  size: 20,
+                  color: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight,
                 ),
-                const SizedBox(width: 12),
-                CupertinoButton(
-                  key: const ValueKey('library_refresh_button'),
-                  padding: EdgeInsets.zero,
-                  minimumSize: Size.zero,
-                  onPressed: _scanLibrary,
-                  child: Icon(
-                    CupertinoIcons.arrow_clockwise,
-                    size: 20,
-                    color: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight,
-                  ),
+              ),
+              CupertinoButton(
+                key: const ValueKey('library_refresh_button'),
+                padding: EdgeInsets.zero,
+                minimumSize: Size.zero,
+                onPressed: _scanLibrary,
+                child: Icon(
+                  CupertinoIcons.arrow_clockwise,
+                  size: 20,
+                  color: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight,
                 ),
-                const SizedBox(width: 12),
-                SettingsNavButton(
-                  onReturned: () {
-                    if (mounted) setState(() {});
-                  },
-                ),
-              ],
-            ),
+              ),
+            ],
+            onSettingsReturned: () {
+              if (mounted) setState(() {});
+            },
           ),
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),

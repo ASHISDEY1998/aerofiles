@@ -259,20 +259,12 @@ class _NetworkTabState extends State<NetworkTab> {
       backgroundColor: isDark ? AppleColors.pureBlack : AppleColors.lightBackground,
       body: CustomScrollView(
         slivers: [
-          CupertinoSliverNavigationBar(
-            largeTitle: Text('Network', style: TextStyle(color: isDark ? Colors.white : AppleColors.textPrimaryLight)),
-            backgroundColor: isDark ? AppleColors.pureBlack : AppleColors.lightBackground,
-            trailing: SettingsNavButton(
-              onReturned: () {
-                if (mounted) setState(() {});
-              },
-            ),
-            border: Border(
-              bottom: BorderSide(
-                color: isDark ? AppleColors.borderStroke : AppleColors.lightBorderStroke,
-                width: 0.5,
-              ),
-            ),
+          TabSliverAppBar(
+            title: 'Network',
+            showBottomBorder: true,
+            onSettingsReturned: () {
+              if (mounted) setState(() {});
+            },
           ),
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),

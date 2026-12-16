@@ -80,10 +80,10 @@ void main() {
   });
 
   group('Navigation Settings icon & Library categories across phone and tablet', () {
-    testWidgets('LocalTab removes reload icon and keeps Settings button on phone & tablet', (
+    testWidgets('LocalTab removes reload icon and aligns Settings button on same row as title', (
       tester,
     ) async {
-      await tester.binding.setSurfaceSize(const Size(1024, 768));
+      await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       await tester.pumpWidget(
@@ -97,11 +97,18 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
-      expect(find.byKey(const ValueKey('nav_settings_button')), findsOneWidget);
+      final titleFinder = find.text('Local Files');
+      final settingsFinder = find.byKey(const ValueKey('nav_settings_button'));
+      expect(titleFinder, findsOneWidget);
+      expect(settingsFinder, findsOneWidget);
       expect(find.byIcon(CupertinoIcons.arrow_clockwise), findsNothing);
+
+      final titleDy = tester.getCenter(titleFinder).dy;
+      final settingsDy = tester.getCenter(settingsFinder).dy;
+      expect((titleDy - settingsDy).abs(), lessThan(8.0));
     });
 
-    testWidgets('LibraryTab displays Settings button, ZIP & Archives, and APK Files in grid & list', (
+    testWidgets('LibraryTab aligns Settings button on same row and shows ZIP & APK categories', (
       tester,
     ) async {
       File(p.join(tempRoot.path, 'Download', 'photos.zip')).writeAsStringSync('zipdata');
@@ -117,7 +124,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey('nav_settings_button')), findsOneWidget);
+      final titleFinder = find.text('Media Library');
+      final settingsFinder = find.byKey(const ValueKey('nav_settings_button'));
+      expect(titleFinder, findsOneWidget);
+      expect(settingsFinder, findsOneWidget);
+      expect((tester.getCenter(titleFinder).dy - tester.getCenter(settingsFinder).dy).abs(), lessThan(8.0));
       expect(find.text('ZIP & Archives'), findsOneWidget);
       expect(find.text('APK Files'), findsOneWidget);
 
@@ -133,8 +144,8 @@ void main() {
       expect(find.text('APK Files'), findsOneWidget);
     });
 
-    testWidgets('NetworkTab displays Settings button on nav bar', (tester) async {
-      await tester.binding.setSurfaceSize(const Size(1024, 768));
+    testWidgets('NetworkTab aligns Settings button on same row as title', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       await tester.pumpWidget(
@@ -145,7 +156,11 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
-      expect(find.byKey(const ValueKey('nav_settings_button')), findsOneWidget);
+      final titleFinder = find.text('Network');
+      final settingsFinder = find.byKey(const ValueKey('nav_settings_button'));
+      expect(titleFinder, findsOneWidget);
+      expect(settingsFinder, findsOneWidget);
+      expect((tester.getCenter(titleFinder).dy - tester.getCenter(settingsFinder).dy).abs(), lessThan(8.0));
     });
   });
 }
