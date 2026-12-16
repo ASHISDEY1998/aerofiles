@@ -410,7 +410,7 @@ class _HomeShellState extends State<HomeShell> {
         ),
         RecycleBinScreen(recycleBinService: _recycleBinService),
         LibraryTab(localVfs: _localVfs),
-        NetworkTab(localVfs: _localVfs),
+        NetworkTab(localVfs: _localVfs, isActive: _tabletNavIndex == 4),
         StorageAnalysisScreen(rootPath: _localVfs.rootPath),
         const SettingsScreen(),
       ];
@@ -434,7 +434,7 @@ class _HomeShellState extends State<HomeShell> {
     final pages = [
       LocalTab(localVfs: _localVfs, recycleBinService: _recycleBinService),
       LibraryTab(localVfs: _localVfs),
-      NetworkTab(localVfs: _localVfs),
+      NetworkTab(localVfs: _localVfs, isActive: _currentIndex == 2),
     ];
 
     return Scaffold(

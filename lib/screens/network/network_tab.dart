@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../models/network_connection.dart';
+import '../../services/network/aerolink_service.dart';
 import '../../services/network/lan_scanner_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/vfs/local_vfs.dart';
@@ -16,8 +18,19 @@ import 'aerolink_mesh_view.dart';
 
 class NetworkTab extends StatefulWidget {
   final LocalVfs localVfs;
+  final bool isActive;
+  final Duration pingInterval;
 
-  const NetworkTab({super.key, required this.localVfs});
+  @visibleForTesting
+  final Future<int?> Function(String host, int port)? probeHost;
+
+  const NetworkTab({
+    super.key,
+    required this.localVfs,
+    this.isActive = true,
+    this.pingInterval = const Duration(seconds: 3),
+    this.probeHost,
+  });
 
   /// Opens the Apple-standard network connection modal sheet.
   static Future<NetworkConnection?> showNetworkConnectionSheet(
@@ -44,7 +57,7 @@ class NetworkTab extends StatefulWidget {
   State<NetworkTab> createState() => _NetworkTabState();
 }
 
-class _NetworkTabState extends State<NetworkTab> {
+class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
   final _lanScanner = LanScannerService();
 
   bool _isScanning = false;
@@ -55,33 +68,97 @@ class _NetworkTabState extends State<NetworkTab> {
   final Map<String, bool?> _connectionStatus = {};
   final Map<String, int?> _pingLatencies = {};
   bool _isPingingAll = false;
+  bool _isResumed = true;
+  Timer? _statusTimer;
 
   List<NetworkConnection> get _savedConnections => SettingsService.instance.savedConnections;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (widget.isActive) {
+      _startLiveMonitoring();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant NetworkTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive != widget.isActive) {
+      if (widget.isActive && _isResumed) {
+        _startLiveMonitoring();
+        AeroLinkService.instance.broadcastDiscoveryQuery();
+      } else if (!widget.isActive) {
+        _stopLiveMonitoring();
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _isResumed = state == AppLifecycleState.resumed;
+    if (_isResumed && widget.isActive) {
+      _startLiveMonitoring();
+      AeroLinkService.instance.broadcastDiscoveryQuery();
+    } else if (!_isResumed) {
+      _stopLiveMonitoring();
+    }
+  }
+
+  @override
+  void dispose() {
+    _stopLiveMonitoring();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  void _startLiveMonitoring() {
     _pingAllConnections();
+    _statusTimer?.cancel();
+    _statusTimer = Timer.periodic(widget.pingInterval, (_) {
+      if (!mounted || !widget.isActive || !_isResumed) return;
+      _pingAllConnections();
+    });
+  }
+
+  void _stopLiveMonitoring() {
+    _statusTimer?.cancel();
+    _statusTimer = null;
   }
 
   Future<void> _pingAllConnections() async {
     if (_isPingingAll) return;
     _isPingingAll = true;
-    final conns = _savedConnections;
-    for (final conn in conns) {
-      if (!mounted) break;
-      setState(() {
-        _connectionStatus[conn.id] = null;
-      });
-      final latency = await LanScannerService.pingHost(conn.host, conn.port);
-      if (mounted) {
-        setState(() {
-          _connectionStatus[conn.id] = (latency != null);
-          _pingLatencies[conn.id] = latency;
-        });
-      }
+    try {
+      final conns = List<NetworkConnection>.from(_savedConnections);
+      final validIds = conns.map((c) => c.id).toSet();
+      _connectionStatus.removeWhere((id, _) => !validIds.contains(id));
+      _pingLatencies.removeWhere((id, _) => !validIds.contains(id));
+
+      if (conns.isEmpty) return;
+      final probe = widget.probeHost ??
+          (String host, int port) => LanScannerService.pingHost(host, port, timeoutMs: 1000);
+
+      // Probe all servers in parallel without clearing known state so status flips smoothly.
+      await Future.wait(
+        conns.map((conn) async {
+          final latency = await probe(conn.host, conn.port);
+          if (!mounted) return;
+          final online = latency != null;
+          final prevStatus = _connectionStatus[conn.id];
+          final prevLatency = _pingLatencies[conn.id];
+          if (prevStatus != online || prevLatency != latency) {
+            setState(() {
+              _connectionStatus[conn.id] = online;
+              _pingLatencies[conn.id] = latency;
+            });
+          }
+        }),
+      );
+    } finally {
+      _isPingingAll = false;
     }
-    _isPingingAll = false;
   }
 
   void _startLanScan() async {
@@ -174,10 +251,16 @@ class _NetworkTabState extends State<NetworkTab> {
               title: conn.name,
             ),
           ),
-        );
+        ).then((_) {
+          if (mounted && widget.isActive) _pingAllConnections();
+        });
       } catch (e) {
         if (!mounted) return;
         Navigator.pop(context); // Dismiss loading
+        setState(() {
+          _connectionStatus[conn.id] = false;
+          _pingLatencies[conn.id] = null;
+        });
         showCupertinoDialog(
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
@@ -210,7 +293,9 @@ class _NetworkTabState extends State<NetworkTab> {
             title: conn.name,
           ),
         ),
-      );
+      ).then((_) {
+        if (mounted && widget.isActive) _pingAllConnections();
+      });
     } else if (conn.protocol == ProtocolType.sftp) {
       final vfs = SftpVfs(conn);
       Navigator.push(
@@ -222,7 +307,9 @@ class _NetworkTabState extends State<NetworkTab> {
             title: conn.name,
           ),
         ),
-      );
+      ).then((_) {
+        if (mounted && widget.isActive) _pingAllConnections();
+      });
     }
   }
 
