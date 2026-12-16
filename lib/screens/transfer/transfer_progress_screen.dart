@@ -203,7 +203,8 @@ class TransferProgressScreen extends StatelessWidget {
                     final pct = (progress * 100).toInt();
                     final speed = mgr.overallSpeed.value;
                     final summary = mgr.overallSummary.value;
-                    final active = mgr.isTransferring.value;
+                    // isTransferring also stays true for failed files, to keep the bubble visible
+                    final active = mgr.tasks.value.any((t) => t.isActive);
                     final hasNetErr = mgr.hasNetworkError.value;
                     final pausedCount = mgr.tasks.value.where((t) => t.status == TransferStatus.paused).length;
                     final failedCount = mgr.tasks.value.where((t) => t.status == TransferStatus.failed).length;

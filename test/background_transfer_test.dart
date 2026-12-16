@@ -12,7 +12,7 @@ import 'package:path/path.dart' as p;
 
 /// SMB share whose downloads fail [failures] times before they work.
 class _FakeSmb extends SmbVfs {
-  _FakeSmb(int port, {this.failures = 0})
+  _FakeSmb(int port, {this.failures = 0, this.text = 'data'})
       : super(NetworkConnection(
           id: 'fake_$port',
           name: 'NAS',
@@ -24,11 +24,15 @@ class _FakeSmb extends SmbVfs {
         ));
 
   int failures;
+  final String text;
   int resets = 0;
   final downloads = <String>[];
 
   @override
   void resetConnection() => resets++;
+
+  @override
+  Future<int?> remoteFileSize(String path) async => 4;
 
   @override
   Future<bool> readToLocalFile(
@@ -40,11 +44,52 @@ class _FakeSmb extends SmbVfs {
     downloads.add(remotePath);
     if (failures > 0) {
       failures--;
+      lastTransferError = const SocketException('Connection reset');
       return false;
     }
-    await localFile.writeAsString('data');
+    await localFile.writeAsString(text);
     onProgress?.call(4, 4);
     return true;
+  }
+}
+
+/// SMB share that receives [arrives] bytes of an upload and then answers with success or an error.
+class _FakeUpload extends SmbVfs {
+  _FakeUpload(int port, {required this.arrives, this.reportsError = false})
+      : super(NetworkConnection(
+          id: 'up_$port',
+          name: 'NAS',
+          protocol: ProtocolType.smb,
+          host: '127.0.0.1',
+          port: port,
+          path: '/share',
+          lastConnected: DateTime(2026),
+        ));
+
+  final int arrives;
+  final bool reportsError;
+  int uploads = 0;
+  int? onServer;
+
+  @override
+  void resetConnection() {}
+
+  @override
+  Future<int?> remoteFileSize(String path) async => onServer;
+
+  @override
+  Future<bool> writeLocalFile(
+    String remotePath,
+    File localFile, {
+    void Function(int sent, int total)? onProgress,
+    bool Function()? isCanceled,
+  }) async {
+    uploads++;
+    final total = await localFile.length();
+    onProgress?.call(total, total);
+    onServer = arrives;
+    lastTransferError = reportsError ? Exception('500 after saving') : null;
+    return !reportsError;
   }
 }
 
@@ -144,6 +189,59 @@ void main() {
     await download(broken, 'b.txt');
     await waitFor(() => mgr.tasks.value.single.status == TransferStatus.failed);
     expect(broken.downloads.length, 2);
+  });
+
+  Future<(File, TransferTask)> moveToServer(_FakeUpload target) async {
+    final file = File(p.join(temp.path, 'movie.mkv'))..writeAsStringSync('12345678');
+    await mgr.startTransfer(
+      items: [
+        VfsNode(path: file.path, name: 'movie.mkv', size: 8, isDirectory: false, modified: DateTime(2026)),
+      ],
+      targetDirPath: 'share',
+      targetVfs: target,
+      sourceVfs: LocalVfs(),
+      isMove: true,
+    );
+    final task = mgr.tasks.value.single;
+    await waitFor(() => !task.isActive);
+    return (file, task);
+  }
+
+  test('a move that arrived complete is not sent again when the server reports an error', () async {
+    final server = await ServerSocket.bind('127.0.0.1', 0);
+    addTearDown(server.close);
+    final target = _FakeUpload(server.port, arrives: 8, reportsError: true);
+    final (_, task) = await moveToServer(target);
+    expect(task.status, TransferStatus.completed);
+    expect(target.uploads, 1);
+  });
+
+  test('a move that fails at the end is not sent again and keeps the original', () async {
+    final server = await ServerSocket.bind('127.0.0.1', 0);
+    addTearDown(server.close);
+    final target = _FakeUpload(server.port, arrives: 3, reportsError: true);
+    final (file, task) = await moveToServer(target);
+    expect(task.status, TransferStatus.failed);
+    expect(task.errorMessage, contains('500 after saving'));
+    expect(target.uploads, 1);
+    expect(file.existsSync(), isTrue);
+  });
+
+  test('a move keeps the original when the copy is shorter', () async {
+    final target = _FakeUpload(await closedPort(), arrives: 3);
+    final (file, task) = await moveToServer(target);
+    expect(task.status, TransferStatus.failed);
+    expect(target.uploads, 1);
+    expect(file.existsSync(), isTrue);
+  });
+
+  test('a download that stops early is not reported as complete', () async {
+    final smb = _FakeSmb(await closedPort(), text: 'da');
+    await download(smb, 'a.txt');
+    await waitFor(() => !mgr.tasks.value.single.isActive);
+    expect(mgr.tasks.value.single.status, TransferStatus.failed);
+    expect(mgr.tasks.value.single.errorMessage, 'The copy is incomplete');
+    expect(smb.downloads.length, 1);
   });
 
   test('cancelling ends background mode', () async {

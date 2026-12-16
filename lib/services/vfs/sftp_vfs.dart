@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:dartssh2/dartssh2.dart';
@@ -6,9 +7,10 @@ import 'package:path/path.dart' as p;
 import '../../models/network_connection.dart';
 import '../../models/vfs_node.dart';
 import '../log_service.dart';
+import 'transfer_cursor.dart';
 import 'vfs_provider.dart';
 
-class SftpVfs implements VfsProvider {
+class SftpVfs with NetworkTransfers implements VfsProvider {
   final NetworkConnection connection;
   SSHClient? _client;
   SftpClient? _sftp;
@@ -137,12 +139,22 @@ class SftpVfs implements VfsProvider {
     }
   }
 
+  @override
+  Future<int?> remoteFileSize(String path) async {
+    try {
+      return (await (await _getSftp()).stat(path)).size;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool> writeLocalFile(
     String remotePath,
     File localFile, {
     void Function(int sent, int total)? onProgress,
     bool Function()? isCanceled,
   }) async {
+    lastTransferError = null;
     SftpFile? sftpFile;
     try {
       final sftp = await _getSftp();
@@ -158,22 +170,23 @@ class SftpVfs implements VfsProvider {
         mode: SftpFileOpenMode.create | SftpFileOpenMode.truncate | SftpFileOpenMode.write,
       );
 
-      int offset = 0;
+      final cursor = TransferCursor(totalBytes);
       final stream = localFile.openRead();
       await for (final chunk in stream) {
         if (isCanceled?.call() == true) {
           throw Exception('Transfer canceled by user');
         }
         final bytes = chunk is Uint8List ? chunk : Uint8List.fromList(chunk);
-        await sftpFile.write(Stream.value(bytes), offset: offset).done;
-        offset += bytes.length;
-        onProgress?.call(offset, totalBytes);
+        await sftpFile.write(Stream.value(bytes), offset: cursor.position).done;
+        cursor.advance(bytes.length);
+        onProgress?.call(cursor.position, totalBytes);
       }
 
       await sftpFile.close();
       sftpFile = null;
       return true;
     } catch (e, st) {
+      lastTransferError = e;
       LogService.instance.error('SFTP_VFS', 'writeLocalFile failed for $remotePath: $e', e, st);
       if (sftpFile != null) {
         try {
@@ -190,35 +203,37 @@ class SftpVfs implements VfsProvider {
     void Function(int sent, int total)? onProgress,
     bool Function()? isCanceled,
   }) async {
+    lastTransferError = null;
     SftpFile? sftpFile;
-    IOSink? sink;
+    RandomAccessFile? sink;
     try {
       final sftp = await _getSftp();
       final stat = await sftp.stat(remotePath);
       final totalBytes = stat.size ?? 0;
 
       await localFile.parent.create(recursive: true);
-      sink = localFile.openWrite();
+      sink = await localFile.open(mode: FileMode.write);
       sftpFile = await sftp.open(remotePath, mode: SftpFileOpenMode.read);
 
-      await for (final chunk in sftpFile.read(
-        onProgress: (bytesRead) {
-          onProgress?.call(bytesRead, totalBytes);
-        },
-      )) {
+      final output = sink;
+      final cursor = TransferCursor(totalBytes);
+      await _readBlocks(sftpFile, 0, totalBytes, (block) async {
         if (isCanceled?.call() == true) {
           throw Exception('Transfer canceled by user');
         }
-        sink.add(chunk);
-      }
+        await output.writeFrom(block);
+        cursor.advance(block.length);
+        onProgress?.call(cursor.position, totalBytes);
+        return true;
+      });
 
-      await sink.flush();
       await sink.close();
       sink = null;
       await sftpFile.close();
       sftpFile = null;
       return true;
     } catch (e, st) {
+      lastTransferError = e;
       LogService.instance.error('SFTP_VFS', 'readToLocalFile failed for $remotePath: $e', e, st);
       if (sink != null) {
         try {
@@ -231,6 +246,41 @@ class SftpVfs implements VfsProvider {
         } catch (_) {}
       }
       return false;
+    }
+  }
+
+  /// Reads [length] bytes from [start] in order, until [onBlock] returns false.
+  ///
+  /// Reading everything with one SftpFile.read() silently stops after 1 GB in release builds, see
+  /// [TransferCursor]; small blocks are safe. Several are requested at once to keep it fast.
+  Future<void> _readBlocks(
+    SftpFile file,
+    int start,
+    int length,
+    Future<bool> Function(Uint8List block) onBlock,
+  ) async {
+    const blockSize = 64 * 1024;
+    const maxPending = 32;
+    final requested = TransferCursor(length);
+    final pending = Queue<(int, Future<Uint8List>)>();
+    try {
+      while (true) {
+        int size;
+        while (pending.length < maxPending && (size = requested.nextLength(blockSize)) > 0) {
+          pending.add((size, file.readBytes(length: size, offset: start + requested.position)));
+          requested.advance(size);
+        }
+        if (pending.isEmpty) return;
+        final (expected, next) = pending.first;
+        final block = await next;
+        pending.removeFirst();
+        if (block.length != expected) throw Exception('The file became shorter while it was read');
+        if (!await onBlock(block)) return;
+      }
+    } finally {
+      for (final (_, read) in pending) {
+        read.ignore();
+      }
     }
   }
 
@@ -304,15 +354,16 @@ class SftpVfs implements VfsProvider {
       });
 
       sftpFile = await sftp.open(remotePath, mode: SftpFileOpenMode.read);
-      await for (final chunk in sftpFile.read(offset: start, length: contentLength)) {
-        if (clientClosed) break;
+      await _readBlocks(sftpFile, start, contentLength, (block) async {
+        if (clientClosed) return false;
         try {
-          response.add(chunk);
+          response.add(block);
           await response.flush();
+          return true;
         } catch (_) {
-          break;
+          return false;
         }
-      }
+      });
 
       if (!clientClosed) {
         try {

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import '../vfs/transfer_cursor.dart';
 
 /// Standard MPEG-TS stream_type constants (ISO/IEC 13818-1).
 class MpegTsStreamType {
@@ -995,13 +996,14 @@ class MpegTsRepairProxy {
       try {
         // Stream in 188*512-byte chunks (~96 KB) cleanly aligned with TS packets
         const chunkSize = 188 * 512;
-        int cursor = start;
-        while (cursor <= end) {
-          final chunkEnd = math.min(end, cursor + chunkSize - 1);
-          final chunk = readVirtualRangeSync(raf, cursor, chunkEnd);
+        final cursor = TransferCursor(contentLen);
+        int length;
+        while ((length = cursor.nextLength(chunkSize)) > 0) {
+          final chunkStart = start + cursor.position;
+          final chunk = readVirtualRangeSync(raf, chunkStart, chunkStart + length - 1);
           if (chunk.isEmpty) break;
           res.add(chunk);
-          cursor += chunk.length;
+          cursor.advance(chunk.length);
           await res.flush();
         }
       } finally {

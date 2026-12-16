@@ -7,7 +7,7 @@ import '../../models/vfs_node.dart';
 import '../log_service.dart';
 import 'vfs_provider.dart';
 
-class WebDavVfs implements VfsProvider {
+class WebDavVfs with NetworkTransfers implements VfsProvider {
   final NetworkConnection connection;
   late final webdav.Client _client;
 
@@ -103,12 +103,30 @@ class WebDavVfs implements VfsProvider {
     return false;
   }
 
+  @override
+  Future<int?> remoteFileSize(String path) async {
+    try {
+      // readProps() appends "/" to the file name, which many servers reject
+      final name = p.basename(path);
+      for (final item in await _client.readDir(p.dirname(path))) {
+        if (item.name == name && item.isDir != true) {
+          final size = item.size ?? 0;
+          return size > 0 ? size : null; // 0 also means the server did not say
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool> writeLocalFile(
     String remotePath,
     File localFile, {
     void Function(int sent, int total)? onProgress,
     bool Function()? isCanceled,
   }) async {
+    lastTransferError = null;
     try {
       final parent = p.dirname(remotePath);
       if (parent.isNotEmpty && parent != '/' && parent != '.') {
@@ -129,6 +147,7 @@ class WebDavVfs implements VfsProvider {
       );
       return true;
     } catch (e, st) {
+      lastTransferError = e;
       LogService.instance.error('WEBDAV_VFS', 'writeLocalFile failed for $remotePath: $e', e, st);
       return false;
     }
@@ -140,6 +159,7 @@ class WebDavVfs implements VfsProvider {
     void Function(int sent, int total)? onProgress,
     bool Function()? isCanceled,
   }) async {
+    lastTransferError = null;
     try {
       await localFile.parent.create(recursive: true);
       await _client.read2File(
@@ -154,6 +174,7 @@ class WebDavVfs implements VfsProvider {
       );
       return true;
     } catch (e, st) {
+      lastTransferError = e;
       LogService.instance.error('WEBDAV_VFS', 'readToLocalFile failed for $remotePath: $e', e, st);
       return false;
     }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:dart_smb2/dart_smb2.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import '../models/vfs_node.dart';
@@ -33,6 +34,13 @@ class TransferTask {
   final bool isDirectory;
   String? errorMessage;
   bool _retried = false;
+
+  /// Every byte was sent once, so check the destination before ever sending the file again.
+  bool _allSent = false;
+
+  /// The destination already held a file of this size, so its size proves nothing.
+  bool _sameSizeBefore = false;
+  bool _checkedBefore = false;
   double speedBytesPerSec;
 
   /// Where this file comes from and goes to; transfers queued later may use other servers.
@@ -242,6 +250,7 @@ class TransferManagerService {
         current.status = TransferStatus.transferring;
         current.errorMessage = null;
         current.speedBytesPerSec = 0;
+        if (!current._allSent) current.transferredBytes = 0;
         _lastBytesSnapshot = current.transferredBytes;
         _lastSnapshotTime = DateTime.now();
         current.progressTick.value++;
@@ -249,11 +258,49 @@ class TransferManagerService {
         _updateProgressMetrics(activeTask: current);
 
         try {
-          final success = await _executeTransfer(
-            task: current,
-            sourceVfs: source,
-            targetVfs: target,
-          );
+          final networkVfs = [source, target].whereType<NetworkTransfers>().firstOrNull;
+          if (networkVfs != null && !current._checkedBefore) {
+            final before = await _sizeAt(target, current.destPath);
+            current._sameSizeBefore = before != null && before == current.totalBytes;
+            current._checkedBefore = true;
+          }
+
+          // After an interruption at the very end the file may already be there
+          var success = current._allSent && await _hasArrived(current, target);
+          if (!success) {
+            current._allSent = false;
+            success = await _executeTransfer(
+              task: current,
+              sourceVfs: source,
+              targetVfs: target,
+            );
+            current._allSent = current.totalBytes > 0 && current.transferredBytes >= current.totalBytes;
+            if (!success && current._allSent && current.status == TransferStatus.transferring) {
+              // Some servers report an error although the whole file was saved
+              _resetConnections(current);
+              success = await _hasArrived(current, target);
+              if (success) {
+                LogService.instance.warn(
+                  'TRANSFER_MGR',
+                  '"${current.name}" arrived complete despite: ${networkVfs?.lastTransferError}',
+                );
+              }
+            }
+          }
+          final error = networkVfs?.lastTransferError;
+
+          if (success &&
+              (networkVfs != null || current.isMove) &&
+              current.status == TransferStatus.transferring) {
+            // A move deletes the original next, so make sure nothing is missing
+            final sent = await _sizeAt(source, current.sourcePath);
+            final arrived = await _sizeAt(target, current.destPath);
+            if (sent != null && arrived != null && sent != arrived) {
+              success = false;
+              current._allSent = false;
+              current.errorMessage = 'The copy is incomplete${current.isMove ? '. The original was kept' : ''}';
+            }
+          }
 
           if (_cancelCurrentBatch || current.status == TransferStatus.canceled) {
             current.status = TransferStatus.canceled;
@@ -264,7 +311,9 @@ class TransferManagerService {
             // Safe Move: ONLY delete source file after remote upload verified!
             if (current.isMove) {
               try {
-                await source.delete(current.sourcePath, moveToTrash: false);
+                if (!await source.delete(current.sourcePath, moveToTrash: false)) {
+                  throw Exception('the original could not be deleted');
+                }
                 if (source is LocalVfs) {
                   await RecycleBinService.notifyMediaScanner(current.sourcePath);
                 }
@@ -285,15 +334,19 @@ class TransferManagerService {
             }
           } else if (current.errorMessage == null &&
               !current._retried &&
+              !current._allSent &&
               current.status == TransferStatus.transferring &&
-              (source is! LocalVfs || target is! LocalVfs)) {
+              error != null &&
+              _isDroppedConnection(error)) {
             // A short Wi-Fi drop leaves a dead connection behind: reconnect and try once more
+            LogService.instance.warn('TRANSFER_MGR', 'Connection dropped, retrying "${current.name}": $error');
             current._retried = true;
             current.status = TransferStatus.pending;
             _resetConnections(current);
           } else {
             current.status = TransferStatus.failed;
-            current.errorMessage ??= 'Transfer failed';
+            current.errorMessage ??= _describeError(error);
+            LogService.instance.error('TRANSFER_MGR', 'Failed "${current.name}": $error');
           }
         } catch (e, st) {
           LogService.instance.error('TRANSFER_MGR', 'Exception on task ${current.name}: $e', e, st);
@@ -370,6 +423,77 @@ class TransferManagerService {
         if (failed > 0) '$failed not transferred',
       ].join(', '),
     );
+  }
+
+  Future<int?> _sizeAt(VfsProvider vfs, String path) async {
+    try {
+      if (vfs is NetworkTransfers) {
+        return await (vfs as NetworkTransfers).remoteFileSize(path).timeout(const Duration(seconds: 15));
+      }
+      final file = File(path);
+      return await file.exists() ? await file.length() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Whether the complete file is at the destination. Servers may need a moment to finish saving.
+  Future<bool> _hasArrived(TransferTask task, VfsProvider target) async {
+    if (task._sameSizeBefore) return false;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await Future<void>.delayed(const Duration(seconds: 2));
+      if (_cancelCurrentBatch || task.status == TransferStatus.canceled) return false;
+      if (await _sizeAt(target, task.destPath) == task.totalBytes) return true;
+    }
+    return false;
+  }
+
+  bool _isDroppedConnection(Object error) {
+    if (error is Smb2Exception) return error.isConnectionError;
+    // Disk errors also mention "file" and "path" names, which must not be searched for keywords
+    if (error is FileSystemException) return false;
+    return _isNetworkException(error) || error.toString().toLowerCase().contains('connection');
+  }
+
+  /// Status code of a failed WebDAV request (a DioException, from a package we do not depend on).
+  int? _httpStatus(Object error) {
+    try {
+      return (error as dynamic).response?.statusCode as int?;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _describeError(Object? error) {
+    if (error == null) return 'Transfer failed';
+    if (error is FileSystemException) {
+      final reason = switch (error.osError?.errorCode) {
+        28 => 'Not enough free storage on this device',
+        27 => 'File is too large for this storage',
+        13 || 1 => 'No permission to use this folder or file',
+        _ => error.osError?.message ?? error.message,
+      };
+      return reason;
+    }
+    if (error is Smb2Exception) {
+      return switch (error.type) {
+        Smb2ErrorType.diskFull => 'The server is out of storage',
+        Smb2ErrorType.accessDenied || Smb2ErrorType.auth => 'The server refused access',
+        Smb2ErrorType.fileNotFound => 'File or folder not found on the server',
+        Smb2ErrorType.connection || Smb2ErrorType.timeout => 'The connection to the server was lost',
+        _ => 'Server error: ${error.message}',
+      };
+    }
+    final status = _httpStatus(error);
+    if (status != null) {
+      return switch (status) {
+        401 || 403 => 'The server refused access (HTTP $status)',
+        413 => 'The server does not accept files this large (HTTP 413)',
+        507 => 'The server is out of storage (HTTP 507)',
+        _ => 'The server reported an error (HTTP $status)',
+      };
+    }
+    return 'Server error: ${error.toString().replaceFirst('Exception: ', '').split('\n').first}';
   }
 
   bool _isNetworkException(dynamic e) {
@@ -633,7 +757,7 @@ class TransferManagerService {
 
     for (final t in list) {
       totalBytes += t.totalBytes;
-      transferredBytes += t.transferredBytes;
+      if (t.status != TransferStatus.failed) transferredBytes += t.transferredBytes;
       if (t.status == TransferStatus.completed) {
         completedCount++;
       } else if (t.isFailedOrPaused) {

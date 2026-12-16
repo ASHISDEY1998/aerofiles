@@ -6,9 +6,10 @@ import 'package:path/path.dart' as p;
 import '../../models/network_connection.dart';
 import '../../models/vfs_node.dart';
 import '../log_service.dart';
+import 'transfer_cursor.dart';
 import 'vfs_provider.dart';
 
-class SmbVfs implements VfsProvider {
+class SmbVfs with NetworkTransfers implements VfsProvider {
   final NetworkConnection connection;
   final Map<String, Smb2Pool> _activePools = {};
   HttpServer? _streamServer;
@@ -188,11 +189,12 @@ class SmbVfs implements VfsProvider {
 
       // Stream in 128KB chunks for instant seeking
       const chunkSize = 128 * 1024;
-      int current = start;
+      final cursor = TransferCursor(contentLength);
 
-      while (current <= end && !clientClosed) {
-        final toRead = (end - current + 1).clamp(0, chunkSize);
-        final bytes = await pool.readFileRange(filePath, offset: current, length: toRead);
+      while (!clientClosed) {
+        final toRead = cursor.nextLength(chunkSize);
+        if (toRead <= 0) break;
+        final bytes = await pool.readFileRange(filePath, offset: start + cursor.position, length: toRead);
         if (bytes.isEmpty || clientClosed) break;
         try {
           response.add(bytes);
@@ -200,7 +202,7 @@ class SmbVfs implements VfsProvider {
         } catch (_) {
           break; // Client aborted/closed connection
         }
-        current += bytes.length;
+        cursor.advance(bytes.length);
       }
 
       if (!clientClosed) {
@@ -405,12 +407,23 @@ class SmbVfs implements VfsProvider {
     }
   }
 
+  @override
+  Future<int?> remoteFileSize(String path) async {
+    try {
+      final (share, sub) = _resolveShareAndSub(path);
+      return await (await _getPoolForShare(share)).fileSize(sub);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool> writeLocalFile(
     String remotePath,
     File localFile, {
     void Function(int sent, int total)? onProgress,
     bool Function()? isCanceled,
   }) async {
+    lastTransferError = null;
     Smb2PoolHandle? handle;
     Smb2Pool? pool;
     try {
@@ -430,7 +443,7 @@ class SmbVfs implements VfsProvider {
         await pool.ftruncateHandle(handle, 0);
       } catch (_) {}
 
-      int offset = 0;
+      final cursor = TransferCursor(totalBytes);
       final stream = localFile.openRead();
       await for (final chunk in stream) {
         if (isCanceled?.call() == true) {
@@ -439,16 +452,17 @@ class SmbVfs implements VfsProvider {
         }
 
         final bytes = chunk is Uint8List ? chunk : Uint8List.fromList(chunk);
-        await pool.writeToHandle(handle, bytes, offset: offset);
-        offset += bytes.length;
-        onProgress?.call(offset, totalBytes);
+        await pool.writeToHandle(handle, bytes, offset: cursor.position);
+        cursor.advance(bytes.length);
+        onProgress?.call(cursor.position, totalBytes);
       }
 
       await pool.closeHandle(handle);
       handle = null;
-      LogService.instance.info('SMB_VFS', 'Streaming upload completed for "$share/$sub" ($offset / $totalBytes bytes)');
+      LogService.instance.info('SMB_VFS', 'Streaming upload completed for "$share/$sub" (${cursor.position} / $totalBytes bytes)');
       return true;
     } catch (e, st) {
+      lastTransferError = e;
       LogService.instance.error('SMB_VFS', 'writeLocalFile error for $remotePath: $e', e, st);
       if (handle != null && pool != null) {
         try {
@@ -465,27 +479,37 @@ class SmbVfs implements VfsProvider {
     void Function(int sent, int total)? onProgress,
     bool Function()? isCanceled,
   }) async {
-    IOSink? sink;
+    lastTransferError = null;
+    RandomAccessFile? sink;
     try {
       final (share, sub) = _resolveShareAndSub(remotePath);
       final pool = await _getPoolForShare(share);
 
       await localFile.parent.create(recursive: true);
-      sink = localFile.openWrite();
+      sink = await localFile.open(mode: FileMode.write);
 
-      await for (final chunk in pool.streamFile(
-        sub,
-        onProgress: onProgress,
-        isCanceled: isCanceled,
-      )) {
-        sink.add(chunk);
+      // Not pool.streamFile(): it fails for files over 1 GB, see TransferCursor
+      final (handle, size) = await pool.openFileWithSize(sub);
+      try {
+        final cursor = TransferCursor(size);
+        int length;
+        while ((length = cursor.nextLength(1024 * 1024)) > 0) {
+          if (isCanceled?.call() == true) throw Exception('Transfer canceled by user');
+          final chunk = await pool.readFromHandle(handle, offset: cursor.position, length: length);
+          if (chunk.isEmpty) throw Exception('The file became shorter while it was copied');
+          await sink.writeFrom(chunk);
+          cursor.advance(chunk.length);
+          onProgress?.call(cursor.position, size);
+        }
+      } finally {
+        await pool.closeHandle(handle);
       }
 
-      await sink.flush();
       await sink.close();
       sink = null;
       return true;
     } catch (e, st) {
+      lastTransferError = e;
       LogService.instance.error('SMB_VFS', 'readToLocalFile error for $remotePath: $e', e, st);
       if (sink != null) {
         try {

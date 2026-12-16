@@ -16,3 +16,12 @@ abstract class VfsProvider {
   /// Returns a path or streaming URL suitable for media_kit / libmpv hardware playback
   Future<String> getPlaybackUri(String path);
 }
+
+/// Lets the transfer queue see why a network copy failed and check what really arrived.
+mixin NetworkTransfers {
+  /// The error behind the last `false` from a transfer, or null if it worked.
+  Object? lastTransferError;
+
+  /// Size of a file on the server, or null if it is missing or cannot be read.
+  Future<int?> remoteFileSize(String path);
+}
