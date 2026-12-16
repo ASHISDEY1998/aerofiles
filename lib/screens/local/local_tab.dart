@@ -10,9 +10,9 @@ import '../../services/usb_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/apple_card.dart';
+import '../../widgets/settings_nav_button.dart';
 import '../../widgets/storage_donut_chart.dart';
 import '../security/safe_vault_screen.dart';
-import '../settings/settings_screen.dart';
 import 'directory_browser_screen.dart';
 import 'recycle_bin_screen.dart';
 import 'storage_analysis_screen.dart';
@@ -151,38 +151,10 @@ class _LocalTabState extends State<LocalTab> {
             ),
             backgroundColor: isDark ? const Color(0xCC000000) : const Color(0xCCF2F2F7),
             border: null,
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CupertinoButton(
-                  padding: EdgeInsets.zero,
-                  onPressed: _fetchStorage,
-                  child: Icon(
-                    CupertinoIcons.arrow_clockwise,
-                    size: 20,
-                    color: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                CupertinoButton(
-                  padding: EdgeInsets.zero,
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      CupertinoPageRoute(
-                        builder: (_) => const SettingsScreen(),
-                      ),
-                    ).then((_) {
-                      if (mounted) setState(() {});
-                    });
-                  },
-                  child: Icon(
-                    CupertinoIcons.gear_alt_fill,
-                    size: 22,
-                    color: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight,
-                  ),
-                ),
-              ],
+            trailing: SettingsNavButton(
+              onReturned: () {
+                if (mounted) setState(() {});
+              },
             ),
           ),
 

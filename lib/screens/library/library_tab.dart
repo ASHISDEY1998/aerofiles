@@ -8,59 +8,65 @@ import '../../services/settings_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/apple_card.dart';
+import '../../widgets/settings_nav_button.dart';
 import 'category_browser_screen.dart';
+
+class LibraryScanResult {
+  final Map<FileCategory, List<VfsNode>> categorized;
+  final List<VfsNode> recentFiles;
+
+  const LibraryScanResult({
+    required this.categorized,
+    required this.recentFiles,
+  });
+}
+
+class _LibraryCategorySpec {
+  final IconData icon;
+  final Color color;
+  final String title;
+  final List<VfsNode> items;
+
+  const _LibraryCategorySpec({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.items,
+  });
+}
 
 class LibraryTab extends StatefulWidget {
   final LocalVfs localVfs;
 
   const LibraryTab({super.key, required this.localVfs});
 
-  @override
-  State<LibraryTab> createState() => _LibraryTabState();
-}
-
-class _LibraryTabState extends State<LibraryTab> {
-  final Map<FileCategory, List<VfsNode>> _categorizedFiles = {
-    FileCategory.video: [],
-    FileCategory.image: [],
-    FileCategory.audio: [],
-    FileCategory.document: [],
-  };
-  final List<VfsNode> _recentFiles = [];
-  bool _isLoading = true;
-  bool _isGrid = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _isGrid = SettingsService.instance.isGridView;
-    _scanLibrary();
-  }
-
-  Future<void> _scanLibrary() async {
-    setState(() => _isLoading = true);
-    final rootPath = widget.localVfs.rootPath;
-    final now = DateTime.now();
+  /// Scans [rootPath] prioritizing user download/document/media folders and returns categorized
+  /// files (Videos, Images, Audio, Documents, ZIP & Archives, APK Files) plus recent files.
+  @visibleForTesting
+  static LibraryScanResult scanDirectoryTree(String rootPath, {DateTime? now}) {
+    final referenceNow = now ?? DateTime.now();
 
     final Map<FileCategory, List<VfsNode>> freshCategorized = {
       FileCategory.video: [],
       FileCategory.image: [],
       FileCategory.audio: [],
       FileCategory.document: [],
+      FileCategory.archive: [],
+      FileCategory.app: [],
     };
     final List<VfsNode> freshRecent = [];
 
     final queue = Queue<Directory>();
     final visited = <String>{};
 
-    // Priority media folders
+    // Prioritize Download & Documents before DCIM so archives and APKs are always indexed first.
     final targetDirs = [
-      'DCIM',
       'Download',
+      'Documents',
+      'DCIM',
       'Pictures',
       'Movies',
       'Music',
-      'Documents',
       'Recordings',
       'Podcasts',
       'WhatsApp/Media',
@@ -71,10 +77,13 @@ class _LibraryTabState extends State<LibraryTab> {
       final d = Directory(p.join(rootPath, dirName));
       if (d.existsSync()) queue.add(d);
     }
-    queue.add(Directory(rootPath));
+    final rootDir = Directory(rootPath);
+    if (rootDir.existsSync()) {
+      queue.add(rootDir);
+    }
 
     int count = 0;
-    while (queue.isNotEmpty && count < 8000) {
+    while (queue.isNotEmpty && count < 25000) {
       final dir = queue.removeFirst();
       final path = dir.path;
 
@@ -109,11 +118,16 @@ class _LibraryTabState extends State<LibraryTab> {
                 modified: stat.modified,
               );
 
-              if (freshCategorized.containsKey(node.category)) {
-                freshCategorized[node.category]!.add(node);
+              final category = node.category;
+              if (category == FileCategory.app) {
+                if (node.extension == '.apk') {
+                  freshCategorized[FileCategory.app]!.add(node);
+                }
+              } else if (freshCategorized.containsKey(category)) {
+                freshCategorized[category]!.add(node);
               }
 
-              if (now.difference(stat.modified).inDays <= 7) {
+              if (referenceNow.difference(stat.modified).inDays <= 7) {
                 freshRecent.add(node);
               }
             } catch (_) {}
@@ -127,11 +141,45 @@ class _LibraryTabState extends State<LibraryTab> {
       freshCategorized[key]!.sort((a, b) => b.modified.compareTo(a.modified));
     }
 
+    return LibraryScanResult(
+      categorized: freshCategorized,
+      recentFiles: freshRecent,
+    );
+  }
+
+  @override
+  State<LibraryTab> createState() => _LibraryTabState();
+}
+
+class _LibraryTabState extends State<LibraryTab> {
+  final Map<FileCategory, List<VfsNode>> _categorizedFiles = {
+    FileCategory.video: [],
+    FileCategory.image: [],
+    FileCategory.audio: [],
+    FileCategory.document: [],
+    FileCategory.archive: [],
+    FileCategory.app: [],
+  };
+  final List<VfsNode> _recentFiles = [];
+  bool _isLoading = true;
+  bool _isGrid = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _isGrid = SettingsService.instance.isGridView;
+    _scanLibrary();
+  }
+
+  Future<void> _scanLibrary() async {
+    setState(() => _isLoading = true);
+    final result = LibraryTab.scanDirectoryTree(widget.localVfs.rootPath);
+
     if (mounted) {
       setState(() {
         _recentFiles.clear();
-        _recentFiles.addAll(freshRecent);
-        for (final entry in freshCategorized.entries) {
+        _recentFiles.addAll(result.recentFiles);
+        for (final entry in result.categorized.entries) {
           _categorizedFiles[entry.key] = entry.value;
         }
         _isLoading = false;
@@ -152,32 +200,75 @@ class _LibraryTabState extends State<LibraryTab> {
     ).then((_) => _scanLibrary());
   }
 
-  Widget _buildLibraryCard({
-    required IconData icon,
-    required Color color,
-    required String title,
-    required List<VfsNode> items,
-  }) {
+  String _formatSize(List<VfsNode> items) {
     int totalBytes = 0;
     for (final i in items) {
       totalBytes += i.size;
     }
-    String sizeStr = '';
     if (totalBytes < 1024 * 1024) {
-      sizeStr = '${(totalBytes / 1024).toStringAsFixed(1)} KB';
+      return '${(totalBytes / 1024).toStringAsFixed(1)} KB';
     } else if (totalBytes < 1024 * 1024 * 1024) {
-      sizeStr = '${(totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    } else {
-      sizeStr = '${(totalBytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+      return '${(totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
     }
+    return '${(totalBytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
 
-    final folderCount = items.map((e) => p.dirname(e.path)).toSet().length;
+  List<_LibraryCategorySpec> _categorySpecs() {
+    return [
+      _LibraryCategorySpec(
+        icon: CupertinoIcons.play_rectangle_fill,
+        color: AppleColors.catVideos,
+        title: 'Videos',
+        items: _categorizedFiles[FileCategory.video]!,
+      ),
+      _LibraryCategorySpec(
+        icon: CupertinoIcons.photo_fill,
+        color: AppleColors.catImages,
+        title: 'Images',
+        items: _categorizedFiles[FileCategory.image]!,
+      ),
+      _LibraryCategorySpec(
+        icon: CupertinoIcons.music_note_2,
+        color: AppleColors.catAudio,
+        title: 'Audio',
+        items: _categorizedFiles[FileCategory.audio]!,
+      ),
+      _LibraryCategorySpec(
+        icon: CupertinoIcons.doc_text_fill,
+        color: AppleColors.catDocs,
+        title: 'Documents',
+        items: _categorizedFiles[FileCategory.document]!,
+      ),
+      _LibraryCategorySpec(
+        icon: CupertinoIcons.archivebox_fill,
+        color: AppleColors.systemIndigo,
+        title: 'ZIP & Archives',
+        items: _categorizedFiles[FileCategory.archive]!,
+      ),
+      _LibraryCategorySpec(
+        icon: CupertinoIcons.app_badge_fill,
+        color: AppleColors.catApps,
+        title: 'APK Files',
+        items: _categorizedFiles[FileCategory.app]!,
+      ),
+      _LibraryCategorySpec(
+        icon: CupertinoIcons.clock_fill,
+        color: AppleColors.systemPurple,
+        title: 'Recent Files',
+        items: _recentFiles,
+      ),
+    ];
+  }
+
+  Widget _buildLibraryCard(_LibraryCategorySpec spec, bool isDark) {
+    final sizeStr = _formatSize(spec.items);
+    final folderCount = spec.items.map((e) => p.dirname(e.path)).toSet().length;
     final countLabel = folderCount > 1
-        ? '${items.length} files in $folderCount folders • $sizeStr'
-        : '${items.length} files • $sizeStr';
+        ? '${spec.items.length} files in $folderCount folders • $sizeStr'
+        : '${spec.items.length} files • $sizeStr';
 
     return AppleCard(
-      onTap: () => _openCategory(title, items),
+      onTap: () => _openCategory(spec.title, spec.items),
       padding: const EdgeInsets.all(16),
       child: Row(
         children: [
@@ -185,11 +276,11 @@ class _LibraryTabState extends State<LibraryTab> {
             width: 44,
             height: 44,
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.15),
+              color: spec.color.withValues(alpha: 0.15),
               borderRadius: BorderRadius.circular(12),
             ),
             alignment: Alignment.center,
-            child: Icon(icon, color: color, size: 24),
+            child: Icon(spec.icon, color: spec.color, size: 24),
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -197,11 +288,9 @@ class _LibraryTabState extends State<LibraryTab> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  title,
+                  spec.title,
                   style: TextStyle(
-                    color: Theme.of(context).brightness == Brightness.dark
-                        ? AppleColors.textPrimary
-                        : AppleColors.textPrimaryLight,
+                    color: isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight,
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
                   ),
@@ -210,9 +299,7 @@ class _LibraryTabState extends State<LibraryTab> {
                 Text(
                   countLabel,
                   style: TextStyle(
-                    color: Theme.of(context).brightness == Brightness.dark
-                        ? AppleColors.textSecondary
-                        : AppleColors.textSecondaryLight,
+                    color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
                     fontSize: 12,
                   ),
                 ),
@@ -222,43 +309,22 @@ class _LibraryTabState extends State<LibraryTab> {
           Icon(
             CupertinoIcons.chevron_right,
             size: 16,
-            color: Theme.of(context).brightness == Brightness.dark
-                ? AppleColors.textTertiary
-                : AppleColors.textTertiaryLight,
+            color: isDark ? AppleColors.textTertiary : AppleColors.textTertiaryLight,
           ),
         ],
       ),
     );
   }
 
-  Widget _buildGridCategoryItem({
-    required IconData icon,
-    required Color color,
-    required String title,
-    required List<VfsNode> items,
-    required bool isDark,
-  }) {
-    int totalBytes = 0;
-    for (final i in items) {
-      totalBytes += i.size;
-    }
-    String sizeStr = '';
-    if (totalBytes < 1024 * 1024) {
-      sizeStr = '${(totalBytes / 1024).toStringAsFixed(1)} KB';
-    } else if (totalBytes < 1024 * 1024 * 1024) {
-      sizeStr = '${(totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    } else {
-      sizeStr = '${(totalBytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
-    }
-
-    final countStr = '${items.length} files • $sizeStr';
+  Widget _buildGridCategoryItem(_LibraryCategorySpec spec, bool isDark) {
+    final countStr = '${spec.items.length} files • ${_formatSize(spec.items)}';
 
     return Material(
       color: Colors.transparent,
       borderRadius: BorderRadius.circular(20),
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
-        onTap: () => _openCategory(title, items),
+        onTap: () => _openCategory(spec.title, spec.items),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
           child: Column(
@@ -271,15 +337,15 @@ class _LibraryTabState extends State<LibraryTab> {
                 width: 76,
                 height: 76,
                 decoration: BoxDecoration(
-                  color: color.withValues(alpha: isDark ? 0.18 : 0.12),
+                  color: spec.color.withValues(alpha: isDark ? 0.18 : 0.12),
                   borderRadius: BorderRadius.circular(22),
                 ),
                 alignment: Alignment.center,
-                child: Icon(icon, color: color, size: 36),
+                child: Icon(spec.icon, color: spec.color, size: 36),
               ),
               const SizedBox(height: 10),
               Text(
-                title,
+                spec.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
@@ -310,6 +376,7 @@ class _LibraryTabState extends State<LibraryTab> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final specs = _categorySpecs();
 
     return Scaffold(
       backgroundColor: isDark ? AppleColors.pureBlack : AppleColors.lightBackground,
@@ -326,7 +393,9 @@ class _LibraryTabState extends State<LibraryTab> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 CupertinoButton(
+                  key: const ValueKey('library_view_toggle_button'),
                   padding: EdgeInsets.zero,
+                  minimumSize: Size.zero,
                   onPressed: () {
                     setState(() {
                       _isGrid = !_isGrid;
@@ -339,15 +408,23 @@ class _LibraryTabState extends State<LibraryTab> {
                     color: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight,
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 12),
                 CupertinoButton(
+                  key: const ValueKey('library_refresh_button'),
                   padding: EdgeInsets.zero,
+                  minimumSize: Size.zero,
                   onPressed: _scanLibrary,
                   child: Icon(
                     CupertinoIcons.arrow_clockwise,
                     size: 20,
                     color: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight,
                   ),
+                ),
+                const SizedBox(width: 12),
+                SettingsNavButton(
+                  onReturned: () {
+                    if (mounted) setState(() {});
+                  },
                 ),
               ],
             ),
@@ -375,82 +452,22 @@ class _LibraryTabState extends State<LibraryTab> {
                           crossAxisSpacing: 12,
                           childAspectRatio: 0.96,
                         ),
-                        delegate: SliverChildListDelegate([
-                          _buildGridCategoryItem(
-                            icon: CupertinoIcons.play_rectangle_fill,
-                            color: AppleColors.catVideos,
-                            title: 'Videos',
-                            items: _categorizedFiles[FileCategory.video]!,
-                            isDark: isDark,
-                          ),
-                          _buildGridCategoryItem(
-                            icon: CupertinoIcons.photo_fill,
-                            color: AppleColors.catImages,
-                            title: 'Images',
-                            items: _categorizedFiles[FileCategory.image]!,
-                            isDark: isDark,
-                          ),
-                          _buildGridCategoryItem(
-                            icon: CupertinoIcons.music_note_2,
-                            color: AppleColors.catAudio,
-                            title: 'Audio',
-                            items: _categorizedFiles[FileCategory.audio]!,
-                            isDark: isDark,
-                          ),
-                          _buildGridCategoryItem(
-                            icon: CupertinoIcons.doc_text_fill,
-                            color: AppleColors.catDocs,
-                            title: 'Documents',
-                            items: _categorizedFiles[FileCategory.document]!,
-                            isDark: isDark,
-                          ),
-                          _buildGridCategoryItem(
-                            icon: CupertinoIcons.clock_fill,
-                            color: AppleColors.systemPurple,
-                            title: 'Recent Files',
-                            items: _recentFiles,
-                            isDark: isDark,
-                          ),
-                        ]),
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) => _buildGridCategoryItem(specs[index], isDark),
+                          childCount: specs.length,
+                        ),
                       )
                     : SliverList(
-                        delegate: SliverChildListDelegate([
-                          _buildLibraryCard(
-                            icon: CupertinoIcons.play_rectangle_fill,
-                            color: AppleColors.catVideos,
-                            title: 'Videos',
-                            items: _categorizedFiles[FileCategory.video]!,
-                          ),
-                          const SizedBox(height: 10),
-                          _buildLibraryCard(
-                            icon: CupertinoIcons.photo_fill,
-                            color: AppleColors.catImages,
-                            title: 'Images',
-                            items: _categorizedFiles[FileCategory.image]!,
-                          ),
-                          const SizedBox(height: 10),
-                          _buildLibraryCard(
-                            icon: CupertinoIcons.music_note_2,
-                            color: AppleColors.catAudio,
-                            title: 'Audio',
-                            items: _categorizedFiles[FileCategory.audio]!,
-                          ),
-                          const SizedBox(height: 10),
-                          _buildLibraryCard(
-                            icon: CupertinoIcons.doc_text_fill,
-                            color: AppleColors.catDocs,
-                            title: 'Documents',
-                            items: _categorizedFiles[FileCategory.document]!,
-                          ),
-                          const SizedBox(height: 10),
-                          _buildLibraryCard(
-                            icon: CupertinoIcons.clock_fill,
-                            color: AppleColors.systemPurple,
-                            title: 'Recent Files',
-                            items: _recentFiles,
-                          ),
-                          const SizedBox(height: 24),
-                        ]),
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) {
+                            final spec = specs[index];
+                            return Padding(
+                              padding: EdgeInsets.only(bottom: index == specs.length - 1 ? 24 : 10),
+                              child: _buildLibraryCard(spec, isDark),
+                            );
+                          },
+                          childCount: specs.length,
+                        ),
                       ),
           ),
         ],
@@ -458,5 +475,3 @@ class _LibraryTabState extends State<LibraryTab> {
     );
   }
 }
-
-

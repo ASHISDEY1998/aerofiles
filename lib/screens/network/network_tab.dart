@@ -10,6 +10,7 @@ import '../../services/vfs/smb_vfs.dart';
 import '../../services/vfs/webdav_vfs.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/apple_card.dart';
+import '../../widgets/settings_nav_button.dart';
 import '../local/directory_browser_screen.dart';
 import 'aerolink_mesh_view.dart';
 
@@ -261,6 +262,11 @@ class _NetworkTabState extends State<NetworkTab> {
           CupertinoSliverNavigationBar(
             largeTitle: Text('Network', style: TextStyle(color: isDark ? Colors.white : AppleColors.textPrimaryLight)),
             backgroundColor: isDark ? AppleColors.pureBlack : AppleColors.lightBackground,
+            trailing: SettingsNavButton(
+              onReturned: () {
+                if (mounted) setState(() {});
+              },
+            ),
             border: Border(
               bottom: BorderSide(
                 color: isDark ? AppleColors.borderStroke : AppleColors.lightBorderStroke,
