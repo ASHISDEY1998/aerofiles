@@ -9,6 +9,8 @@ import '../../services/media/video_editor_service.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
+import '../../widgets/aero_dialog.dart';
+import '../../services/file_operation_service.dart';
 import 'video_render_progress_dialog.dart';
 
 class VideoTrimScreen extends StatefulWidget {
@@ -138,7 +140,7 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
     // Show Apple-style action sheet to choose Save Option
     final saveOption = await showCupertinoModalPopup<VideoSaveOption>(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: const Text('Save Trimmed Video'),
         message: Text(
           SettingsService.instance.deleteBehavior == DeleteBehavior.permanent
@@ -146,20 +148,19 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
               : 'Choose whether to save as a new file or replace the original. A replaced original goes to the Recycle Bin.',
         ),
         actions: [
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.doc_on_doc,
+            label: 'Save as New File',
+            subtitle: 'The original stays as it is',
             onPressed: () => Navigator.pop(ctx, VideoSaveOption.keepOriginal),
-            child: const Text('Save as New File (Keep Original)'),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.arrow_2_squarepath,
+            label: 'Replace Original File',
             isDestructiveAction: true,
             onPressed: () => Navigator.pop(ctx, VideoSaveOption.replaceOriginal),
-            child: const Text('Replace Original File'),
           ),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx, null),
-          child: const Text('Cancel'),
-        ),
       ),
     );
 
@@ -235,6 +236,11 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
+          IconButton(
+            icon: const Icon(CupertinoIcons.info_circle, color: Colors.white, size: 22),
+            tooltip: 'Video Info',
+            onPressed: () => FileOperationService.instance.showInfo(context, [widget.node]),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: CupertinoButton(

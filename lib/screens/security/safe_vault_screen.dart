@@ -11,6 +11,9 @@ import '../../widgets/aero_toast.dart';
 import '../player/image_viewer_screen.dart';
 import '../player/universal_audio_player_screen.dart';
 import '../player/universal_video_player_screen.dart';
+import '../../widgets/aero_dialog.dart';
+import '../../widgets/aero_selection_bar.dart';
+import '../../widgets/file_info_sheet.dart';
 import 'vault_pin_dialog.dart';
 import 'vault_recovery_dialogs.dart';
 
@@ -200,18 +203,18 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
   Future<void> _restoreItems(List<VaultItem> items) async {
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: const Text('Restore Files?'),
         content: Text(
           'Restore ${items.length} ${items.length == 1 ? "file" : "files"} back to original location and notify Android MediaScanner?',
         ),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDestructiveAction: false,
             onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Cancel'),
           ),
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDefaultAction: true,
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Restore'),
@@ -239,18 +242,18 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
       final count = result.unverified.length;
       final anyway = await showCupertinoDialog<bool>(
         context: context,
-        builder: (ctx) => CupertinoAlertDialog(
+        builder: (ctx) => AeroDialog(
           title: const Text('Restore Anyway?'),
           content: Text(
             '$count ${count == 1 ? "file does" : "files do"} not look readable. The vault PIN may have been changed after adding ${count == 1 ? "it" : "them"}. If you restore anyway, the vault copy is kept.',
           ),
           actions: [
-            CupertinoDialogAction(
+            AeroDialogAction(
               isDefaultAction: true,
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('Leave in Vault'),
             ),
-            CupertinoDialogAction(
+            AeroDialogAction(
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('Restore Anyway'),
             ),
@@ -283,17 +286,17 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
   Future<void> _deletePermanently(List<VaultItem> items) async {
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: const Text('Permanently Delete?'),
         content: Text(
           'Delete ${items.length} ${items.length == 1 ? "file" : "files"} permanently? This action cannot be undone and files will NOT go to Recycle Bin.',
         ),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
             onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Cancel'),
           ),
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDestructiveAction: true,
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Delete Permanently'),
@@ -325,7 +328,7 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
   void _showItemOptions(VaultItem item) {
     showCupertinoModalPopup(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: Text(
           item.displayName,
           style: const TextStyle(fontWeight: FontWeight.w600),
@@ -334,33 +337,40 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
         ),
         message: Text(item.isLocked ? 'From an earlier vault' : 'Original: ${item.originalPath}'),
         actions: [
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.eye,
+            label: 'Open / View',
             onPressed: () {
               Navigator.pop(ctx);
               _openItem(item);
             },
-            child: const Text('Open / View'),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.info_circle,
+            label: 'File Details',
+            onPressed: () {
+              Navigator.pop(ctx);
+              _showItemInfo([item]);
+            },
+          ),
+          AeroSheetAction(
+            icon: CupertinoIcons.arrow_counterclockwise,
+            label: 'Restore to Original Location',
             onPressed: () {
               Navigator.pop(ctx);
               _restoreItems([item]);
             },
-            child: const Text('Restore to Original Location'),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.trash,
+            label: 'Delete Permanently',
             isDestructiveAction: true,
             onPressed: () {
               Navigator.pop(ctx);
               _deletePermanently([item]);
             },
-            child: const Text('Delete Permanently'),
           ),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
       ),
     );
   }
@@ -746,82 +756,59 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
     );
   }
 
+  void _showItemInfo(List<VaultItem> items) {
+    final single = items.length == 1 ? items.first : null;
+    showInfoSheet(
+      context,
+      title: single?.displayName ?? '${items.length} files',
+      rows: [
+        InfoRow('Size', _formatSize(items.fold<int>(0, (sum, e) => sum + e.size))),
+        if (single != null) InfoRow('Added', formatInfoDate(single.dateAdded)),
+        if (single != null && !single.isLocked) InfoRow('Original', single.originalPath, copyable: true),
+      ],
+    );
+  }
+
   Widget _buildSelectionBottomBar() {
-    final selectedItems = _vaultService.items
-        .where((e) => _selectedIds.contains(e.id))
-        .toList();
+    final selectedItems = _vaultService.items.where((e) => _selectedIds.contains(e.id)).toList();
+    final any = selectedItems.isNotEmpty;
 
-    return Container(
-      padding: EdgeInsets.only(
-        left: 20,
-        right: 20,
-        top: 14,
-        bottom: MediaQuery.of(context).padding.bottom + 14,
-      ),
-      decoration: const BoxDecoration(
-        color: AppleColors.darkCard,
-        border: Border(top: BorderSide(color: AppleColors.borderStroke)),
-      ),
-      child: Row(
-        children: [
-          Text(
-            '${_selectedIds.length} Selected',
-            style: const TextStyle(
-              color: AppleColors.textPrimary,
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-            ),
+    // The vault is always dark
+    return Theme(
+      data: AppleTheme.darkTheme,
+      child: AeroSelectionBar(
+        title: '${_selectedIds.length} selected',
+        actions: [
+          AeroAction(
+            icon: CupertinoIcons.xmark_circle,
+            label: 'Cancel',
+            onTap: () => setState(() {
+              _selectedIds.clear();
+              _isSelectionMode = false;
+            }),
           ),
-          const Spacer(),
-
-          // Cancel
-          TextButton(
-            onPressed: () {
-              setState(() {
-                _selectedIds.clear();
-                _isSelectionMode = false;
-              });
-            },
-            child: const Text('Cancel'),
+          AeroAction(
+            icon: CupertinoIcons.info_circle,
+            label: 'Info',
+            enabled: any,
+            onTap: () => _showItemInfo(selectedItems),
           ),
-          const SizedBox(width: 8),
-
-          // Restore
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppleColors.systemBlue,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            ),
-            icon: const Icon(CupertinoIcons.arrow_counterclockwise, size: 16),
-            label: const Text('Restore'),
-            onPressed: selectedItems.isEmpty
-                ? null
-                : () => _restoreItems(selectedItems),
+          AeroAction(
+            icon: CupertinoIcons.arrow_counterclockwise,
+            label: 'Restore',
+            enabled: any,
+            onTap: () => _restoreItems(selectedItems),
           ),
-          const SizedBox(width: 8),
-
-          // Delete Permanently
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppleColors.systemRed.withValues(alpha: 0.2),
-              foregroundColor: AppleColors.systemRed,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            ),
-            icon: const Icon(CupertinoIcons.trash, size: 16),
-            label: const Text('Delete'),
-            onPressed: selectedItems.isEmpty
-                ? null
-                : () => _deletePermanently(selectedItems),
+          AeroAction(
+            icon: CupertinoIcons.trash,
+            label: 'Delete',
+            enabled: any,
+            isDestructive: true,
+            onTap: () => _deletePermanently(selectedItems),
           ),
         ],
       ),
     );
   }
+
 }

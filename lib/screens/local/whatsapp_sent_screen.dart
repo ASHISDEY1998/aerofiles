@@ -11,6 +11,7 @@ import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/file_tile.dart';
 import '../../widgets/media_quick_preview_modal.dart';
+import '../../widgets/aero_dialog.dart';
 
 /// Select and delete media sent from WhatsApp, grouped by type. Pops with true if items changed.
 class WhatsAppSentScreen extends StatefulWidget {
@@ -114,7 +115,7 @@ class _WhatsAppSentScreenState extends State<WhatsAppSentScreen> {
   Future<void> _delete(List<VfsNode> items) async {
     final permanently = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: Text('Delete ${items.length} sent ${items.length == 1 ? 'item' : 'items'}?'),
         content: Text(
           '${StorageInfo.formatBytes(_bytes(items))} in total. You will no longer be able to open '
@@ -122,17 +123,17 @@ class _WhatsAppSentScreenState extends State<WhatsAppSentScreen> {
           'Items in the Recycle Bin still use space until you empty it.',
         ),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
+            isDefaultAction: true,
             child: const Text('Move to Recycle Bin'),
             onPressed: () => Navigator.pop(ctx, false),
           ),
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDestructiveAction: true,
             child: const Text('Delete Forever'),
             onPressed: () => Navigator.pop(ctx, true),
           ),
-          CupertinoDialogAction(
-            isDefaultAction: true,
+          AeroDialogAction(
             child: const Text('Cancel'),
             onPressed: () => Navigator.pop(ctx),
           ),

@@ -10,12 +10,13 @@ import '../../services/file_operation_service.dart';
 import '../../services/log_service.dart';
 import '../../services/media/media_player_service.dart';
 import '../../services/recycle_bin_service.dart';
-import '../../services/settings_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
+import '../../widgets/file_prompts.dart';
+import '../../widgets/aero_dialog.dart';
 
 class UniversalAudioPlayerScreen extends StatefulWidget {
   final List<VfsNode> playlist;
@@ -241,34 +242,20 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
     const speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
     showCupertinoModalPopup(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: const Text('Playback Speed'),
         actions: [
           for (final speed in speeds)
-            CupertinoActionSheetAction(
+            AeroSheetAction(
+              label: '${speed}x${speed == 1.0 ? ' (Normal)' : ''}',
+              selected: (_playbackRate - speed).abs() < 0.01,
               onPressed: () {
                 setState(() => _playbackRate = speed);
                 _mediaService.setRate(speed);
                 Navigator.pop(ctx);
               },
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if ((_playbackRate - speed).abs() < 0.01)
-                    const Padding(
-                      padding: EdgeInsets.only(right: 8),
-                      child: Icon(CupertinoIcons.check_mark, size: 16),
-                    ),
-                  Text('${speed}x${speed == 1.0 ? ' (Normal)' : ''}'),
-                ],
-              ),
             ),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
       ),
     );
   }
@@ -284,7 +271,7 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
             height: MediaQuery.of(context).size.height * 0.65,
             decoration: const BoxDecoration(
               color: Color(0xFF161618),
-              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(kAeroPopupRadius)),
             ),
             child: Column(
           children: [
@@ -391,102 +378,49 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
 
     showCupertinoModalPopup(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: Text(node.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         message: Text('${node.formattedSize} • ${p.dirname(node.path)}'),
         actions: [
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.arrow_up_right_square,
+            label: 'Open with Other Player...',
             onPressed: () {
               Navigator.pop(ctx);
               FileOperationService.instance.openWith(context, node, onTop: true);
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.arrow_up_right_square, size: 18),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Open with Other Player...',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.share,
+            label: 'Share Audio File',
             onPressed: () {
               Navigator.pop(ctx);
               FileOperationService.instance.shareItems(context, [node], onTop: true);
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.share, size: 18),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Share Audio File',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.info_circle,
+            label: 'Track Details',
             onPressed: () {
               Navigator.pop(ctx);
-              FileOperationService.instance.showFileInfo(context, node);
+              FileOperationService.instance.showInfo(context, [node]);
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.info_circle, size: 18),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Track Details',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.trash,
+            label: 'Delete Audio File',
             isDestructiveAction: true,
             onPressed: () {
               Navigator.pop(ctx);
               _confirmDeleteCurrentTrack();
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.trash, size: 18, color: AppleColors.systemRed),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Delete Audio File',
-                    style: TextStyle(color: AppleColors.systemRed),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
           ),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
       ),
     );
   }
 
-  void _confirmDeleteCurrentTrack() {
+  Future<void> _confirmDeleteCurrentTrack() async {
     if (_playlist.isEmpty || _currentIndex >= _playlist.length) return;
     final currentAudio = _playlist[_currentIndex];
 
@@ -501,217 +435,12 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
       return;
     }
 
-    // Network drives have no Recycle Bin: deleting there is always final, so always ask
-    if (widget.vfs != null && widget.vfs is! LocalVfs) {
-      _confirmPermanentDelete(currentAudio);
-      return;
-    }
-
-    final settings = SettingsService.instance;
-    final behavior = settings.deleteBehavior;
-
-    if (behavior == DeleteBehavior.recycleBin) {
-      _executeDeleteCurrentTrack(currentAudio, moveToTrash: true);
-      return;
-    } else if (behavior == DeleteBehavior.permanent) {
-      _confirmPermanentDelete(currentAudio);
-      return;
-    }
-
-    bool moveToTrash = true;
-    bool rememberChoice = false;
-
-    showCupertinoDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-
-          return CupertinoAlertDialog(
-            title: Text('Delete "${currentAudio.name}"?'),
-            content: Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Choose how to delete this audio file:',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-
-                  // Option 1: Move to Recycle Bin
-                  GestureDetector(
-                    onTap: () => setDialogState(() => moveToTrash = true),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: moveToTrash
-                            ? (isDark
-                                ? AppleColors.systemBlue.withValues(alpha: 0.2)
-                                : AppleColors.systemBlueLight.withValues(alpha: 0.15))
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            moveToTrash ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
-                            color: moveToTrash ? AppleColors.systemBlue : AppleColors.textTertiary,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Move to Recycle Bin',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: isDark ? Colors.white : Colors.black,
-                                  ),
-                                ),
-                                Text(
-                                  'Safely restore anytime from Trash',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-
-                  // Option 2: Delete Permanently
-                  GestureDetector(
-                    onTap: () => setDialogState(() => moveToTrash = false),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: !moveToTrash
-                            ? (isDark
-                                ? AppleColors.systemRed.withValues(alpha: 0.2)
-                                : AppleColors.systemRed.withValues(alpha: 0.15))
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            !moveToTrash ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
-                            color: !moveToTrash ? AppleColors.systemRed : AppleColors.textTertiary,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Delete Permanently',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: isDark ? Colors.white : Colors.black,
-                                  ),
-                                ),
-                                Text(
-                                  'Cannot be undone. Space is freed now.',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 14),
-
-                  // Remember choice checkbox
-                  GestureDetector(
-                    onTap: () => setDialogState(() => rememberChoice = !rememberChoice),
-                    child: Row(
-                      children: [
-                        Icon(
-                          rememberChoice ? CupertinoIcons.checkmark_square_fill : CupertinoIcons.square,
-                          size: 18,
-                          color: rememberChoice ? AppleColors.systemBlue : AppleColors.textTertiary,
-                        ),
-                        const SizedBox(width: 8),
-                        const Expanded(
-                          child: Text(
-                            'Make this the default choice',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              CupertinoDialogAction(
-                child: const Text('Cancel'),
-                onPressed: () => Navigator.pop(ctx),
-              ),
-              CupertinoDialogAction(
-                isDestructiveAction: !moveToTrash,
-                child: Text(moveToTrash ? 'Move to Bin' : 'Delete'),
-                onPressed: () async {
-                  Navigator.pop(ctx);
-                  if (rememberChoice) {
-                    await settings.setDeleteBehavior(
-                      moveToTrash ? DeleteBehavior.recycleBin : DeleteBehavior.permanent,
-                    );
-                  }
-                  _executeDeleteCurrentTrack(currentAudio, moveToTrash: moveToTrash);
-                },
-              ),
-            ],
-          );
-        },
-      ),
+    final moveToTrash = await askHowToDelete(
+      context,
+      [currentAudio],
+      isNetwork: widget.vfs != null && widget.vfs is! LocalVfs,
     );
-  }
-
-  void _confirmPermanentDelete(VfsNode node) {
-    showCupertinoDialog(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text('Permanently delete "${node.name}"?'),
-        content: const Text('This cannot be undone and will permanently remove this audio file from your storage.'),
-        actions: [
-          CupertinoDialogAction(
-            child: const Text('Cancel'),
-            onPressed: () => Navigator.pop(ctx),
-          ),
-          CupertinoDialogAction(
-            isDestructiveAction: true,
-            child: const Text('Delete Permanently'),
-            onPressed: () {
-              Navigator.pop(ctx);
-              _executeDeleteCurrentTrack(node, moveToTrash: false);
-            },
-          ),
-        ],
-      ),
-    );
+    if (moveToTrash != null && mounted) await _executeDeleteCurrentTrack(currentAudio, moveToTrash: moveToTrash);
   }
 
   Future<void> _executeDeleteCurrentTrack(VfsNode node, {required bool moveToTrash}) async {

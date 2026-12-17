@@ -906,6 +906,18 @@ class MainActivity : FlutterFragmentActivity() {
                     val meta = videoEditorHelper?.getVideoMetadata(path) ?: emptyMap<String, Any>()
                     result.success(meta)
                 }
+                "getMediaDetails" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrEmpty()) {
+                        result.error("INVALID_PATH", "Path is empty", null)
+                        return@setMethodCallHandler
+                    }
+                    // Reading a large file can take a moment, so keep it off the UI thread
+                    Thread {
+                        val details = MediaDetails.read(path)
+                        runOnUiThread { result.success(details) }
+                    }.start()
+                }
                 "getVideoThumbnail" -> {
                     val path = call.argument<String>("path")
                     if (path.isNullOrEmpty()) {

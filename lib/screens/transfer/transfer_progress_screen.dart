@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import '../../services/transfer_manager_service.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_dialog.dart';
 
 class TransferProgressScreen extends StatelessWidget {
   const TransferProgressScreen({super.key});
@@ -144,15 +145,15 @@ class TransferProgressScreen extends StatelessWidget {
                 onPressed: () {
                   showCupertinoDialog(
                     context: context,
-                    builder: (ctx) => CupertinoAlertDialog(
+                    builder: (ctx) => AeroDialog(
                       title: const Text('Cancel Transfers?'),
                       content: const Text('Are you sure you want to cancel all remaining transfers?'),
                       actions: [
-                        CupertinoDialogAction(
+                        AeroDialogAction(
                           child: const Text('No'),
                           onPressed: () => Navigator.pop(ctx),
                         ),
-                        CupertinoDialogAction(
+                        AeroDialogAction(
                           isDestructiveAction: true,
                           child: const Text('Cancel All'),
                           onPressed: () {

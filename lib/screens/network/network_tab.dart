@@ -16,6 +16,7 @@ import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
 import '../../widgets/settings_nav_button.dart';
 import '../local/directory_browser_screen.dart';
+import '../../widgets/aero_dialog.dart';
 import 'aerolink_mesh_view.dart';
 
 class NetworkTab extends StatefulWidget {
@@ -187,25 +188,29 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
   void _showConnectionOptions(NetworkConnection conn) {
     showCupertinoModalPopup(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: Text(conn.name),
         message: Text('${conn.protocolName} • ${conn.host}:${conn.port}'),
         actions: [
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.link,
+            label: 'Connect to Server',
             onPressed: () {
               Navigator.pop(ctx);
               _openRemoteConnection(conn);
             },
-            child: const Text('Connect to Server'),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.pencil,
+            label: 'Edit Credentials & Drive',
             onPressed: () {
               Navigator.pop(ctx);
               _showAddConnectionDialog(existing: conn);
             },
-            child: const Text('Edit Credentials & Drive'),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.trash,
+            label: 'Remove Connection',
             isDestructiveAction: true,
             onPressed: () async {
               Navigator.pop(ctx);
@@ -214,13 +219,8 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
               _pingLatencies.remove(conn.id);
               if (mounted) setState(() {});
             },
-            child: const Text('Remove Connection'),
           ),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
       ),
     );
   }
@@ -267,18 +267,19 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
         });
         showCupertinoDialog(
           context: context,
-          builder: (ctx) => CupertinoAlertDialog(
+          builder: (ctx) => AeroDialog(
             title: const Text('Connection Failed'),
             content: Text('Could not connect to ${conn.host}: ${e.toString()}'),
             actions: [
-              CupertinoDialogAction(
+              AeroDialogAction(
                 child: const Text('Edit Credentials'),
                 onPressed: () {
                   Navigator.pop(ctx);
                   _showAddConnectionDialog(existing: conn);
                 },
               ),
-              CupertinoDialogAction(
+              AeroDialogAction(
+                isDefaultAction: true,
                 child: const Text('OK'),
                 onPressed: () => Navigator.pop(ctx),
               ),
@@ -351,7 +352,7 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
     final code = unknown.last.substring(0, 32).toUpperCase().replaceAllMapped(RegExp('.{4}'), (m) => '${m[0]} ').trim();
     final trusted = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: Text(changed ? 'The Certificate Has Changed' : 'Trust This Server?'),
         content: Text(
           '${changed ? '"${conn.name}" now shows a different certificate than the one you accepted. This happens when '
@@ -360,8 +361,8 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
           '\n\nSHA-256 starts with\n$code',
         ),
         actions: [
-          CupertinoDialogAction(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          CupertinoDialogAction(
+          AeroDialogAction(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          AeroDialogAction(
             isDestructiveAction: changed,
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Trust'),

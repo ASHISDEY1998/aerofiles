@@ -9,6 +9,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../theme/apple_theme.dart';
+import '../widgets/aero_dialog.dart';
 import 'settings_service.dart';
 
 class AppUpdateInfo {
@@ -402,7 +403,7 @@ class AppUpdateService {
     showCupertinoDialog(
       context: context,
       barrierDismissible: true,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -524,11 +525,11 @@ class AppUpdateService {
           ),
         ),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
             child: const Text('Later'),
             onPressed: () => Navigator.pop(ctx),
           ),
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDefaultAction: true,
             child: Text(isBeta ? 'Install Beta' : 'Update Now'),
             onPressed: () {
@@ -549,7 +550,7 @@ class AppUpdateService {
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
       barrierDismissible: true,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: const Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -590,11 +591,11 @@ class AppUpdateService {
           ),
         ),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
             child: const Text('Cancel'),
             onPressed: () => Navigator.pop(ctx, false),
           ),
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDefaultAction: true,
             child: const Text('Enroll in Beta'),
             onPressed: () => Navigator.pop(ctx, true),
@@ -617,7 +618,7 @@ class AppUpdateService {
     final isBeta = betaEnrolled ?? SettingsService.instance.betaEnrolled;
     showCupertinoDialog(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: const Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -634,7 +635,8 @@ class AppUpdateService {
           ),
         ),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
+            isDefaultAction: true,
             child: const Text('OK'),
             onPressed: () => Navigator.pop(ctx),
           ),
@@ -758,14 +760,15 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     if (_errorMessage != null) {
-      return CupertinoAlertDialog(
+      return AeroDialog(
         title: const Text('Download Failed'),
         content: Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Text(_errorMessage!, style: const TextStyle(fontSize: 12)),
         ),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
+            isDefaultAction: true,
             child: const Text('Close'),
             onPressed: () => Navigator.pop(context),
           ),
@@ -773,7 +776,7 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
       );
     }
 
-    return CupertinoAlertDialog(
+    return AeroDialog(
       title: Text(_isInstalling ? 'Launching Installer' : 'Downloading Update'),
       content: Padding(
         padding: const EdgeInsets.only(top: 16),
@@ -805,8 +808,7 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
       ),
       actions: [
         if (!_isInstalling)
-          CupertinoDialogAction(
-            isDestructiveAction: true,
+          AeroDialogAction(
             onPressed: _cancel,
             child: const Text('Cancel'),
           ),

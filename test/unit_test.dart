@@ -32,22 +32,22 @@ import 'package:aerofiles/widgets/player_gesture_layer.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.11.0 > v2.10.0 and overrides v2.11.0-beta.6', () {
+    test('Detects newer remote version v2.12.0 > v2.11.0 and overrides v2.12.0-beta.1', () {
       final hasUpdateFromStable = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.11.0',
-        localVersion: '2.10.0',
-        localBuildNumber: '64',
+        remoteTag: 'v2.12.0',
+        localVersion: '2.11.0',
+        localBuildNumber: '71',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.11.0 (Build 71)',
+        releaseTitle: 'AeroFiles v2.12.0 (Build 74)',
       );
       expect(hasUpdateFromStable, isTrue);
 
       final betaOverridesCleanly = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.11.0',
-        localVersion: '2.11.0-beta.6',
-        localBuildNumber: '2070',
+        remoteTag: 'v2.12.0',
+        localVersion: '2.12.0-beta.1',
+        localBuildNumber: '2073',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.11.0 (Build 71)',
+        releaseTitle: 'AeroFiles v2.12.0 (Build 74)',
         betaEnrolled: false,
       );
       expect(betaOverridesCleanly, isTrue);
@@ -55,26 +55,26 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.11.0',
-        localVersion: '2.11.0',
-        localBuildNumber: '71',
+        remoteTag: 'v2.12.0',
+        localVersion: '2.12.0',
+        localBuildNumber: '74',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.11.0 (Build 71)',
+        releaseTitle: 'AeroFiles v2.12.0 (Build 74)',
       );
       expect(hasUpdate, isFalse);
     });
 
-    test('Handles Flutter split-ABI build numbers (2071 == Build 71) without false downgrade', () {
+    test('Handles Flutter split-ABI build numbers (2074 == Build 74) without false downgrade', () {
       final sameArm64Build = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.11.0',
-        localVersion: '2.11.0',
-        localBuildNumber: '2071',
+        remoteTag: 'v2.12.0',
+        localVersion: '2.12.0',
+        localBuildNumber: '2074',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.11.0 (Build 71)',
+        releaseTitle: 'AeroFiles v2.12.0 (Build 74)',
       );
       expect(sameArm64Build, isFalse);
 
-      expect(AppUpdateService.normalizeBuildNumber(2071), 71);
+      expect(AppUpdateService.normalizeBuildNumber(2074), 74);
       expect(AppUpdateService.normalizeBuildNumber(1071), 71);
       expect(AppUpdateService.normalizeBuildNumber(4071), 71);
       expect(AppUpdateService.normalizeBuildNumber(71), 71);
@@ -82,21 +82,21 @@ void main() {
 
     test('Opted-out Beta waits for forward Stable build instead of prompting older APK downgrade', () {
       final olderStableIgnored = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.10.0',
-        localVersion: '2.11.0-beta.6',
-        localBuildNumber: '2070',
+        remoteTag: 'v2.11.0',
+        localVersion: '2.12.0-beta.1',
+        localBuildNumber: '2073',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.10.0 (Build 64)',
+        releaseTitle: 'AeroFiles v2.11.0 (Build 71)',
         betaEnrolled: false,
       );
       expect(olderStableIgnored, isFalse);
 
       final forwardStableInstalls = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.11.0',
-        localVersion: '2.11.0-beta.6',
-        localBuildNumber: '2070',
+        remoteTag: 'v2.12.0',
+        localVersion: '2.12.0-beta.1',
+        localBuildNumber: '2073',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.11.0 (Build 71)',
+        releaseTitle: 'AeroFiles v2.12.0 (Build 74)',
         betaEnrolled: false,
       );
       expect(forwardStableInstalls, isTrue);
@@ -104,9 +104,9 @@ void main() {
 
     test('Detects newer build number when version string matches', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.11.0+72',
-        localVersion: '2.11.0',
-        localBuildNumber: '2071',
+        remoteTag: 'v2.12.0+75',
+        localVersion: '2.12.0',
+        localBuildNumber: '2074',
         remotePublishedAt: DateTime.now(),
       );
       expect(hasUpdate, isTrue);

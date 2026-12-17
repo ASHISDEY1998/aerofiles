@@ -14,6 +14,8 @@ import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/breadcrumb_bar.dart';
+import '../../widgets/aero_dialog.dart';
+import '../../widgets/file_prompts.dart';
 
 class DestinationPickerScreen extends StatefulWidget {
   final String actionTitle; // 'Copy to' or 'Move to'
@@ -252,33 +254,26 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
   void _showConnectionSwitcher() {
     showCupertinoModalPopup(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: const Text('Select Network Storage'),
         actions: _availableConnections.map((conn) {
           final isSelected = conn.id == _selectedConnection?.id;
-          return CupertinoActionSheetAction(
+          return AeroSheetAction(
+            icon: CupertinoIcons.rectangle_stack,
+            label: conn.name,
+            subtitle: conn.host,
+            selected: isSelected,
             onPressed: () {
               Navigator.pop(ctx);
               _connectToNetwork(conn);
             },
-            child: Text(
-              '${conn.name} (${conn.host})',
-              style: TextStyle(
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                color: isSelected ? AppleColors.systemBlue : null,
-              ),
-            ),
           );
         }).toList(),
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
       ),
     );
   }
 
-  void _showCreateFolderDialog() {
+  Future<void> _showCreateFolderDialog() async {
     if (_selectedTab == 1 && _currentPath.isEmpty) {
       AeroToast.show(
         context,
@@ -288,46 +283,18 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
       return;
     }
 
-    final controller = TextEditingController();
-    showCupertinoDialog(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('New Folder'),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: CupertinoTextField(
-            controller: controller,
-            placeholder: 'Folder Name',
-            autofocus: true,
-          ),
-        ),
-        actions: [
-          CupertinoDialogAction(
-            child: const Text('Cancel'),
-            onPressed: () => Navigator.pop(ctx),
-          ),
-          CupertinoDialogAction(
-            child: const Text('Create'),
-            onPressed: () async {
-              final name = controller.text.trim();
-              if (name.isNotEmpty) {
-                Navigator.pop(ctx);
-                final created = await _currentVfs.createDirectory(_currentPath, name);
-                if (!mounted) return;
-                if (!created) {
-                  AeroToast.show(
-                    context,
-                    message: 'Could not create the folder "$name"',
-                    tone: AeroToastTone.warning,
-                  );
-                }
-                _loadDirectory();
-              }
-            },
-          ),
-        ],
-      ),
-    );
+    final name = await askFolderName(context);
+    if (name == null) return;
+    final created = await _currentVfs.createDirectory(_currentPath, name);
+    if (!mounted) return;
+    if (!created) {
+      AeroToast.show(
+        context,
+        message: 'Could not create the folder "$name"',
+        tone: AeroToastTone.warning,
+      );
+    }
+    _loadDirectory();
   }
 
   String get _networkSegmentLabel {

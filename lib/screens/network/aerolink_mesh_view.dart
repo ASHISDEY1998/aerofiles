@@ -9,6 +9,7 @@ import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
 import '../local/directory_browser_screen.dart';
+import '../../widgets/aero_dialog.dart';
 import 'aerolink_about_sheet.dart';
 import 'aerolink_dialogs.dart';
 
@@ -62,7 +63,7 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     showCupertinoModalPopup<void>(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: Column(
           children: [
             const Icon(CupertinoIcons.lock_shield_fill, color: AppleColors.systemBlue, size: 28),
@@ -82,21 +83,19 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
           'Nearby devices need this 6-digit PIN to pair and connect with your device over local Wi-Fi.',
         ),
         actions: [
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.pencil,
+            iconColor: AppleColors.systemBlue,
+            label: 'Change PIN...',
             onPressed: () {
               Navigator.pop(ctx);
               _promptCustomPin();
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(CupertinoIcons.pencil, size: 18, color: AppleColors.systemBlue),
-                SizedBox(width: 8),
-                Text('Change PIN...'),
-              ],
-            ),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.arrow_2_circlepath,
+            iconColor: AppleColors.systemBlue,
+            label: 'Regenerate Random PIN',
             onPressed: () async {
               Navigator.pop(ctx);
               await _service.regeneratePin();
@@ -110,16 +109,11 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
                 );
               }
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(CupertinoIcons.arrow_2_circlepath, size: 18, color: AppleColors.systemBlue),
-                SizedBox(width: 8),
-                Text('Regenerate Random PIN'),
-              ],
-            ),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.doc_on_doc,
+            iconColor: AppleColors.systemBlue,
+            label: 'Copy PIN',
             onPressed: () {
               Navigator.pop(ctx);
               Clipboard.setData(ClipboardData(text: _service.pairingPin));
@@ -130,34 +124,17 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
                 duration: const Duration(seconds: 2),
               );
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(CupertinoIcons.doc_on_doc, size: 18, color: AppleColors.systemBlue),
-                SizedBox(width: 8),
-                Text('Copy PIN'),
-              ],
-            ),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.folder_badge_person_crop,
+            iconColor: AppleColors.systemBlue,
+            label: 'Shared Folders & Settings...',
             onPressed: () {
               Navigator.pop(ctx);
               _openSharesSheet();
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(CupertinoIcons.folder_badge_person_crop, size: 18, color: AppleColors.systemBlue),
-                SizedBox(width: 8),
-                Text('Shared Folders & Settings...'),
-              ],
-            ),
           ),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
       ),
     );
   }
@@ -169,7 +146,7 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
     showCupertinoDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => CupertinoAlertDialog(
+        builder: (ctx, setDialogState) => AeroDialog(
           title: const Text('Set Pairing PIN'),
           content: Padding(
             padding: const EdgeInsets.only(top: 10),
@@ -206,11 +183,11 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
             ),
           ),
           actions: [
-            CupertinoDialogAction(
+            AeroDialogAction(
               child: const Text('Cancel'),
               onPressed: () => Navigator.pop(ctx),
             ),
-            CupertinoDialogAction(
+            AeroDialogAction(
               isDefaultAction: true,
               child: const Text('Save'),
               onPressed: () async {
@@ -245,7 +222,7 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
       if (!ok && mounted) {
         showCupertinoDialog(
           context: context,
-          builder: (ctx) => CupertinoAlertDialog(
+          builder: (ctx) => AeroDialog(
             title: Text(device.deviceName),
             content: Padding(
               padding: const EdgeInsets.only(top: 8),
@@ -254,7 +231,8 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
               ),
             ),
             actions: [
-              CupertinoDialogAction(
+              AeroDialogAction(
+                isDefaultAction: true,
                 child: const Text('OK'),
                 onPressed: () => Navigator.pop(ctx),
               ),
@@ -295,54 +273,32 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
   void _showDeviceOptions(AeroLinkDevice device) {
     showCupertinoModalPopup(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: Text(device.deviceName),
         message: Text('${device.ip} • ${device.subtitle}'),
         actions: [
           if (device.isOnline && device.isPaired)
-            CupertinoActionSheetAction(
+            AeroSheetAction(
+              icon: CupertinoIcons.folder_badge_person_crop,
+              label: 'Browse Shared Folders',
               onPressed: () {
                 Navigator.pop(ctx);
                 _handleDeviceTap(device);
               },
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(CupertinoIcons.folder_badge_person_crop, size: 18),
-                  SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'Browse Shared Folders',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
             ),
           if (device.isOnline && !device.isPaired)
-            CupertinoActionSheetAction(
+            AeroSheetAction(
+              icon: CupertinoIcons.lock_shield,
+              label: 'Pair with PIN',
               onPressed: () {
                 Navigator.pop(ctx);
                 _handleDeviceTap(device);
               },
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(CupertinoIcons.lock_shield, size: 18),
-                  SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'Pair with PIN',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
             ),
           if (device.isPaired)
-            CupertinoActionSheetAction(
+            AeroSheetAction(
+              icon: CupertinoIcons.lock_open,
+              label: 'Forget Pairing (Unpair)',
               isDestructiveAction: true,
               onPressed: () {
                 Navigator.pop(ctx);
@@ -353,22 +309,10 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
                   tone: AeroToastTone.info,
                 );
               },
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(CupertinoIcons.lock_open, size: 18),
-                  SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'Forget Pairing (Unpair)',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
             ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.trash,
+            label: 'Forget & Remove Device',
             isDestructiveAction: true,
             onPressed: () {
               Navigator.pop(ctx);
@@ -379,26 +323,8 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
                 tone: AeroToastTone.trash,
               );
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.trash, size: 18),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Forget & Remove Device',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
           ),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          child: const Text('Cancel'),
-          onPressed: () => Navigator.pop(ctx),
-        ),
       ),
     );
   }
