@@ -4,6 +4,7 @@ import '../../models/aerolink_models.dart';
 import '../../models/vfs_node.dart';
 import '../log_service.dart';
 import 'transfer_cursor.dart';
+import 'folder_error.dart';
 import 'vfs_provider.dart';
 
 class AeroLinkVfs with NetworkTransfers implements VfsProvider {
@@ -70,10 +71,11 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
           return nodes;
         }
         client.close();
+        throw _refused(res.statusCode);
       } catch (e) {
         LogService.instance.warn('AEROLINK_VFS', 'Failed to fetch shares from ${device.deviceName}: $e');
+        throw FolderException.from(e, device.deviceName);
       }
-      return [];
     }
 
     // 2. Subfolder Level: Browse inside a specific share
@@ -90,7 +92,9 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
         shareId = _shareNameToId[shareName];
       }
 
-      if (shareId == null) return [];
+      if (shareId == null) {
+        throw FolderException('${device.deviceName} no longer shares "$shareName".');
+      }
 
       final subpath = segments.length > 1 ? segments.sublist(1).join('/') : '';
 
@@ -131,11 +135,18 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
         return nodes;
       }
       client.close();
+      throw _refused(res.statusCode);
     } catch (e) {
       LogService.instance.warn('AEROLINK_VFS', 'Failed to browse $path: $e');
+      throw FolderException.from(e, device.deviceName);
     }
-    return [];
   }
+
+  FolderException _refused(int status) => FolderException(switch (status) {
+        403 => '${device.deviceName} no longer accepts this phone. Pair the devices again.',
+        404 => 'This folder no longer exists.',
+        _ => '${device.deviceName} answered with error $status.',
+      });
 
   @override
   Future<String> getPlaybackUri(String path) async {

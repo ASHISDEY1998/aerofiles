@@ -73,6 +73,7 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
   late String _localRootPath;
   String _localRootName = 'Main';
   List<VfsNode> _folders = [];
+  String? _errorMessage;
   bool _isLoading = true;
   bool _isReturningTarget = false;
 
@@ -157,7 +158,10 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
   }
 
   Future<void> _loadDirectory() async {
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
     try {
       final items = await _currentVfs.listDirectory(_currentPath);
       debugPrint('[DestinationPicker] Path: "$_currentPath", total items: ${items.length}');
@@ -179,6 +183,7 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
       if (mounted) {
         setState(() {
           _folders = [];
+          _errorMessage = e.toString().replaceFirst('Exception: ', '');
           _isLoading = false;
         });
       }
@@ -611,7 +616,8 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
                             ),
                             const SizedBox(height: 12),
                             Text(
-                              'No subfolders here',
+                              _errorMessage ?? 'No subfolders here',
+                              textAlign: TextAlign.center,
                               style: TextStyle(
                                 color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
                                 fontSize: 14,

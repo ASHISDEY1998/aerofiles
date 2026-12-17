@@ -1,8 +1,12 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../../models/vfs_node.dart';
 import '../recycle_bin_service.dart';
+import '../safe_files.dart';
+import 'folder_error.dart';
+import 'transfer_cursor.dart';
 import 'vfs_provider.dart';
 
 class LocalVfs implements VfsProvider {
@@ -39,49 +43,46 @@ class LocalVfs implements VfsProvider {
   }
 
   @override
-  Future<List<VfsNode>> listDirectory(String path, {bool showHidden = false}) async {
-    final dir = Directory(path);
-    if (!await dir.exists()) {
-      return [];
-    }
-
-    final List<VfsNode> nodes = [];
-
+  /// Includes hidden files: the screens decide whether to show them.
+  Future<List<VfsNode>> listDirectory(String path) async {
     try {
-      final entities = dir.listSync(followLinks: false);
-      for (final entity in entities) {
-        final name = p.basename(entity.path);
-        // Never expose system vault or trash internal directories to standard file browsing
-        if (name == '.aerofiles_vault' || name == '.aerofiles_trash') continue;
-        if (!showHidden && name.startsWith('.')) continue;
-
-        try {
-          final stat = entity.statSync();
-          final isDir = stat.type == FileSystemEntityType.directory;
-          nodes.add(
-            VfsNode(
-              path: entity.path,
-              name: name,
-              size: isDir ? 0 : stat.size,
-              isDirectory: isDir,
-              modified: stat.modified,
-            ),
-          );
-        } catch (_) {
-          // Skip inaccessible or permission restricted items
-        }
-      }
-
-      // Sort: Folders first, then case-insensitive alphabetical
-      nodes.sort((a, b) {
-        if (a.isDirectory && !b.isDirectory) return -1;
-        if (!a.isDirectory && b.isDirectory) return 1;
-        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-      });
+      final entities = Directory(path).listSync(followLinks: false);
+      // Reading the details takes most of the time. Starting an isolate only pays off for many files
+      return entities.length > 300 ? await _readInBackground(entities) : _readNodes(entities);
     } catch (e) {
-      // Permission or I/O error
+      throw FolderException.from(e, displayName);
     }
+  }
 
+  static Future<List<VfsNode>> _readInBackground(List<FileSystemEntity> entities) =>
+      Isolate.run(() => _readNodes(entities));
+
+  /// Folders first, then by name. Items that cannot be read are left out.
+  static List<VfsNode> _readNodes(List<FileSystemEntity> entities) {
+    final nodes = <VfsNode>[];
+    for (final entity in entities) {
+      final name = p.basename(entity.path);
+      // Never expose system vault or trash internal directories to standard file browsing
+      if (name == '.aerofiles_vault' || name == '.aerofiles_trash') continue;
+      try {
+        final stat = entity.statSync();
+        final isDir = stat.type == FileSystemEntityType.directory;
+        nodes.add(
+          VfsNode(
+            path: entity.path,
+            name: name,
+            size: isDir ? 0 : stat.size,
+            isDirectory: isDir,
+            modified: stat.modified,
+          ),
+        );
+      } catch (_) {}
+    }
+    nodes.sort((a, b) {
+      if (a.isDirectory && !b.isDirectory) return -1;
+      if (!a.isDirectory && b.isDirectory) return 1;
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
     return nodes;
   }
 
@@ -131,6 +132,11 @@ class LocalVfs implements VfsProvider {
     try {
       final parent = p.dirname(path);
       final target = p.join(parent, newName);
+      // Renaming onto another file would silently destroy it
+      if (await FileSystemEntity.type(target, followLinks: false) != FileSystemEntityType.notFound &&
+          !await isSameEntity(path, target, followLinks: false)) {
+        return false;
+      }
       if (await FileSystemEntity.isDirectory(path)) {
         await Directory(path).rename(target);
       } else {
@@ -163,6 +169,8 @@ class LocalVfs implements VfsProvider {
 
   @override
   Future<bool> copy(String sourcePath, String destPath, {void Function(double)? onProgress}) async {
+    // Writing a file onto itself would empty it
+    if (await isSameEntity(sourcePath, destPath)) return false;
     try {
       final isDir = await FileSystemEntity.isDirectory(sourcePath);
       if (isDir) {
@@ -192,31 +200,30 @@ class LocalVfs implements VfsProvider {
     }
 
     await dest.parent.create(recursive: true);
-    final sink = dest.openWrite();
-    int copied = 0;
-    int lastNotified = 0;
-    const int notifyStep = 262144; // 256 KB chunks
-
+    RandomAccessFile? input, output;
     try {
-      await for (final chunk in source.openRead()) {
-        sink.add(chunk);
-        copied += chunk.length;
-        if (copied - lastNotified >= notifyStep && copied < totalBytes) {
-          lastNotified = copied;
-          onProgress((copied / totalBytes).clamp(0.0, 0.99));
-        }
+      input = await source.open();
+      output = await dest.open(mode: FileMode.write);
+      final cursor = TransferCursor(totalBytes);
+      while (true) {
+        final chunk = await input.read(1024 * 1024);
+        if (chunk.isEmpty) break;
+        // Waits for the storage, so a slow card never makes the file pile up in memory
+        await output.writeFrom(chunk);
+        cursor.advance(chunk.length);
+        onProgress((cursor.position / totalBytes).clamp(0.0, 0.99));
       }
-      await sink.flush();
+      await output.close();
+      output = null;
     } catch (_) {
-      try {
-        await sink.close();
-      } catch (_) {}
+      await output?.close().catchError((_) {});
       if (await dest.exists()) {
         await dest.delete().catchError((_) => dest);
       }
       rethrow;
+    } finally {
+      await input?.close();
     }
-    await sink.close();
     onProgress(1.0);
   }
 

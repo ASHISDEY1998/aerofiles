@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/network_connection.dart';
+import 'security/secret_store.dart';
 
 enum DeleteBehavior {
   ask,
@@ -76,7 +77,7 @@ class SettingsService extends ChangeNotifier {
       try {
         final List<dynamic> list = jsonDecode(connJsonStr);
         for (final item in list) {
-          _savedConnections.add(NetworkConnection.fromJson(item as Map<String, dynamic>));
+          _savedConnections.add(await _readConnection(item as Map<String, dynamic>));
         }
       } catch (_) {}
     }
@@ -93,15 +94,17 @@ class SettingsService extends ChangeNotifier {
             if (list.isNotEmpty) {
               _savedConnections.clear();
               for (final item in list) {
-                _savedConnections.add(NetworkConnection.fromJson(item as Map<String, dynamic>));
+                _savedConnections.add(await _readConnection(item as Map<String, dynamic>));
               }
               // Resync to SharedPreferences
-              await _prefs.setString('saved_network_connections', content);
+              await _persistConnections();
             }
           }
         }
       } catch (_) {}
     }
+
+    if (_hasPlainPasswords) await _persistConnections();
 
     _initialized = true;
     notifyListeners();
@@ -124,8 +127,31 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
   }
 
+  // Encrypted passwords that could not be read. Kept as they are until a new one is entered
+  final Map<String, String> _unreadablePasswords = {};
+
+  /// Saved by a version that did not encrypt them
+  bool _hasPlainPasswords = false;
+
+  Future<NetworkConnection> _readConnection(Map<String, dynamic> json) async {
+    final secret = json['passwordSecret'] as String? ?? '';
+    if (secret.isEmpty) {
+      if ((json['password'] as String? ?? '').isNotEmpty) _hasPlainPasswords = true;
+      return NetworkConnection.fromJson(json);
+    }
+    final password = await SecretStore.reveal(secret);
+    if (password == null) _unreadablePasswords[json['id'] as String] = secret;
+    return NetworkConnection.fromJson({...json, 'password': password ?? ''});
+  }
+
+  Future<Map<String, dynamic>> _writeConnection(NetworkConnection conn) async {
+    final json = conn.toJson();
+    final secret = conn.password.isEmpty ? _unreadablePasswords[conn.id] : await SecretStore.protect(conn.password);
+    return secret == null ? json : {...json, 'password': '', 'passwordSecret': secret};
+  }
+
   Future<void> _persistConnections() async {
-    final list = _savedConnections.map((c) => c.toJson()).toList();
+    final list = [for (final c in _savedConnections.toList()) await _writeConnection(c)];
     final jsonStr = jsonEncode(list);
     await _prefs.setString('saved_network_connections', jsonStr);
 
@@ -166,7 +192,22 @@ class SettingsService extends ChangeNotifier {
     notifyListeners();
     if (_initialized) {
       await _prefs.setBool('auto_empty_trash', autoEmpty);
+      await _prefs.remove(_autoEmptySinceKey);
+      if (autoEmpty) await autoEmptySince();
     }
+  }
+
+  static const _autoEmptySinceKey = 'auto_empty_since';
+
+  /// When auto-empty started counting. Files that were in the bin before that get the full time
+  /// from then on, so switching it on (or the first version that really does it) never deletes
+  /// anything right away.
+  Future<DateTime> autoEmptySince() async {
+    final saved = _prefs.getInt(_autoEmptySinceKey);
+    if (saved != null) return DateTime.fromMillisecondsSinceEpoch(saved);
+    final now = DateTime.now();
+    await _prefs.setInt(_autoEmptySinceKey, now.millisecondsSinceEpoch);
+    return now;
   }
 
   /// Controls whether the device receives pre-release Beta builds from the `dev` branch.

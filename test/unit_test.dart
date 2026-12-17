@@ -1390,7 +1390,7 @@ void main() {
       expect(find.text('SMB'), findsOneWidget);
       expect(find.text('WebDAV'), findsOneWidget);
       expect(find.text('SFTP'), findsOneWidget);
-      expect(find.text('FTP'), findsOneWidget);
+      expect(find.text('FTP'), findsNothing); // Not supported, so it cannot be added
 
       // Password field begins obscured, eye icon toggles visibility cleanly
       final passFinder = find.widgetWithText(CupertinoTextField, 'Password');

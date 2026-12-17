@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +8,7 @@ import 'screens/transfer/transfer_progress_screen.dart';
 import 'services/background_transfer_service.dart';
 import 'services/log_service.dart';
 import 'services/security/biometric_service.dart';
+import 'services/network/trusted_certificates.dart';
 import 'services/security/safe_vault_service.dart';
 import 'services/settings_service.dart';
 import 'services/transfer_manager_service.dart';
@@ -17,6 +19,8 @@ import 'widgets/transfer_progress_bubble.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  HttpOverrides.global = TrustedCertificates();
 
   // Initialize diagnostics logging
   await LogService.instance.init();

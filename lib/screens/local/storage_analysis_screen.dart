@@ -25,6 +25,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
   StorageInfo? _info;
   int? _cleanableBytes;
   bool _isLoading = true;
+  bool _isCleaning = false;
   int _selectedTabIndex = 0; // 0: Overview, 1: Large Files, 2: Duplicates
 
   @override
@@ -71,33 +72,52 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
     return _info!.duplicateGroups.fold<int>(0, (sum, g) => sum + g.totalWastedBytes);
   }
 
-  Future<void> _cleanDuplicateGroup(DuplicateGroup group) async {
+  Future<void> _cleanDuplicates(List<DuplicateGroup> groups) async {
+    if (_isCleaning) return;
+    setState(() => _isCleaning = true);
     RecycleBinService.instance.clearRecentlyTrashed();
-    // Keep first file as original, remove the rest
-    final copies = group.files.skip(1).toList();
     int freed = 0;
+    int removed = 0;
+    int kept = 0;
 
-    for (final node in copies) {
-      final ok = await RecycleBinService.instance.moveToTrash(node.path);
-      if (ok) freed += node.size;
-    }
-
-    if (mounted) {
-      setState(() {
-        _info!.duplicateGroups.remove(group);
-      });
-
-      AeroToast.show(
-        context,
-        message: 'Freed ${StorageInfo.formatBytes(freed)} by removing ${copies.length} duplicate copies',
-        tone: AeroToastTone.trash,
-        actionLabel: 'Undo',
-        onAction: () async {
-          await RecycleBinService.instance.restoreRecentlyTrashed();
-          _runAnalysis();
-        },
+    for (final group in groups) {
+      // Keep first file as original, remove the rest if they really are the same
+      final copies = group.files.skip(1).toList();
+      final identical = await StorageAnalyzerService.identicalCopies(
+        group.files.first.path,
+        [for (final node in copies) node.path],
       );
+      for (final node in copies) {
+        if (identical.contains(node.path) && await RecycleBinService.instance.moveToTrash(node.path)) {
+          freed += node.size;
+          removed++;
+        } else {
+          kept++;
+        }
+      }
     }
+
+    if (!mounted) return;
+    setState(() {
+      _isCleaning = false;
+      _info!.duplicateGroups.removeWhere(groups.contains);
+    });
+
+    AeroToast.show(
+      context,
+      message: [
+        '$removed duplicate ${removed == 1 ? 'copy' : 'copies'} (${StorageInfo.formatBytes(freed)}) moved to Recycle Bin',
+        if (kept > 0) '$kept kept because ${kept == 1 ? 'it is' : 'they are'} not identical or could not be moved',
+      ].join(', '),
+      tone: removed > 0 ? AeroToastTone.trash : AeroToastTone.warning,
+      actionLabel: removed > 0 ? 'Undo' : null,
+      onAction: removed > 0
+          ? () async {
+              await RecycleBinService.instance.restoreRecentlyTrashed();
+              _runAnalysis();
+            }
+          : null,
+    );
   }
 
   Future<void> _cleanAllDuplicates() async {
@@ -108,7 +128,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
       builder: (ctx) => CupertinoAlertDialog(
         title: const Text('Clean All Duplicates?'),
         content: Text(
-          'This will keep the first original copy of each file and move all ${_info!.duplicateGroups.length} duplicate copies to the Recycle Bin (${StorageInfo.formatBytes(_totalWastedDuplicateBytes)}). You can undo this action.',
+          'This will keep the first original copy of each file and move all ${_info!.duplicateGroups.fold<int>(0, (sum, g) => sum + g.files.length - 1)} duplicate copies to the Recycle Bin (${StorageInfo.formatBytes(_totalWastedDuplicateBytes)}). You can undo this action.',
         ),
         actions: [
           CupertinoDialogAction(
@@ -126,38 +146,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
 
     if (confirmed != true) return;
 
-    RecycleBinService.instance.clearRecentlyTrashed();
-    int totalFreed = 0;
-    int totalCopies = 0;
-
-    final groups = List<DuplicateGroup>.from(_info!.duplicateGroups);
-    for (final group in groups) {
-      final copies = group.files.skip(1).toList();
-      for (final node in copies) {
-        final ok = await RecycleBinService.instance.moveToTrash(node.path);
-        if (ok) {
-          totalFreed += node.size;
-          totalCopies++;
-        }
-      }
-    }
-
-    if (mounted) {
-      setState(() {
-        _info!.duplicateGroups.clear();
-      });
-
-      AeroToast.show(
-        context,
-        message: 'Freed ${StorageInfo.formatBytes(totalFreed)} by removing $totalCopies duplicate copies',
-        tone: AeroToastTone.trash,
-        actionLabel: 'Undo',
-        onAction: () async {
-          await RecycleBinService.instance.restoreRecentlyTrashed();
-          _runAnalysis();
-        },
-      );
-    }
+    await _cleanDuplicates(List.of(_info!.duplicateGroups));
   }
 
   Future<void> _deleteLargeFile(VfsNode file) async {
@@ -247,7 +236,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
           IconButton(
             icon: const Icon(CupertinoIcons.arrow_clockwise),
             tooltip: 'Rescan Storage',
-            onPressed: _runAnalysis,
+            onPressed: _isCleaning ? null : _runAnalysis,
           ),
         ],
       ),
@@ -533,8 +522,8 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 color: AppleColors.systemIndigo,
                 borderRadius: BorderRadius.circular(16),
-                onPressed: _cleanAllDuplicates,
-                child: const Text('Clean All', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                onPressed: _isCleaning ? null : _cleanAllDuplicates,
+                child: _isCleaning ? const CupertinoActivityIndicator() : const Text('Clean All', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
               ),
             ],
           ),
@@ -569,7 +558,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         color: AppleColors.systemRed.withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(12),
-                        onPressed: () => _cleanDuplicateGroup(group),
+                        onPressed: _isCleaning ? null : () => _cleanDuplicates([group]),
                         child: Text(
                           'Clean ${copies.length} ${copies.length == 1 ? 'Copy' : 'Copies'}',
                           style: const TextStyle(color: AppleColors.systemRed, fontSize: 12, fontWeight: FontWeight.bold),

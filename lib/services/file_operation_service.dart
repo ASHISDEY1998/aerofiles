@@ -4,12 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:open_filex/open_filex.dart';
+import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 import '../models/vfs_node.dart';
 import '../theme/apple_theme.dart';
 import '../widgets/aero_toast.dart';
 import 'log_service.dart';
+import 'safe_files.dart';
 import 'transfer_manager_service.dart';
+import 'vfs/local_vfs.dart';
 import 'vfs/vfs_provider.dart';
 
 enum ConflictResolution {
@@ -42,25 +45,55 @@ class FileOperationService {
 
   /// Checks whether any items to transfer already exist in [targetDirPath] on [targetVfs].
   /// If collisions exist, prompts the user with an alert to Cancel, Skip, or Replace.
+  /// Items that already are in [targetDirPath] never count as a collision with themselves: a copy
+  /// gets a new name, and a move is left out because there is nothing to do.
   /// Returns the resolved list of items to transfer, or `null` if user cancelled.
   Future<List<VfsNode>?> resolveConflicts({
     required BuildContext context,
     required List<VfsNode> items,
     required String targetDirPath,
     required VfsProvider targetVfs,
+    required bool isMove,
   }) async {
     if (items.isEmpty) return items;
+
+    final alreadyThere = <VfsNode>{};
+    if (targetVfs is LocalVfs) {
+      for (final item in items) {
+        if (!item.isRemote && await isSameEntity(item.path, p.join(targetDirPath, item.name))) {
+          alreadyThere.add(item);
+        }
+      }
+    }
+    if (isMove && alreadyThere.isNotEmpty) {
+      items = items.where((i) => !alreadyThere.contains(i)).toList();
+      if (items.isEmpty) {
+        if (context.mounted) {
+          _showNotice(
+            context,
+            alreadyThere.length == 1
+                ? '"${alreadyThere.first.name}" is already in this folder'
+                : 'These items are already in this folder',
+          );
+        }
+        return null;
+      }
+    }
 
     List<VfsNode> existingFiles = [];
     try {
       existingFiles = await targetVfs.listDirectory(targetDirPath);
-    } catch (_) {
-      // If destination listing is unavailable or directory is empty, proceed
-      return items;
+    } catch (e) {
+      // Without the list, existing files could be overwritten without asking
+      LogService.instance.warn('FILE_OPS', 'Could not read the destination $targetDirPath: $e');
+      if (context.mounted) _showNotice(context, 'Could not open the destination folder. $e');
+      return null;
     }
 
     final existingNames = existingFiles.map((e) => e.name.toLowerCase()).toSet();
-    final conflictingItems = items.where((i) => existingNames.contains(i.name.toLowerCase())).toList();
+    final conflictingItems = items
+        .where((i) => !alreadyThere.contains(i) && existingNames.contains(i.name.toLowerCase()))
+        .toList();
 
     if (conflictingItems.isEmpty) {
       return items;
@@ -108,19 +141,20 @@ class FileOperationService {
 
     if (choice == ConflictResolution.skip) {
       final conflictingSet = conflictingItems.map((e) => e.name.toLowerCase()).toSet();
-      return items.where((i) => !conflictingSet.contains(i.name.toLowerCase())).toList();
+      return items
+          .where((i) => alreadyThere.contains(i) || !conflictingSet.contains(i.name.toLowerCase()))
+          .toList();
     }
 
     // Replace All
     return items;
   }
 
-  Future<bool> copyItems({
+  Future<void> copyItems({
     required List<VfsNode> items,
     required String targetDirPath,
     required VfsProvider targetVfs,
     required VfsProvider sourceVfs,
-    void Function(double progress, String currentItem)? onProgress,
   }) async {
     await TransferManagerService.instance.startTransfer(
       items: items,
@@ -129,15 +163,13 @@ class FileOperationService {
       sourceVfs: sourceVfs,
       isMove: false,
     );
-    return true;
   }
 
-  Future<bool> moveItems({
+  Future<void> moveItems({
     required List<VfsNode> items,
     required String targetDirPath,
     required VfsProvider targetVfs,
     required VfsProvider sourceVfs,
-    void Function(double progress, String currentItem)? onProgress,
   }) async {
     await TransferManagerService.instance.startTransfer(
       items: items,
@@ -146,7 +178,6 @@ class FileOperationService {
       sourceVfs: sourceVfs,
       isMove: true,
     );
-    return true;
   }
 
   /// Explains why [action] does nothing for files on a network drive or another AeroLink device.

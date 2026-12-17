@@ -237,7 +237,7 @@ void main() {
 
       final failed = mgr.tasks.value.where((t) => t.status == TransferStatus.failed).single;
       expect(failed.name, 'locked');
-      expect(failed.errorMessage, 'This folder is empty or could not be read');
+      expect(failed.errorMessage, 'This folder could not be read');
     });
 
     test('AeroLink files can be copied to the phone', () async {

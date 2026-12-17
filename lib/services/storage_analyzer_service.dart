@@ -1,5 +1,9 @@
 import 'dart:collection';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import '../models/storage_info.dart';
@@ -31,11 +35,21 @@ class StorageAnalyzerService {
     };
   }
 
-  Future<StorageInfo> analyze(String rootPath, {void Function(String currentFolder)? onProgress}) async {
+  Future<StorageInfo> analyze(String rootPath) async {
     final hw = await getHardwareStorage(path: rootPath);
-    int totalCapacity = hw['total']!;
-    int realUsed = hw['used']!;
-    int realFree = hw['free']!;
+    return _scanInBackground(rootPath, hw);
+  }
+
+  // Static, so that nothing but the arguments is sent to the isolate
+  static Future<StorageInfo> _scanInBackground(String rootPath, Map<String, int> hw) =>
+      Isolate.run(() => scanSync(rootPath, hw));
+
+  /// Looks at every file, so it can take a while and must not run on the UI isolate.
+  @visibleForTesting
+  static StorageInfo scanSync(String rootPath, Map<String, int> hw) {
+    final totalCapacity = hw['total']!;
+    final realUsed = hw['used']!;
+    final realFree = hw['free']!;
 
     int videoBytes = 0;
     int imageBytes = 0;
@@ -49,7 +63,7 @@ class StorageAnalyzerService {
     final Map<int, List<VfsNode>> filesBySize = {};
 
     final rootDir = Directory(rootPath);
-    if (!await rootDir.exists()) {
+    if (!rootDir.existsSync()) {
       return StorageInfo(
         totalBytes: totalCapacity,
         usedBytes: realUsed,
@@ -61,33 +75,9 @@ class StorageAnalyzerService {
     final queue = Queue<Directory>();
     queue.add(rootDir);
 
-    // Prioritize main folders first
-    final priorityDirs = [
-      'DCIM',
-      'Download',
-      'Pictures',
-      'Movies',
-      'Music',
-      'Documents',
-      'Podcasts',
-      'Recordings',
-    ];
-    for (final dirName in priorityDirs) {
-      final d = Directory(p.join(rootPath, dirName));
-      if (d.existsSync()) queue.add(d);
-    }
-
-    final visited = <String>{};
-
-    int itemsScanned = 0;
-    const maxItems = 10000;
-
-    while (queue.isNotEmpty && itemsScanned < maxItems) {
+    while (queue.isNotEmpty) {
       final currentDir = queue.removeFirst();
       final currentPath = currentDir.path;
-
-      if (visited.contains(currentPath)) continue;
-      visited.add(currentPath);
 
       // Skip Android system protected folders that crash directory listing
       if (currentPath.contains('/Android/data') ||
@@ -100,7 +90,6 @@ class StorageAnalyzerService {
       try {
         final entities = currentDir.listSync(followLinks: false);
         for (final entity in entities) {
-          itemsScanned++;
           if (entity is Directory) {
             final name = p.basename(entity.path);
             if (!name.startsWith('.') && name != 'Android') {
@@ -209,32 +198,80 @@ class StorageAnalyzerService {
     );
   }
 
-  String _computeQuickHash(File file) {
+  /// Compares samples from the whole file. Equal samples are a strong hint, not proof:
+  /// [identicalCopies] must confirm it before anything is deleted.
+  static String _computeQuickHash(File file) {
+    const sampleSize = 4096;
+    const samples = 16;
     try {
       final len = file.lengthSync();
-      if (len == 0) return '0_empty';
       final raf = file.openSync(mode: FileMode.read);
       try {
-        final sampleSize = len < 8192 ? len : 4096;
-        final head = raf.readSync(sampleSize);
-        int tailSum = 0;
-        if (len > 8192) {
-          raf.setPositionSync(len - 4096);
-          final tail = raf.readSync(4096);
-          for (final b in tail) {
-            tailSum = (tailSum * 31 + b) & 0x7FFFFFFF;
+        final data = BytesBuilder(copy: false);
+        if (len <= sampleSize * samples) {
+          data.add(raf.readSync(len));
+        } else {
+          for (var i = 0; i < samples; i++) {
+            raf.setPositionSync((len - sampleSize) * i ~/ (samples - 1));
+            data.add(raf.readSync(sampleSize));
           }
         }
-        int headSum = 0;
-        for (final b in head) {
-          headSum = (headSum * 31 + b) & 0x7FFFFFFF;
-        }
-        return '${len}_${headSum}_$tailSum';
+        return '${len}_${sha256.convert(data.takeBytes())}';
       } finally {
         raf.closeSync();
       }
     } catch (_) {
       return '';
     }
+  }
+
+  /// The [copies] that match [original] byte for byte right now.
+  static Future<Set<String>> identicalCopies(String original, List<String> copies) =>
+      Isolate.run(() => {
+            for (final copy in copies)
+              if (_sameContent(original, copy)) copy,
+          });
+
+  static bool _sameContent(String a, String b) {
+    const chunk = 1024 * 1024;
+    RandomAccessFile? fileA, fileB;
+    try {
+      // Two paths to one and the same file are no copies
+      if (FileSystemEntity.identicalSync(
+        File(a).resolveSymbolicLinksSync(),
+        File(b).resolveSymbolicLinksSync(),
+      )) {
+        return false;
+      }
+      fileA = File(a).openSync();
+      fileB = File(b).openSync();
+      var left = fileA.lengthSync();
+      if (left != fileB.lengthSync()) return false;
+      final bufferA = Uint8List(chunk), bufferB = Uint8List(chunk);
+      while (left > 0) {
+        final want = left < chunk ? left : chunk;
+        if (_fill(fileA, bufferA, want) != want || _fill(fileB, bufferB, want) != want) return false;
+        for (var i = 0; i < want; i++) {
+          if (bufferA[i] != bufferB[i]) return false;
+        }
+        left -= want;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      fileA?.closeSync();
+      fileB?.closeSync();
+    }
+  }
+
+  static int _fill(RandomAccessFile file, Uint8List buffer, int want) {
+    var got = 0;
+    while (got < want) {
+      final read = file.readIntoSync(buffer, got, want);
+      if (read <= 0) break;
+      got += read;
+    }
+    return got;
   }
 }

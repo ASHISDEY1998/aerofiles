@@ -3,6 +3,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../models/network_connection.dart';
+import '../../services/network/trusted_certificates.dart';
 import '../../services/network/aerolink_service.dart';
 import '../../services/network/lan_scanner_service.dart';
 import '../../services/settings_service.dart';
@@ -170,7 +171,9 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
     });
 
     final devices = await _lanScanner.scanLocalNetwork(
-      onProgress: (p) => setState(() => _scanProgress = p),
+      onProgress: (p) {
+        if (mounted) setState(() => _scanProgress = p);
+      },
     );
 
     if (mounted) {
@@ -284,19 +287,7 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
         );
       }
     } else if (conn.protocol == ProtocolType.webdav) {
-      final vfs = WebDavVfs(conn);
-      Navigator.push(
-        context,
-        CupertinoPageRoute(
-          builder: (_) => DirectoryBrowserScreen(
-            vfs: vfs,
-            initialPath: '/',
-            title: conn.name,
-          ),
-        ),
-      ).then((_) {
-        if (mounted && widget.isActive) _pingAllConnections();
-      });
+      await _openWebDav(conn);
     } else if (conn.protocol == ProtocolType.sftp) {
       final vfs = SftpVfs(conn);
       Navigator.push(
@@ -318,6 +309,70 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
         tone: AeroToastTone.warning,
       );
     }
+  }
+
+  Future<void> _openWebDav(NetworkConnection conn) async {
+    if (conn.usesHttps) {
+      final checked = await _checkCertificate(conn);
+      if (checked == null || !mounted) return;
+      conn = checked;
+    }
+    await Navigator.push(
+      context,
+      CupertinoPageRoute(
+        builder: (_) => DirectoryBrowserScreen(
+          vfs: WebDavVfs(conn),
+          initialPath: '/',
+          title: conn.name,
+        ),
+      ),
+    );
+    if (mounted && widget.isActive) _pingAllConnections();
+  }
+
+  /// Asks before a certificate is used that Android cannot verify. Null if the user declined.
+  Future<NetworkConnection?> _checkCertificate(NetworkConnection conn) async {
+    showCupertinoDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CupertinoActivityIndicator(radius: 16)),
+    );
+    var unknown = const <String>[];
+    try {
+      unknown = await TrustedCertificates.untrusted(conn.host, conn.port);
+    } catch (_) {
+      // Opening the folder fails as well, and shows the reason
+    }
+    if (!mounted) return null;
+    Navigator.pop(context);
+    if (unknown.every(conn.trustedCertificates.contains)) return conn;
+
+    final changed = conn.trustedCertificates.isNotEmpty;
+    final code = unknown.last.substring(0, 32).toUpperCase().replaceAllMapped(RegExp('.{4}'), (m) => '${m[0]} ').trim();
+    final trusted = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(changed ? 'The Certificate Has Changed' : 'Trust This Server?'),
+        content: Text(
+          '${changed ? '"${conn.name}" now shows a different certificate than the one you accepted. This happens when '
+                  'it is renewed, but also if another device pretends to be your server.' : 'This phone cannot verify the certificate of "${conn.name}". That is normal for a NAS at home. '
+                  'Only continue on a network you trust.'}'
+          '\n\nSHA-256 starts with\n$code',
+        ),
+        actions: [
+          CupertinoDialogAction(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          CupertinoDialogAction(
+            isDestructiveAction: changed,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Trust'),
+          ),
+        ],
+      ),
+    );
+    if (trusted != true) return null;
+    final updated = conn.trusting(unknown);
+    await SettingsService.instance.saveConnection(updated);
+    return updated;
   }
 
   void _showAddConnectionDialog({
@@ -699,9 +754,7 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
                                       ? ProtocolType.sftp
                                       : isWeb
                                           ? ProtocolType.webdav
-                                          : dev.serviceType.contains('FTP')
-                                              ? ProtocolType.ftp
-                                              : ProtocolType.smb,
+                                          : ProtocolType.smb,
                                   prefilledName: dev.hostname,
                                 );
                               },
@@ -751,6 +804,9 @@ class _NetworkConnectionSheetState extends State<_NetworkConnectionSheet> {
 
   late ProtocolType _selectedProtocol;
   late bool _isAnonymous;
+  late bool _useHttps;
+
+  static const _httpsPorts = {443, 5006};
   bool _obscurePassword = true;
   String? _validationError;
 
@@ -765,6 +821,7 @@ class _NetworkConnectionSheetState extends State<_NetworkConnectionSheet> {
       text: (widget.existing?.port ?? widget.prefilledPort ?? NetworkConnection.defaultPortFor(_selectedProtocol))
           .toString(),
     );
+    _useHttps = widget.existing?.usesHttps ?? _httpsPorts.contains(int.tryParse(_portController.text));
     _shareController = TextEditingController(
       text: widget.existing?.path.isNotEmpty == true ? widget.existing!.path : '',
     );
@@ -802,23 +859,41 @@ class _NetworkConnectionSheetState extends State<_NetworkConnectionSheet> {
     }
   }
 
+  /// Switches between the usual port pairs, and leaves any other port alone.
+  void _setHttps(bool value) {
+    const pairs = {80: 443, 5005: 5006};
+    final port = int.tryParse(_portController.text.trim());
+    final other = value
+        ? pairs[port]
+        : pairs.entries.where((e) => e.value == port).firstOrNull?.key;
+    setState(() {
+      _useHttps = value;
+      if (other != null) _portController.text = '$other';
+    });
+  }
+
   void _submit() {
     final host = _hostController.text.trim();
     if (host.isEmpty) {
       setState(() => _validationError = 'Enter a server IP address or hostname.');
       return;
     }
+    final port = int.tryParse(_portController.text.trim()) ?? NetworkConnection.defaultPortFor(_selectedProtocol);
+    final existing = widget.existing;
+    final sameServer = existing != null && existing.host == host && existing.port == port;
     final conn = NetworkConnection(
       id: widget.existing?.id ?? DateTime.now().millisecondsSinceEpoch.toString(),
       name: _nameController.text.trim().isNotEmpty ? _nameController.text.trim() : host,
       protocol: _selectedProtocol,
       host: host,
-      port: int.tryParse(_portController.text.trim()) ?? NetworkConnection.defaultPortFor(_selectedProtocol),
+      port: port,
       path: _shareController.text.trim(),
       username: _isAnonymous ? '' : _userController.text.trim(),
       password: _isAnonymous ? '' : _passController.text.trim(),
       isAnonymous: _isAnonymous,
       lastConnected: DateTime.now(),
+      https: _selectedProtocol == ProtocolType.webdav ? _useHttps : null,
+      trustedCertificates: sameServer ? existing.trustedCertificates : const [],
     );
     Navigator.pop(context, conn);
   }
@@ -978,13 +1053,16 @@ class _NetworkConnectionSheetState extends State<_NetworkConnectionSheet> {
                             ProtocolType.webdav:
                                 _segmentLabel('WebDAV', _selectedProtocol == ProtocolType.webdav, isDark),
                             ProtocolType.sftp: _segmentLabel('SFTP', _selectedProtocol == ProtocolType.sftp, isDark),
-                            ProtocolType.ftp: _segmentLabel('FTP', _selectedProtocol == ProtocolType.ftp, isDark),
+                            // FTP servers can't be opened. Only listed to edit one saved earlier
+                            if (widget.existing?.protocol == ProtocolType.ftp)
+                              ProtocolType.ftp: _segmentLabel('FTP', _selectedProtocol == ProtocolType.ftp, isDark),
                           },
                           onValueChanged: (val) {
                             if (val == null) return;
                             setState(() {
                               _selectedProtocol = val;
                               _portController.text = NetworkConnection.defaultPortFor(val).toString();
+                              _useHttps = val == ProtocolType.webdav;
                             });
                           },
                         ),
@@ -1052,6 +1130,11 @@ class _NetworkConnectionSheetState extends State<_NetworkConnectionSheet> {
                                     keyboardType: TextInputType.number,
                                     inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                                     isDark: isDark,
+                                    onChanged: (text) {
+                                      final port = int.tryParse(text);
+                                      if (_httpsPorts.contains(port)) setState(() => _useHttps = true);
+                                      if (port == 80 || port == 5005) setState(() => _useHttps = false);
+                                    },
                                   ),
                                 ),
                               ],
@@ -1061,6 +1144,25 @@ class _NetworkConnectionSheetState extends State<_NetworkConnectionSheet> {
                               Text(
                                 _validationError!,
                                 style: const TextStyle(color: AppleColors.systemRed, fontSize: 12),
+                              ),
+                            ],
+                            if (_selectedProtocol == ProtocolType.webdav) ...[
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      'Secure connection (HTTPS)',
+                                      style: TextStyle(color: primaryText, fontSize: 14.5),
+                                    ),
+                                  ),
+                                  CupertinoSwitch(
+                                    key: const ValueKey('webdav_https'),
+                                    value: _useHttps,
+                                    activeTrackColor: AppleColors.systemBlue,
+                                    onChanged: _setHttps,
+                                  ),
+                                ],
                               ),
                             ],
                             const SizedBox(height: 10),

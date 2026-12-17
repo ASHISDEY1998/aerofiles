@@ -3,8 +3,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../services/security/safe_vault_service.dart';
 import '../../theme/apple_theme.dart';
+import 'vault_recovery_dialogs.dart';
 
 enum VaultPinMode { setup, unlock, change }
+
+enum _PinResult { done, canceled, useRecoveryCode }
 
 class VaultPinDialog extends StatefulWidget {
   final VaultPinMode mode;
@@ -14,8 +17,43 @@ class VaultPinDialog extends StatefulWidget {
     required this.mode,
   });
 
+  /// Returns true once the vault is open, or its PIN changed. Also takes care of the recovery code:
+  /// asks for it if the vault needs it, and shows a new one after the setup.
   static Future<bool> show(BuildContext context, {VaultPinMode mode = VaultPinMode.unlock}) async {
-    final result = await showGeneralDialog<bool>(
+    final vault = SafeVaultService.instance;
+    if (mode != VaultPinMode.change && await vault.needsRecovery()) {
+      if (!context.mounted) return false;
+      final choice = await enterRecoveryCode(context, canStartOver: true);
+      if (choice == null) return false;
+      if (choice == VaultRecoveryChoice.startOver) {
+        await vault.startOver();
+      } else if (vault.hasPin) {
+        return true;
+      }
+      mode = VaultPinMode.setup;
+    }
+    if (!context.mounted) return false;
+
+    var result = await _showPin(context, mode);
+    if (result == _PinResult.useRecoveryCode && context.mounted) {
+      final choice = await enterRecoveryCode(context, canStartOver: false);
+      if (choice == null || !context.mounted) return false;
+      mode = VaultPinMode.setup;
+      result = await _showPin(context, mode);
+    }
+    if (result != _PinResult.done) {
+      // It may have been opened by a recovery code, but without a new PIN that does not count
+      if (mode == VaultPinMode.setup) vault.lock();
+      return false;
+    }
+    if (mode == VaultPinMode.setup && !vault.hasRecoveryCode && context.mounted) {
+      await showNewRecoveryCode(context);
+    }
+    return true;
+  }
+
+  static Future<_PinResult> _showPin(BuildContext context, VaultPinMode mode) async {
+    final result = await showGeneralDialog<_PinResult>(
       context: context,
       barrierDismissible: mode == VaultPinMode.unlock,
       barrierLabel: 'Safe Vault',
@@ -34,7 +72,7 @@ class VaultPinDialog extends StatefulWidget {
         );
       },
     );
-    return result ?? false;
+    return result ?? _PinResult.canceled;
   }
 
   @override
@@ -80,7 +118,7 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
     final success = await _vaultService.authenticateBiometrics();
     if (success && mounted) {
       HapticFeedback.mediumImpact();
-      Navigator.of(context).pop(true);
+      Navigator.of(context).pop(_PinResult.done);
     }
   }
 
@@ -115,13 +153,22 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
     });
   }
 
+  String _pinError(String wrongPin) {
+    final wait = _vaultService.pinWait;
+    if (wait == Duration.zero) return wrongPin;
+    final seconds = wait.inSeconds + 1;
+    return 'Too many wrong PINs. Try again in ${seconds < 60 ? '$seconds s' : '${(seconds / 60).ceil()} min'}';
+  }
+
   Future<void> _processInput(String pin) async {
     if (widget.mode == VaultPinMode.unlock) {
-      if (_vaultService.verifyPin(pin)) {
+      final ok = await _vaultService.verifyPin(pin);
+      if (!mounted) return;
+      if (ok) {
         HapticFeedback.mediumImpact();
-        Navigator.of(context).pop(true);
+        Navigator.of(context).pop(_PinResult.done);
       } else {
-        _shakeAndReset(error: 'Incorrect Vault PIN');
+        _shakeAndReset(error: _pinError('Incorrect Vault PIN'));
       }
     } else if (widget.mode == VaultPinMode.setup) {
       if (_stage == 0) {
@@ -135,7 +182,7 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
           final ok = await _vaultService.setVaultPin(pin);
           if (ok && mounted) {
             HapticFeedback.mediumImpact();
-            Navigator.of(context).pop(true);
+            Navigator.of(context).pop(_PinResult.done);
           } else {
             _shakeAndReset(error: 'Failed to save PIN. Try again.');
           }
@@ -149,13 +196,15 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
       }
     } else if (widget.mode == VaultPinMode.change) {
       if (_stage == 0) {
-        if (_vaultService.verifyPin(pin)) {
+        final ok = await _vaultService.verifyPin(pin);
+        if (!mounted) return;
+        if (ok) {
           setState(() {
             _stage = 1;
             _currentInput = '';
           });
         } else {
-          _shakeAndReset(error: 'Current PIN is incorrect');
+          _shakeAndReset(error: _pinError('Current PIN is incorrect'));
         }
       } else if (_stage == 1) {
         _stagedNewPin = pin;
@@ -168,7 +217,7 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
           final ok = await _vaultService.setVaultPin(pin);
           if (ok && mounted) {
             HapticFeedback.mediumImpact();
-            Navigator.of(context).pop(true);
+            Navigator.of(context).pop(_PinResult.done);
           } else {
             _shakeAndReset(error: 'Failed to update PIN');
           }
@@ -260,7 +309,7 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
                           color: AppleColors.textTertiary,
                           size: 26,
                         ),
-                        onPressed: () => Navigator.of(context).pop(false),
+                        onPressed: () => Navigator.of(context).pop(_PinResult.canceled),
                       ),
                     ],
                   ),
@@ -353,6 +402,11 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
 
                   // Keypad
                   _buildKeypad(),
+                  if (widget.mode == VaultPinMode.unlock && _vaultService.hasRecoveryCode)
+                    CupertinoButton(
+                      onPressed: () => Navigator.of(context).pop(_PinResult.useRecoveryCode),
+                      child: const Text('Forgot PIN? Use recovery code', style: TextStyle(fontSize: 14)),
+                    ),
                 ],
               ),
             ),

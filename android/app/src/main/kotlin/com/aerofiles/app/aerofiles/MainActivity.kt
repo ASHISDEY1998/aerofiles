@@ -620,6 +620,16 @@ class MainActivity : FlutterFragmentActivity() {
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "protectSecret", "revealSecret" -> {
+                    val value = call.argument<String>("value").orEmpty()
+                    try {
+                        result.success(
+                            if (call.method == "protectSecret") SecretStore.protect(value) else SecretStore.reveal(value)
+                        )
+                    } catch (e: Exception) {
+                        result.error("KEYSTORE", e.javaClass.simpleName, null)
+                    }
+                }
                 "setNativeDiagnostics" -> {
                     NativeDiagnostics.configure(call.argument<String>("logPath"))
                     NativeDiagnostics.hookSurfaces(this)

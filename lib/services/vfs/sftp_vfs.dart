@@ -8,6 +8,7 @@ import '../../models/network_connection.dart';
 import '../../models/vfs_node.dart';
 import '../log_service.dart';
 import 'transfer_cursor.dart';
+import 'folder_error.dart';
 import 'vfs_provider.dart';
 
 class SftpVfs with NetworkTransfers implements VfsProvider {
@@ -47,12 +48,26 @@ class SftpVfs with NetworkTransfers implements VfsProvider {
     return _sftp!;
   }
 
+  /// Connects again and retries once if an existing connection turns out to be dead.
+  Future<List<SftpName>> _readFolder(String path) async {
+    final reused = _sftp != null;
+    try {
+      final sftp = await _getSftp();
+      return await sftp.listdir(path).timeout(const Duration(seconds: 30));
+    } on SftpStatusError {
+      rethrow; // The server answered, so the connection is fine
+    } catch (_) {
+      resetConnection();
+      if (!reused) rethrow;
+      return _readFolder(path);
+    }
+  }
+
   @override
   Future<List<VfsNode>> listDirectory(String path) async {
     final List<VfsNode> nodes = [];
     try {
-      final sftp = await _getSftp();
-      final items = await sftp.listdir(path);
+      final items = await _readFolder(path);
 
       for (final item in items) {
         final name = item.filename;
@@ -76,7 +91,10 @@ class SftpVfs with NetworkTransfers implements VfsProvider {
         if (!a.isDirectory && b.isDirectory) return 1;
         return a.name.toLowerCase().compareTo(b.name.toLowerCase());
       });
-    } catch (_) {}
+    } catch (e) {
+      LogService.instance.warn('SFTP_VFS', 'Failed to list $path: $e');
+      throw FolderException.from(e, connection.name);
+    }
 
     return nodes;
   }

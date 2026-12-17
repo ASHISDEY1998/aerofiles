@@ -5,12 +5,14 @@ import 'package:open_filex/open_filex.dart';
 import '../../models/vfs_node.dart';
 import '../../services/log_service.dart';
 import '../../services/security/safe_vault_service.dart';
+import '../../services/security/vault_item_vfs.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../player/image_viewer_screen.dart';
 import '../player/universal_audio_player_screen.dart';
 import '../player/universal_video_player_screen.dart';
 import 'vault_pin_dialog.dart';
+import 'vault_recovery_dialogs.dart';
 
 class SafeVaultScreen extends StatefulWidget {
   const SafeVaultScreen({super.key});
@@ -69,6 +71,7 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
 
     if (mounted) {
       setState(() {});
+      if (_vaultService.shouldOfferRecoveryCode) await showNewRecoveryCode(context);
     }
   }
 
@@ -88,17 +91,26 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
 
     setState(() {
       _isLoading = true;
-      _statusMessage = 'Decrypting ${item.fileName}...';
+      _statusMessage = 'Decrypting ${item.displayName}...';
     });
 
     try {
       final file = await _vaultService.getDecryptedPreviewFile(item);
       if (file == null || !await file.exists()) {
-        _showToast('Failed to decrypt file');
+        _showToast('Could not open the file. It may be locked with an earlier PIN');
         return;
       }
 
       if (!mounted) return;
+
+      final vNode = VfsNode(
+        path: file.path,
+        name: item.fileName,
+        size: item.size,
+        modified: item.dateAdded,
+        isDirectory: false,
+      );
+      final vaultVfs = VaultItemVfs(item);
 
       if (item.isVideo) {
         await Navigator.push(
@@ -107,23 +119,19 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
             builder: (_) => UniversalVideoPlayerScreen(
               title: item.fileName,
               playbackUri: file.path,
+              playlist: [vNode],
+              vfs: vaultVfs,
             ),
           ),
         );
       } else if (item.isImage) {
-        final vNode = VfsNode(
-          path: file.path,
-          name: item.fileName,
-          size: item.size,
-          modified: item.dateAdded,
-          isDirectory: false,
-        );
         final deleted = await Navigator.push<bool>(
           context,
           CupertinoPageRoute(
             builder: (_) => ImageViewerScreen(
               images: [vNode],
               initialIndex: 0,
+              vfs: vaultVfs,
             ),
           ),
         );
@@ -131,19 +139,13 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
           setState(() {});
         }
       } else if (item.isAudio) {
-        final vNode = VfsNode(
-          path: file.path,
-          name: item.fileName,
-          size: item.size,
-          modified: item.dateAdded,
-          isDirectory: false,
-        );
         final deleted = await Navigator.push<bool>(
           context,
           CupertinoPageRoute(
             builder: (_) => UniversalAudioPlayerScreen(
               playlist: [vNode],
               initialIndex: 0,
+              vfs: vaultVfs,
             ),
           ),
         );
@@ -225,7 +227,44 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
       _statusMessage = 'Restoring and decrypting files...';
     });
 
-    final success = await _vaultService.restoreFromVault(items);
+    var result = await _vaultService.restoreFromVault(items);
+    var restored = result.restored.length;
+    var problem = result.otherKey.isNotEmpty
+        ? '${result.otherKey.length} could not be unlocked with this PIN'
+        : result.failed.isNotEmpty
+            ? '${result.failed.length} could not be restored'
+            : null;
+
+    if (result.unverified.isNotEmpty && mounted) {
+      final count = result.unverified.length;
+      final anyway = await showCupertinoDialog<bool>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('Restore Anyway?'),
+          content: Text(
+            '$count ${count == 1 ? "file does" : "files do"} not look readable. The vault PIN may have been changed after adding ${count == 1 ? "it" : "them"}. If you restore anyway, the vault copy is kept.',
+          ),
+          actions: [
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Leave in Vault'),
+            ),
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Restore Anyway'),
+            ),
+          ],
+        ),
+      );
+      if (anyway == true) {
+        result = await _vaultService.restoreFromVault(result.unverified, keepCopies: true);
+        restored += result.restored.length;
+        if (result.failed.isNotEmpty) problem ??= '${result.failed.length} could not be restored';
+      } else {
+        problem ??= '$count left in the vault';
+      }
+    }
 
     if (mounted) {
       setState(() {
@@ -234,12 +273,10 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
         _selectedIds.clear();
         _isSelectionMode = false;
       });
-
-      if (success) {
-        _showToast('Restored ${items.length} ${items.length == 1 ? "file" : "files"}');
-      } else {
-        _showToast('Some files could not be restored');
-      }
+      _showToast([
+        if (restored > 0 || problem == null) 'Restored $restored ${restored == 1 ? "file" : "files"}',
+        ?problem,
+      ].join(', '));
     }
   }
 
@@ -272,7 +309,7 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
       _statusMessage = 'Permanently deleting...';
     });
 
-    await _vaultService.deletePermanently(items);
+    final ok = await _vaultService.deletePermanently(items);
 
     if (mounted) {
       setState(() {
@@ -281,7 +318,7 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
         _selectedIds.clear();
         _isSelectionMode = false;
       });
-      _showToast('Permanently deleted');
+      _showToast(ok ? 'Permanently deleted' : 'Some files could not be removed');
     }
   }
 
@@ -290,12 +327,12 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
       context: context,
       builder: (ctx) => CupertinoActionSheet(
         title: Text(
-          item.fileName,
+          item.displayName,
           style: const TextStyle(fontWeight: FontWeight.w600),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
-        message: Text('Original: ${item.originalPath}'),
+        message: Text(item.isLocked ? 'From an earlier vault' : 'Original: ${item.originalPath}'),
         actions: [
           CupertinoActionSheetAction(
             onPressed: () {
@@ -651,7 +688,7 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          item.fileName,
+                          item.displayName,
                           style: const TextStyle(
                             color: AppleColors.textPrimary,
                             fontSize: 15,

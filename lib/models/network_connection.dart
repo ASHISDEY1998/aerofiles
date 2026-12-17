@@ -20,6 +20,14 @@ class NetworkConnection {
   final bool isAnonymous;
   final DateTime lastConnected;
 
+  /// WebDAV only. Null for connections saved before it could be chosen.
+  final bool? https;
+
+  /// SHA-256 of certificates the user accepted although Android cannot verify them.
+  final List<String> trustedCertificates;
+
+  bool get usesHttps => https ?? port == 443;
+
   const NetworkConnection({
     required this.id,
     required this.name,
@@ -31,7 +39,12 @@ class NetworkConnection {
     this.password = '',
     this.isAnonymous = false,
     required this.lastConnected,
+    this.https,
+    this.trustedCertificates = const [],
   });
+
+  NetworkConnection trusting(List<String> certificates) =>
+      NetworkConnection.fromJson({...toJson(), 'trustedCertificates': certificates});
 
   String get protocolName {
     switch (protocol) {
@@ -90,6 +103,8 @@ class NetworkConnection {
       'password': password,
       'isAnonymous': isAnonymous,
       'lastConnected': lastConnected.toIso8601String(),
+      'https': ?https,
+      if (trustedCertificates.isNotEmpty) 'trustedCertificates': trustedCertificates,
     };
   }
 
@@ -105,6 +120,8 @@ class NetworkConnection {
       password: json['password'] as String? ?? '',
       isAnonymous: json['isAnonymous'] as bool? ?? false,
       lastConnected: DateTime.parse(json['lastConnected'] as String),
+      https: json['https'] as bool?,
+      trustedCertificates: (json['trustedCertificates'] as List?)?.cast<String>() ?? const [],
     );
   }
 }

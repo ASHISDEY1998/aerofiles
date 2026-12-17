@@ -34,7 +34,7 @@ class LanScannerService {
   /// Scans the local network for active file sharing and storage servers.
   Future<List<DiscoveredDevice>> scanLocalNetwork({
     void Function(double progress)? onProgress,
-    int hostRange = 100, // Scan top 100 subnet addresses for optimal speed
+    int hostRange = 254,
   }) async {
     final List<DiscoveredDevice> discovered = [];
 
@@ -50,8 +50,8 @@ class LanScannerService {
     final totalHosts = hostRange;
     int completed = 0;
 
-    // Scan in concurrent batches of 20 to protect Android socket descriptor limits
-    const batchSize = 20;
+    // In batches, to protect Android socket descriptor limits (each host takes one socket per port)
+    const batchSize = 32;
     for (int batchStart = 1; batchStart <= totalHosts; batchStart += batchSize) {
       final batchEnd = (batchStart + batchSize - 1).clamp(1, totalHosts);
       final batchFutures = <Future<void>>[];
@@ -79,29 +79,15 @@ class LanScannerService {
     return discovered;
   }
 
-  /// Probes standard network storage ports on a host: SMB (445), SFTP (22), Synology/WebDAV (5000, 8080, 80), FTP (21).
+  /// Probes the storage services the app can open, all at once, and returns the first in this order.
   Future<DiscoveredDevice?> _probeHost(String ip) async {
-    // 1. Check SMB (Port 445)
-    final smbDevice = await _testPort(ip, 445, 'SMB (Windows/NAS/Samba)', 'SMB');
-    if (smbDevice != null) return smbDevice;
-
-    // 2. Check SFTP / SSH (Port 22)
-    final sftpDevice = await _testPort(ip, 22, 'SFTP (Linux / SSH Storage)', 'SFTP');
-    if (sftpDevice != null) return sftpDevice;
-
-    // 3. Check Synology DSM / WebDAV (Port 5000)
-    final synoDevice = await _testPort(ip, 5000, 'Synology NAS / WebDAV', 'WebDAV');
-    if (synoDevice != null) return synoDevice;
-
-    // 4. Check WebDAV / HTTP (Port 80)
-    final webDevice = await _testPort(ip, 80, 'WebDAV / HTTP Server', 'WebDAV / HTTP');
-    if (webDevice != null) return webDevice;
-
-    // 5. Check FTP (Port 21)
-    final ftpDevice = await _testPort(ip, 21, 'FTP Server', 'FTP');
-    if (ftpDevice != null) return ftpDevice;
-
-    return null;
+    final found = await Future.wait([
+      _testPort(ip, 445, 'SMB (Windows/NAS/Samba)', 'SMB'),
+      _testPort(ip, 22, 'SFTP (Linux / SSH Storage)', 'SFTP'),
+      _testPort(ip, 5000, 'Synology NAS / WebDAV', 'WebDAV'),
+      _testPort(ip, 80, 'WebDAV / HTTP Server', 'WebDAV / HTTP'),
+    ]);
+    return found.nonNulls.firstOrNull;
   }
 
   Future<DiscoveredDevice?> _testPort(String ip, int port, String description, String serviceType) async {

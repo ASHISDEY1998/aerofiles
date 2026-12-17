@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +9,8 @@ import 'package:permission_handler/permission_handler.dart';
 import '../models/vfs_node.dart';
 import '../services/app_update_service.dart';
 import '../services/recycle_bin_service.dart';
+import '../services/security/safe_vault_service.dart';
+import '../services/settings_service.dart';
 import '../services/security/biometric_service.dart';
 import '../services/usb_service.dart';
 import '../services/vfs/local_vfs.dart';
@@ -44,9 +47,8 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Future<void> _initApp() async {
-    _recycleBinService = RecycleBinService();
-    await _recycleBinService.init();
-
+    // The whole app must use the same bin, or the copies overwrite each other's list
+    _recycleBinService = RecycleBinService.instance;
     _localVfs = LocalVfs(recycleBinService: _recycleBinService);
 
     UsbService.instance.onUsbDriveOpenRequested = (drive) async {
@@ -141,6 +143,15 @@ class _HomeShellState extends State<HomeShell> {
       }
     } catch (_) {}
 
+    // Only now, because the bin and the vault list on shared storage need the permission
+    await _recycleBinService.init();
+    await SafeVaultService.instance.init();
+    if (SettingsService.instance.autoEmptyTrash) {
+      unawaited(
+        SettingsService.instance.autoEmptySince().then((since) => _recycleBinService.deleteExpired(since: since)),
+      );
+    }
+
     if (mounted) {
       setState(() => _ready = true);
 
@@ -214,9 +225,9 @@ class _HomeShellState extends State<HomeShell> {
                       FutureBuilder<PackageInfo>(
                         future: PackageInfo.fromPlatform(),
                         builder: (context, snapshot) {
-                          final version = snapshot.data?.version ?? '2.2.2';
+                          final version = snapshot.data?.version;
                           return Text(
-                            'v$version Pro',
+                            version == null ? '' : 'v$version Pro',
                             style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w500,

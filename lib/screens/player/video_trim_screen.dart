@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import '../../models/vfs_node.dart';
+import '../../services/settings_service.dart';
 import '../../services/media/video_editor_service.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
@@ -139,7 +140,11 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
       context: context,
       builder: (ctx) => CupertinoActionSheet(
         title: const Text('Save Trimmed Video'),
-        message: const Text('Choose whether to save as a new file or replace the original.'),
+        message: Text(
+          SettingsService.instance.deleteBehavior == DeleteBehavior.permanent
+              ? 'Choose whether to save as a new file or replace the original. A replaced original is gone for good.'
+              : 'Choose whether to save as a new file or replace the original. A replaced original goes to the Recycle Bin.',
+        ),
         actions: [
           CupertinoActionSheetAction(
             onPressed: () => Navigator.pop(ctx, VideoSaveOption.keepOriginal),

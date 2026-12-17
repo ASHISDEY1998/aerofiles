@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import '../../models/network_connection.dart';
 import '../../models/vfs_node.dart';
 import '../log_service.dart';
+import 'folder_error.dart';
 import 'transfer_cursor.dart';
 import 'vfs_provider.dart';
 
@@ -218,6 +219,19 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
     }
   }
 
+  /// Connects again and retries once if an existing connection turns out to be dead.
+  Future<List<Smb2DirEntry>> _readFolder(String shareName, String subPath) async {
+    final reused = _activePools.containsKey(shareName);
+    try {
+      return await (await _getPoolForShare(shareName)).listDirectory(subPath);
+    } on Smb2Exception catch (e) {
+      if (!e.isConnectionError) rethrow;
+      resetConnection();
+      if (!reused) rethrow;
+      return _readFolder(shareName, subPath);
+    }
+  }
+
   @override
   Future<List<VfsNode>> listDirectory(String path) async {
     await connect();
@@ -266,8 +280,7 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
 
     final List<VfsNode> nodes = [];
     try {
-      final pool = await _getPoolForShare(shareName);
-      final list = await pool.listDirectory(subPath);
+      final list = await _readFolder(shareName, subPath);
 
       for (final item in list) {
         if (item.name == '.' || item.name == '..') continue;
@@ -293,7 +306,9 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
         if (!a.isDirectory && b.isDirectory) return 1;
         return a.name.toLowerCase().compareTo(b.name.toLowerCase());
       });
-    } catch (_) {
+    } catch (e) {
+      LogService.instance.warn('SMB_VFS', 'Failed to list $path: $e');
+      throw FolderException.from(e, connection.name);
     }
 
     return nodes;

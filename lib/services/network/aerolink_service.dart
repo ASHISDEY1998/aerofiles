@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -83,8 +84,8 @@ class AeroLinkService {
       } catch (_) {}
     }
 
-    // Default shared folder if none configured
-    if (_sharedFolders.isEmpty) {
+    // Default shared folder, on the first start only: removing it must last
+    if (sharesJson.isEmpty) {
       final commonPaths = ['/storage/emulated/0/Movies', '/storage/emulated/0/Download'];
       for (final cp in commonPaths) {
         if (Directory(cp).existsSync()) {
@@ -150,15 +151,36 @@ class AeroLinkService {
   }
 
   Future<void> regeneratePin() async {
-    _pairingPin = _generatePin();
-    await _prefs.setString('aerolink_pairing_pin', _pairingPin);
+    await _changePin(_generatePin());
   }
+
+  /// Devices paired with the old PIN lose access and have to pair again.
+  Future<void> _changePin(String pin) async {
+    if (pin == _pairingPin) return;
+    _pairingPin = pin;
+    _wrongPins = 0;
+    _pairingLockedUntil = null;
+    _pairedClients.clear();
+    await _prefs.setString('aerolink_pairing_pin', _pairingPin);
+    await _savePairedClients();
+  }
+
+  Future<void> _savePairedClients() =>
+      _prefs.setString('aerolink_paired_clients_json', jsonEncode(_pairedClients));
+
+  // Wrong PINs since the last successful pairing, from any device: addresses are easy to change
+  int _wrongPins = 0;
+  DateTime? _pairingLockedUntil;
+
+  /// How long pairing stays off after that many wrong PINs.
+  @visibleForTesting
+  static Duration pairingLock(int wrongPins) =>
+      wrongPins < 5 ? Duration.zero : Duration(minutes: 1 << min(wrongPins - 5, 6));
 
   Future<bool> setPairingPin(String newPin) async {
     final clean = newPin.trim();
     if (clean.length == 6 && int.tryParse(clean) != null) {
-      _pairingPin = clean;
-      await _prefs.setString('aerolink_pairing_pin', _pairingPin);
+      await _changePin(clean);
       return true;
     }
     return false;
@@ -201,7 +223,7 @@ class AeroLinkService {
 
     try {
       _server = await HttpServer.bind(InternetAddress.anyIPv4, defaultServerPort);
-      _server!.listen(_handleHttpRequest);
+      _server!.listen(handleHttpRequest);
       isSharingActive.value = true;
 
       // Start periodic UDP beacon
@@ -232,7 +254,45 @@ class AeroLinkService {
 
   // --- HTTP Request Handler ---
 
-  Future<void> _handleHttpRequest(HttpRequest request) async {
+  static Future<List<Map<String, dynamic>>> _listFolder(String path, String sharePath) => Isolate.run(() {
+        final items = <Map<String, dynamic>>[];
+        for (final e in Directory(path).listSync(followLinks: false)) {
+          final name = p.basename(e.path);
+          if (name.startsWith('.')) continue; // exclude hidden
+          try {
+            final stat = e.statSync();
+            items.add({
+              'name': name,
+              'path': p.relative(e.path, from: sharePath),
+              'size': stat.size,
+              'isDirectory': e is Directory,
+              'modified': stat.modified.toIso8601String(),
+            });
+          } catch (_) {}
+        }
+        return items;
+      });
+
+  /// The shared file or folder at [relPath], or null if it does not exist, is hidden, or lies outside
+  /// of what is shared, also by way of a link.
+  static Future<String?> _resolveInShare(AeroLinkShare share, String relPath) async {
+    try {
+      final root = await File(share.localPath).resolveSymbolicLinks();
+      if (share.isFile || await FileSystemEntity.isFile(root)) return root;
+      final target = p.normalize(p.join(share.localPath, relPath));
+      if (!p.equals(share.localPath, target)) {
+        if (!p.isWithin(share.localPath, target)) return null;
+        if (p.split(p.relative(target, from: share.localPath)).any((part) => part.startsWith('.'))) return null;
+      }
+      final real = await File(target).resolveSymbolicLinks();
+      return p.equals(root, real) || p.isWithin(root, real) ? real : null;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  @visibleForTesting
+  Future<void> handleHttpRequest(HttpRequest request) async {
     final path = request.uri.path;
     final res = request.response;
     res.headers.set('Access-Control-Allow-Origin', '*');
@@ -268,10 +328,20 @@ class AeroLinkService {
         final clientDeviceId = (data['clientDeviceId'] as String?) ?? '';
         final clientDeviceName = (data['clientDeviceName'] as String?) ?? 'Remote Device';
 
+        final wait = _pairingLockedUntil?.difference(DateTime.now()) ?? Duration.zero;
+        if (wait > Duration.zero) {
+          res.statusCode = HttpStatus.tooManyRequests;
+          res.headers.contentType = ContentType.json;
+          res.write(jsonEncode({'success': false, 'error': 'Too many wrong PINs', 'waitSeconds': wait.inSeconds + 1}));
+          await res.close();
+          return;
+        }
+
         if (pin == _pairingPin) {
+          _wrongPins = 0;
           final token = _generateUuid();
           _pairedClients[clientDeviceId] = token;
-          await _prefs.setString('aerolink_paired_clients_json', jsonEncode(_pairedClients));
+          await _savePairedClients();
           LogService.instance.info('AEROLINK', 'Successfully paired client: $clientDeviceName ($clientDeviceId)');
 
           res.headers.contentType = ContentType.json;
@@ -279,6 +349,12 @@ class AeroLinkService {
           await res.close();
           return;
         } else {
+          _wrongPins++;
+          final lock = pairingLock(_wrongPins);
+          if (lock > Duration.zero) {
+            _pairingLockedUntil = DateTime.now().add(lock);
+            LogService.instance.warn('AEROLINK', 'Pairing is off for ${lock.inMinutes} min after $_wrongPins wrong PINs');
+          }
           res.statusCode = HttpStatus.unauthorized;
           res.headers.contentType = ContentType.json;
           res.write(jsonEncode({'success': false, 'error': 'Invalid Pairing PIN'}));
@@ -359,31 +435,16 @@ class AeroLinkService {
           return;
         }
 
+        final realPath = await _resolveInShare(share, subpath);
         final targetDir = Directory(p.normalize(p.join(share.localPath, subpath)));
-        if (!targetDir.path.startsWith(share.localPath) || !targetDir.existsSync()) {
+        if (realPath == null || !targetDir.existsSync()) {
           res.statusCode = HttpStatus.notFound;
           res.write(jsonEncode({'error': 'Directory not found'}));
           await res.close();
           return;
         }
 
-        final items = <Map<String, dynamic>>[];
-        final entities = targetDir.listSync(followLinks: false);
-        for (final e in entities) {
-          try {
-            final stat = e.statSync();
-            final name = p.basename(e.path);
-            if (name.startsWith('.')) continue; // exclude hidden
-            final relPath = p.relative(e.path, from: share.localPath);
-            items.add({
-              'name': name,
-              'path': relPath,
-              'size': stat.size,
-              'isDirectory': e is Directory,
-              'modified': stat.modified.toIso8601String(),
-            });
-          } catch (_) {}
-        }
+        final items = await _listFolder(targetDir.path, share.localPath);
 
         res.headers.contentType = ContentType.json;
         res.write(jsonEncode(items));
@@ -401,12 +462,10 @@ class AeroLinkService {
           orElse: () => throw Exception('Share not found'),
         );
 
-        final isFile = share.isFile || File(share.localPath).existsSync();
-        final targetFile = isFile
-            ? File(share.localPath)
-            : File(p.normalize(p.join(share.localPath, relPath)));
+        final realPath = await _resolveInShare(share, relPath);
+        final targetFile = File(realPath ?? '');
 
-        if (!targetFile.existsSync()) {
+        if (realPath == null || !targetFile.existsSync()) {
           res.statusCode = HttpStatus.notFound;
           await res.close();
           return;
@@ -451,8 +510,9 @@ class AeroLinkService {
         final relPath = request.uri.queryParameters['path'] ?? '';
 
         final share = _sharedFolders.firstWhere((s) => s.id == shareId || s.name == shareId);
-        final targetFile = File(p.normalize(p.join(share.localPath, relPath)));
-        if (!targetFile.existsSync()) {
+        final realPath = await _resolveInShare(share, relPath);
+        final targetFile = File(realPath ?? '');
+        if (realPath == null || !targetFile.existsSync()) {
           res.statusCode = HttpStatus.notFound;
           await res.close();
           return;
@@ -866,7 +926,8 @@ class AeroLinkService {
 
   // --- Client Pairing Action ---
 
-  Future<bool> pairWithDevice(AeroLinkDevice device, String pin) async {
+  /// Returns null if it worked, otherwise what went wrong.
+  Future<String?> pairWithDevice(AeroLinkDevice device, String pin) async {
     try {
       final client = HttpClient();
       client.connectionTimeout = const Duration(seconds: 4);
@@ -893,20 +954,28 @@ class AeroLinkService {
           nearbyDevices.value = list;
           _saveKnownDevices();
           client.close();
-          return true;
+          return null;
         }
       }
+      if (res.statusCode == HttpStatus.tooManyRequests) {
+        final json = jsonDecode(await utf8.decodeStream(res)) as Map<String, dynamic>;
+        final minutes = (((json['waitSeconds'] as num?) ?? 60) / 60).ceil();
+        client.close();
+        return 'Too many wrong PINs. Try again in $minutes min.';
+      }
       client.close();
-      return false;
+      return res.statusCode == HttpStatus.unauthorized ? 'Wrong PIN' : 'Pairing failed (error ${res.statusCode})';
     } catch (e) {
       LogService.instance.warn('AEROLINK', 'Pairing failed: $e');
-      return false;
+      return 'Could not reach ${device.deviceName}. Check the Wi-Fi connection.';
     }
   }
 
   void unpairDevice(String deviceId) {
     _remoteAuthTokens.remove(deviceId);
     _prefs.setString('aerolink_remote_tokens_json', jsonEncode(_remoteAuthTokens));
+    // And the other way round: it may no longer open what this phone shares
+    if (_pairedClients.remove(deviceId) != null) _savePairedClients();
     final list = List<AeroLinkDevice>.from(nearbyDevices.value);
     final dev = list.where((d) => d.deviceId == deviceId).firstOrNull;
     if (dev != null) dev.authToken = null;
@@ -917,6 +986,8 @@ class AeroLinkService {
   void forgetDevice(String deviceId) {
     _remoteAuthTokens.remove(deviceId);
     _prefs.setString('aerolink_remote_tokens_json', jsonEncode(_remoteAuthTokens));
+    // And the other way round: it may no longer open what this phone shares
+    if (_pairedClients.remove(deviceId) != null) _savePairedClients();
     final list = List<AeroLinkDevice>.from(nearbyDevices.value);
     list.removeWhere((d) => d.deviceId == deviceId);
     nearbyDevices.value = list;

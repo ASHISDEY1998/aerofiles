@@ -18,6 +18,7 @@ import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../security/safe_vault_screen.dart';
 import '../security/vault_pin_dialog.dart';
+import '../security/vault_recovery_dialogs.dart';
 import 'legal_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -524,7 +525,9 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       _buildRowItem(
                         icon: _buildSquircleIcon(CupertinoIcons.shield_lefthalf_fill, AppleColors.systemIndigo),
                         title: 'Safe Vault (AES-256)',
-                        subtitle: 'Hardware encrypted folder hidden from gallery and files',
+                        subtitle: SafeVaultService.instance.hasEarlierVault
+                            ? 'A vault from before was found. Turn on to open it'
+                            : 'Encrypted folder hidden from gallery and files',
                         trailing: CupertinoSwitch(
                           value: SafeVaultService.instance.isVaultEnabled,
                           activeTrackColor: AppleColors.systemIndigo,
@@ -603,7 +606,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                         _buildRowItem(
                           icon: _buildSquircleIcon(CupertinoIcons.pencil_circle_fill, AppleColors.systemOrange),
                           title: 'Change Vault PIN',
-                          subtitle: 'Update your custom Safe Vault password',
+                          subtitle: 'Your files stay readable',
                           trailing: const Icon(CupertinoIcons.chevron_right, size: 14, color: AppleColors.textTertiary),
                           onTap: () async {
                             final changed = await VaultPinDialog.show(
@@ -619,6 +622,16 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                               );
                             }
                           },
+                          isDark: isDark,
+                        ),
+                        _buildRowItem(
+                          icon: _buildSquircleIcon(CupertinoIcons.lock_rotation, AppleColors.systemBlue),
+                          title: 'Recovery Code',
+                          subtitle: SafeVaultService.instance.hasRecoveryCode
+                              ? 'Set up. Tap to replace it with a new one'
+                              : 'Not set up. Vault files are lost if you uninstall',
+                          trailing: const Icon(CupertinoIcons.chevron_right, size: 14, color: AppleColors.textTertiary),
+                          onTap: _handleRecoveryCode,
                           isDark: isDark,
                         ),
                         _buildRowItem(
@@ -796,11 +809,13 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                         icon: _buildSquircleIcon(CupertinoIcons.checkmark_seal_fill, AppleColors.systemTeal),
                         title: 'Open Source Licenses',
                         trailing: const Icon(CupertinoIcons.chevron_right, size: 14, color: AppleColors.textTertiary),
-                        onTap: () {
+                        onTap: () async {
+                          final info = await PackageInfo.fromPlatform();
+                          if (!context.mounted) return;
                           showLicensePage(
                             context: context,
                             applicationName: 'AeroFiles',
-                            applicationVersion: '2.2.2',
+                            applicationVersion: info.version,
                           );
                         },
                         isDark: isDark,
@@ -1136,6 +1151,25 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   }
 
   Future<void> _handleUploadLogCloud() async {
+    final confirmed = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('Upload Log to a Public Page?'),
+        content: const Text(
+          'The log contains names of your files and folders and addresses in your network. '
+          'It goes to dpaste.org for 30 days, where anyone with the link can read it.',
+        ),
+        actions: [
+          CupertinoDialogAction(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Upload'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     setState(() => _isUploadingLog = true);
     final url = await _logService.uploadLogCloud();
     if (!mounted) return;
@@ -1198,6 +1232,21 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
         context,
         message: 'Failed to upload logs. Check your network or try "Share File".',
         tone: AeroToastTone.error,
+      );
+    }
+  }
+
+  Future<void> _handleRecoveryCode() async {
+    final hadCode = SafeVaultService.instance.hasRecoveryCode;
+    if (!await VaultPinDialog.show(context, mode: VaultPinMode.unlock) || !mounted) return;
+    final saved = await showNewRecoveryCode(context);
+    if (!mounted) return;
+    setState(() {});
+    if (saved) {
+      AeroToast.show(
+        context,
+        message: hadCode ? 'New recovery code set. The old one no longer works.' : 'Recovery code set up',
+        tone: AeroToastTone.success,
       );
     }
   }

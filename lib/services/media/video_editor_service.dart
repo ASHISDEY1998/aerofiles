@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
@@ -160,20 +161,7 @@ class VideoEditorService {
 
       if (isReplacing) {
         final tempRenderedFile = File(renderedPath);
-        if (await tempRenderedFile.exists()) {
-          final originalFile = File(targetOutputPath);
-          if (await originalFile.exists()) {
-            await originalFile.delete();
-          }
-          try {
-            await tempRenderedFile.rename(targetOutputPath);
-          } catch (_) {
-            await tempRenderedFile.copy(targetOutputPath);
-            try {
-              await tempRenderedFile.delete();
-            } catch (_) {}
-          }
-        }
+        await _replaceOriginal(tempRenderedFile, targetOutputPath);
       }
 
       // Always update Android MediaStore so folders, gallery and media library update immediately
@@ -244,22 +232,10 @@ class VideoEditorService {
         final tempRenderedFile = File(renderedPath);
         if (await tempRenderedFile.exists()) {
           // Replace first file with merged result
-          final firstFile = File(finalOutputPath);
-          if (await firstFile.exists()) {
-            await firstFile.delete();
-          }
-          try {
-            await tempRenderedFile.rename(finalOutputPath);
-          } catch (_) {
-            await tempRenderedFile.copy(finalOutputPath);
-            try {
-              await tempRenderedFile.delete();
-            } catch (_) {}
-          }
+          await _replaceOriginal(tempRenderedFile, finalOutputPath);
 
           // Remove subsequent merged source files according to recycle bin settings
-          final settings = SettingsService.instance;
-          final useRecycleBin = settings.deleteBehavior == DeleteBehavior.recycleBin;
+          final useRecycleBin = _useRecycleBin;
 
           for (int i = 1; i < inputPaths.length; i++) {
             final subsequentPath = inputPaths[i];
@@ -294,6 +270,42 @@ class VideoEditorService {
       rethrow;
     } finally {
       _activeProgressCallback = null;
+    }
+  }
+
+  /// There is no question per file here, so "always ask" means the safe choice.
+  bool get _useRecycleBin => SettingsService.instance.deleteBehavior != DeleteBehavior.permanent;
+
+  Future<void> _replaceOriginal(File rendered, String originalPath) =>
+      replaceOriginal(rendered, originalPath, useRecycleBin: _useRecycleBin);
+
+  /// Puts [rendered] in the place of the original. The original goes to the Recycle Bin, or is only
+  /// given up once the new file takes its place. If anything fails, the original stays.
+  @visibleForTesting
+  static Future<void> replaceOriginal(
+    File rendered,
+    String originalPath, {
+    required bool useRecycleBin,
+    RecycleBinService? recycleBin,
+  }) async {
+    if (!await rendered.exists() || await rendered.length() == 0) {
+      throw Exception('The new video was not created. The original was kept');
+    }
+    final bin = recycleBin ?? RecycleBinService.instance;
+    TrashedItem? trashed;
+    try {
+      if (useRecycleBin && await File(originalPath).exists()) {
+        if (!await bin.moveToTrash(originalPath)) {
+          throw Exception('The original could not be moved to the Recycle Bin, so it was kept');
+        }
+        trashed = bin.items.firstWhere((i) => i.originalPath == originalPath);
+      }
+      // Both are in the same folder, so this replaces the file in one step
+      await rendered.rename(originalPath);
+    } catch (_) {
+      if (trashed != null) await bin.restoreItem(trashed);
+      await rendered.delete().catchError((_) => rendered);
+      rethrow;
     }
   }
 

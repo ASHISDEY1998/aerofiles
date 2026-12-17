@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
@@ -39,6 +40,9 @@ class LibraryTab extends StatefulWidget {
   final LocalVfs localVfs;
 
   const LibraryTab({super.key, required this.localVfs});
+
+  static Future<LibraryScanResult> scanInBackground(String rootPath) =>
+      Isolate.run(() => scanDirectoryTree(rootPath));
 
   /// Scans [rootPath] prioritizing user download/document/media folders and returns categorized
   /// files (Videos, Images, Audio, Documents, ZIP & Archives, APK Files) plus recent files.
@@ -82,8 +86,7 @@ class LibraryTab extends StatefulWidget {
       queue.add(rootDir);
     }
 
-    int count = 0;
-    while (queue.isNotEmpty && count < 25000) {
+    while (queue.isNotEmpty) {
       final dir = queue.removeFirst();
       final path = dir.path;
 
@@ -100,7 +103,6 @@ class LibraryTab extends StatefulWidget {
       try {
         final list = dir.listSync(followLinks: false);
         for (final entity in list) {
-          count++;
           if (entity is Directory) {
             final name = p.basename(entity.path);
             if (!name.startsWith('.') && name != 'Android') {
@@ -108,8 +110,8 @@ class LibraryTab extends StatefulWidget {
             }
           } else if (entity is File) {
             try {
-              if (!entity.existsSync()) continue;
               final stat = entity.statSync();
+              if (stat.type == FileSystemEntityType.notFound) continue;
               final node = VfsNode(
                 path: entity.path,
                 name: p.basename(entity.path),
@@ -162,6 +164,7 @@ class _LibraryTabState extends State<LibraryTab> {
   };
   final List<VfsNode> _recentFiles = [];
   bool _isLoading = true;
+  int _lastScan = 0;
   bool _isGrid = true;
 
   @override
@@ -172,10 +175,11 @@ class _LibraryTabState extends State<LibraryTab> {
   }
 
   Future<void> _scanLibrary() async {
-    setState(() => _isLoading = true);
-    final result = LibraryTab.scanDirectoryTree(widget.localVfs.rootPath);
+    final scan = ++_lastScan;
+    final result = await LibraryTab.scanInBackground(widget.localVfs.rootPath);
 
-    if (mounted) {
+    // What is on screen stays until then. Only the latest scan counts
+    if (mounted && scan == _lastScan) {
       setState(() {
         _recentFiles.clear();
         _recentFiles.addAll(result.recentFiles);

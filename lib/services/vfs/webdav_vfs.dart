@@ -5,6 +5,7 @@ import 'package:webdav_client/webdav_client.dart' as webdav;
 import '../../models/network_connection.dart';
 import '../../models/vfs_node.dart';
 import '../log_service.dart';
+import 'folder_error.dart';
 import 'vfs_provider.dart';
 
 class WebDavVfs with NetworkTransfers implements VfsProvider {
@@ -12,14 +13,19 @@ class WebDavVfs with NetworkTransfers implements VfsProvider {
   late final webdav.Client _client;
 
   WebDavVfs(this.connection) {
-    final scheme = connection.port == 443 ? 'https' : 'http';
-    final url = '$scheme://${connection.host}:${connection.port}${connection.path}';
     _client = webdav.newClient(
-      url,
+      _url(),
       user: connection.username,
       password: connection.password,
       debug: false,
-    );
+    )..setConnectTimeout(10000);
+  }
+
+  /// Address of the folder all paths are relative to.
+  String _url([String login = '']) {
+    final folder = connection.cleanSharePath;
+    return '${connection.usesHttps ? 'https' : 'http'}://$login${connection.host}:${connection.port}'
+        '${folder.isEmpty ? '' : '/$folder'}';
   }
 
   @override
@@ -58,7 +64,10 @@ class WebDavVfs with NetworkTransfers implements VfsProvider {
         if (!a.isDirectory && b.isDirectory) return 1;
         return a.name.toLowerCase().compareTo(b.name.toLowerCase());
       });
-    } catch (_) {}
+    } catch (e) {
+      LogService.instance.warn('WEBDAV_VFS', 'Failed to list $path: $e');
+      throw FolderException.from(e, connection.name);
+    }
 
     return nodes;
   }
@@ -195,10 +204,10 @@ class WebDavVfs with NetworkTransfers implements VfsProvider {
   @override
   Future<String> getPlaybackUri(String path) async {
     // Return streaming authenticated HTTP/HTTPS URL for direct playback in libmpv
-    final scheme = connection.port == 443 ? 'https' : 'http';
-    if (connection.username.isNotEmpty) {
-      return '$scheme://${Uri.encodeComponent(connection.username)}:${Uri.encodeComponent(connection.password)}@${connection.host}:${connection.port}$path';
-    }
-    return '$scheme://${connection.host}:${connection.port}$path';
+    final login = connection.username.isEmpty
+        ? ''
+        : '${Uri.encodeComponent(connection.username)}:${Uri.encodeComponent(connection.password)}@';
+    // Parsed to encode spaces and the like, the same way the client does for its requests
+    return Uri.parse('${_url(login)}${path.startsWith('/') ? '' : '/'}$path').toString();
   }
 }

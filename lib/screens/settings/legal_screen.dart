@@ -73,7 +73,7 @@ AeroFiles is designed with privacy at its core. We believe your files, documents
   Used to maintain continuous local file transfers and uninterrupted media streaming.
 
 3. Network Storage & Credentials
-Any network credentials (usernames, passwords, server IP addresses) you enter for SMB or WebDAV servers are stored strictly on your local device's private storage. They are never transmitted to any third-party analytics or external cloud service.
+Any network credentials (usernames, passwords, server IP addresses) you enter for SMB, SFTP or WebDAV servers are stored only on your device, with passwords encrypted by the Android Keystore. They are never transmitted to any third-party analytics or external cloud service.
 
 4. Third-Party Libraries
 AeroFiles utilizes trusted open-source components including Flutter, libmpv (MediaKit), and dart_smb2. None of these components harvest or export your personal information.

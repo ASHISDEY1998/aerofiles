@@ -41,15 +41,15 @@ class _AeroLinkPairDialogState extends State<AeroLinkPairDialog> {
       _error = null;
     });
 
-    final ok = await AeroLinkService.instance.pairWithDevice(widget.device, pin);
+    final error = await AeroLinkService.instance.pairWithDevice(widget.device, pin);
 
     if (mounted) {
-      if (ok) {
+      if (error == null) {
         Navigator.pop(context, true);
       } else {
         setState(() {
           _isLoading = false;
-          _error = 'Pairing failed. Check PIN and Wi-Fi connection.';
+          _error = error;
         });
       }
     }
@@ -528,6 +528,11 @@ class _AeroLinkSharesSheetState extends State<AeroLinkSharesSheet> {
                               onPressed: () {
                                 _service.regeneratePin();
                                 setState(() {});
+                                AeroToast.show(
+                                  context,
+                                  message: 'New PIN set. Paired devices need it to connect again.',
+                                  tone: AeroToastTone.info,
+                                );
                               },
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,

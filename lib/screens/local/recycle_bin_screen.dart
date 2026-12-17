@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 import '../../services/recycle_bin_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
@@ -15,6 +16,34 @@ class RecycleBinScreen extends StatefulWidget {
 }
 
 class _RecycleBinScreenState extends State<RecycleBinScreen> {
+  Future<void> _confirmDelete(TrashedItem item) async {
+    final confirmed = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text('Permanently delete "${item.name}"?'),
+        content: const Text('This cannot be undone.'),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete Permanently'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final ok = await widget.recycleBinService.permanentDelete(item);
+    if (!mounted) return;
+    setState(() {});
+    if (!ok) {
+      AeroToast.show(context, message: 'Could not delete "${item.name}"', tone: AeroToastTone.warning);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -45,7 +74,16 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
                         onPressed: () async {
                           Navigator.pop(ctx);
                           await widget.recycleBinService.emptyTrash();
+                          if (!context.mounted) return;
                           setState(() {});
+                          final left = widget.recycleBinService.items.length;
+                          if (left > 0) {
+                            AeroToast.show(
+                              context,
+                              message: '$left item${left == 1 ? '' : 's'} could not be deleted',
+                              tone: AeroToastTone.warning,
+                            );
+                          }
                         },
                       ),
                     ],
@@ -128,23 +166,24 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
                           ),
                           tooltip: 'Restore',
                           onPressed: () async {
-                            final success = await widget.recycleBinService.restore(item);
+                            final restoredTo = await widget.recycleBinService.restoreItem(item);
                             if (!context.mounted) return;
                             setState(() {});
                             AeroToast.show(
                               context,
-                              message: success ? 'Restored to original location' : 'Failed to restore',
-                              tone: success ? AeroToastTone.success : AeroToastTone.error,
+                              message: restoredTo == null
+                                  ? 'Failed to restore'
+                                  : p.equals(restoredTo, item.originalPath)
+                                      ? 'Restored to original location'
+                                      : 'Restored as "${p.basename(restoredTo)}", because "${item.name}" already exists there',
+                              tone: restoredTo != null ? AeroToastTone.success : AeroToastTone.error,
                             );
                           },
                         ),
                         IconButton(
                           icon: const Icon(CupertinoIcons.delete, color: AppleColors.systemRed),
                           tooltip: 'Delete Permanently',
-                          onPressed: () async {
-                            await widget.recycleBinService.permanentDelete(item);
-                            setState(() {});
-                          },
+                          onPressed: () => _confirmDelete(item),
                         ),
                       ],
                     ),

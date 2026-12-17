@@ -104,7 +104,7 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
                 setState(() {});
                 AeroToast.show(
                   context,
-                  message: 'New PIN generated: ${_service.pairingPin}',
+                  message: 'New PIN: ${_service.pairingPin}. Paired devices need it to connect again.',
                   tone: AeroToastTone.success,
                   duration: const Duration(seconds: 2),
                 );
@@ -225,7 +225,7 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
                   setState(() {});
                   AeroToast.show(
                     context,
-                    message: 'PIN updated to ${_service.pairingPin}',
+                    message: 'New PIN: ${_service.pairingPin}. Paired devices need it to connect again.',
                     tone: AeroToastTone.success,
                     duration: const Duration(seconds: 2),
                   );
@@ -349,7 +349,7 @@ class _AeroLinkMeshViewState extends State<AeroLinkMeshView> {
                 _service.unpairDevice(device.deviceId);
                 AeroToast.show(
                   context,
-                  message: 'Unpaired from ${device.deviceName}. Next connection will require PIN.',
+                  message: 'Unpaired from ${device.deviceName}. Both devices need the PIN to connect again.',
                   tone: AeroToastTone.info,
                 );
               },

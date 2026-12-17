@@ -7,7 +7,9 @@ import '../models/vfs_node.dart';
 import 'background_transfer_service.dart';
 import 'log_service.dart';
 import 'recycle_bin_service.dart';
+import 'safe_files.dart';
 import 'vfs/aerolink_vfs.dart';
+import 'vfs/folder_error.dart';
 import 'vfs/local_vfs.dart';
 import 'vfs/sftp_vfs.dart';
 import 'vfs/smb_vfs.dart';
@@ -104,6 +106,24 @@ class TransferTask {
   }
 }
 
+/// A folder being transferred. Its files are separate tasks; this takes care of the folders
+/// themselves once they are done.
+class _FolderTransfer {
+  _FolderTransfer(this.sourcePath, this.sourceVfs, this.targetVfs, this.isMove);
+
+  final String sourcePath;
+  final VfsProvider sourceVfs;
+  final VfsProvider targetVfs;
+  final bool isMove;
+  final List<TransferTask> files = [];
+
+  /// Every folder of the source, parents first
+  final List<String> sourceFolders = [];
+
+  /// Folders without any content, which no file would create at the target: (parent, name)
+  final List<(String, String)> emptyFolders = [];
+}
+
 class TransferManagerService {
   static final TransferManagerService instance = TransferManagerService._();
   TransferManagerService._();
@@ -123,6 +143,7 @@ class TransferManagerService {
   VfsProvider? currentTargetVfs;
   String? currentTargetDirPath;
 
+  final List<_FolderTransfer> _folders = [];
   bool _isProcessing = false;
   bool _cancelCurrentBatch = false;
   Timer? _reconnectTimer;
@@ -153,20 +174,28 @@ class TransferManagerService {
 
     // Expand directories to individual file tasks for granular progress
     final List<TransferTask> newTasks = [];
+    // Target path -> source path of everything that is on its way
+    final claimed = {
+      for (final t in tasks.value)
+        if (t.isActive) t.destPath.toLowerCase(): t.sourcePath,
+    };
     for (final node in items) {
+      final destName = await _targetName(node, targetDirPath, sourceVfs, targetVfs, isMove, claimed);
+      if (destName == null) continue;
+      claimed[p.join(targetDirPath, destName).toLowerCase()] = node.path;
       if (node.isDirectory && sourceVfs is LocalVfs) {
         final dir = Directory(node.path);
         if (await dir.exists()) {
-          await _expandLocalDirectory(dir, targetDirPath, isMove, newTasks, sourceVfs, targetVfs);
+          await _expandLocalDirectory(dir, p.join(targetDirPath, destName), isMove, newTasks, sourceVfs, targetVfs);
         }
       } else if (node.isDirectory && sourceVfs is NetworkTransfers && targetVfs is LocalVfs) {
         await _expandNetworkDirectory(node, targetDirPath, isMove, newTasks, sourceVfs, targetVfs);
       } else {
-        final destPath = p.join(targetDirPath, node.name);
+        final destPath = p.join(targetDirPath, destName);
         newTasks.add(
           TransferTask(
             id: '${DateTime.now().microsecondsSinceEpoch}_${newTasks.length}',
-            name: node.name,
+            name: destName,
             sourcePath: node.path,
             destPath: destPath,
             totalBytes: node.size,
@@ -179,7 +208,14 @@ class TransferManagerService {
       }
     }
 
-    if (newTasks.isEmpty) return;
+    if (newTasks.isEmpty) {
+      // Only empty folders: nothing to wait for
+      if (!_isProcessing && _folders.isNotEmpty) {
+        await _finishFolders();
+        _onTransferFinished.add(null);
+      }
+      return;
+    }
 
     final updatedList = List<TransferTask>.from(tasks.value)..addAll(newTasks);
     tasks.value = updatedList;
@@ -191,19 +227,67 @@ class TransferManagerService {
     }
   }
 
+  /// The name [node] gets in [targetDirPath], or null if it is moved to where it already is.
+  ///
+  /// A copy into its own folder, or a second file with the same name (picked from another folder),
+  /// gets a numbered name so that it never overwrites the first one.
+  Future<String?> _targetName(
+    VfsNode node,
+    String targetDirPath,
+    VfsProvider sourceVfs,
+    VfsProvider targetVfs,
+    bool isMove,
+    Map<String, String> claimed,
+  ) async {
+    final destPath = p.join(targetDirPath, node.name);
+    if (sourceVfs is LocalVfs && targetVfs is LocalVfs && await isSameEntity(node.path, destPath)) {
+      if (isMove) return null;
+    } else {
+      final claimedBy = claimed[destPath.toLowerCase()];
+      if (claimedBy == null || claimedBy == node.path) return node.name;
+    }
+
+    if (targetVfs is LocalVfs) {
+      return p.basename(await freePath(
+        destPath,
+        isDirectory: node.isDirectory,
+        isTaken: (path) => claimed.containsKey(path.toLowerCase()),
+      ));
+    }
+    var existing = <String>{};
+    try {
+      existing = {for (final e in await targetVfs.listDirectory(targetDirPath)) e.name.toLowerCase()};
+    } catch (_) {
+      // Not reachable right now: the transfer itself will report or wait for that
+    }
+    for (var i = 1;; i++) {
+      final name = numberedName(node.name, i, isDirectory: node.isDirectory);
+      if (!existing.contains(name.toLowerCase()) &&
+          !claimed.containsKey(p.join(targetDirPath, name).toLowerCase())) {
+        return name;
+      }
+    }
+  }
+
   Future<void> _expandLocalDirectory(
     Directory dir,
-    String targetBaseDir,
+    String destDir,
     bool isMove,
     List<TransferTask> outTasks,
     VfsProvider sourceVfs,
     VfsProvider targetVfs,
   ) async {
+    final folder = _FolderTransfer(dir.path, sourceVfs, targetVfs, isMove);
+    final firstTask = outTasks.length;
+    final withContent = <String>{};
+    folder.sourceFolders.add(dir.path);
     try {
       await for (final entity in dir.list(recursive: true, followLinks: false)) {
-        if (entity is File) {
-          final relPath = p.relative(entity.path, from: p.dirname(dir.path));
-          final destPath = p.join(targetBaseDir, relPath);
+        withContent.add(p.dirname(entity.path));
+        if (entity is Directory) {
+          folder.sourceFolders.add(entity.path);
+        } else if (entity is File) {
+          final destPath = p.join(destDir, p.relative(entity.path, from: dir.path));
           final size = await entity.length();
           outTasks.add(
             TransferTask(
@@ -223,10 +307,83 @@ class TransferManagerService {
     } catch (e) {
       LogService.instance.error('TRANSFER_MGR', 'Error expanding directory ${dir.path}: $e');
     }
+    for (final path in folder.sourceFolders) {
+      if (withContent.contains(path)) continue;
+      final target = p.equals(path, dir.path) ? destDir : p.join(destDir, p.relative(path, from: dir.path));
+      folder.emptyFolders.add((p.dirname(target), p.basename(target)));
+    }
+    folder.files.addAll(outTasks.skip(firstTask));
+    _folders.add(folder);
   }
 
-  /// Adds the files of a network folder. A folder that cannot be read, and a chosen folder without
-  /// any files, is added itself so that the transfer list shows it as failed.
+  /// Creates the empty folders of finished folder transfers, and removes the emptied ones after a move.
+  Future<void> _finishFolders() async {
+    final done = <_FolderTransfer>[];
+    _folders.removeWhere((folder) {
+      final open = folder.files.where((t) => t.status != TransferStatus.completed);
+      // Still running, or failed and can be retried
+      if (open.any((t) => t.status != TransferStatus.canceled && tasks.value.contains(t))) return false;
+      // Canceled, or removed from the list: leave everything as it is
+      if (open.isEmpty) done.add(folder);
+      return true;
+    });
+
+    for (final folder in done) {
+      try {
+        var allCreated = true;
+        for (final (parent, name) in folder.emptyFolders) {
+          allCreated = await _ensureFolder(folder.targetVfs, parent, name) && allCreated;
+        }
+        if (!folder.isMove || !allCreated) continue;
+        if (folder.sourceVfs is LocalVfs) {
+          for (final path in folder.sourceFolders.reversed) {
+            // Not recursive, so a folder that still has something in it stays
+            try {
+              await Directory(path).delete();
+            } on FileSystemException catch (_) {}
+          }
+        } else {
+          await _removeIfEmpty(folder.sourceVfs, folder.sourcePath);
+        }
+      } catch (e) {
+        LogService.instance.warn('TRANSFER_MGR', 'Could not finish folder ${folder.sourcePath}: $e');
+      }
+    }
+  }
+
+  Future<bool> _ensureFolder(VfsProvider vfs, String parent, String name) async {
+    if (vfs is LocalVfs) {
+      await Directory(p.join(parent, name)).create(recursive: true);
+      return true;
+    }
+    if (await vfs.createDirectory(parent, name)) return true;
+    Future<bool> exists() async {
+      try {
+        return (await vfs.listDirectory(parent)).any((e) => e.isDirectory && e.name == name);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (await exists()) return true;
+    // Servers create one level at a time. Its parents may be missing too
+    final above = p.dirname(parent);
+    if (above == parent || above == '.' || parent.isEmpty) return false;
+    return await _ensureFolder(vfs, above, p.basename(parent)) && await vfs.createDirectory(parent, name);
+  }
+
+  /// Deletes a network folder if there is no file left in it or below. Servers may delete folders
+  /// with everything in them, so each one is checked right before.
+  Future<bool> _removeIfEmpty(VfsProvider vfs, String path) async {
+    var empty = true;
+    for (final child in await vfs.listDirectory(path)) {
+      empty = child.isDirectory && await _removeIfEmpty(vfs, child.path) && empty;
+    }
+    return empty && await vfs.delete(path, moveToTrash: false);
+  }
+
+  /// Adds the files of a network folder. A folder that cannot be read is added itself so that the
+  /// transfer list shows it as failed.
   Future<void> _expandNetworkDirectory(
     VfsNode folder,
     String targetBaseDir,
@@ -234,9 +391,10 @@ class TransferManagerService {
     List<TransferTask> outTasks,
     VfsProvider sourceVfs,
     VfsProvider targetVfs, {
-    bool isChosen = true,
+    _FolderTransfer? chosen,
   }) async {
-    final countBefore = outTasks.length;
+    final transfer = chosen ?? _FolderTransfer(folder.path, sourceVfs, targetVfs, isMove);
+    final firstTask = outTasks.length;
     // The names come from another device: never let them point outside the target folder
     final folderName = p.basename(folder.name);
     if (folderName.isEmpty || folderName == '.' || folderName == '..') return;
@@ -256,21 +414,25 @@ class TransferManagerService {
           ),
         );
 
-    var readable = true;
     try {
-      for (final child in await sourceVfs.listDirectory(folder.path)) {
+      final children = await sourceVfs.listDirectory(folder.path);
+      if (children.isEmpty) transfer.emptyFolders.add((targetBaseDir, folderName));
+      for (final child in children) {
         if (child.isDirectory) {
-          await _expandNetworkDirectory(child, destDir, isMove, outTasks, sourceVfs, targetVfs, isChosen: false);
+          await _expandNetworkDirectory(child, destDir, isMove, outTasks, sourceVfs, targetVfs, chosen: transfer);
         } else {
           final name = p.basename(child.name);
           if (name != '.' && name != '..') add(child, p.join(destDir, name));
         }
       }
     } catch (e) {
-      readable = false;
       LogService.instance.error('TRANSFER_MGR', 'Error reading network folder ${folder.path}: $e');
+      add(folder, destDir);
     }
-    if (!readable || (isChosen && outTasks.length == countBefore)) add(folder, destDir);
+    if (chosen == null) {
+      transfer.files.addAll(outTasks.skip(firstTask));
+      _folders.add(transfer);
+    }
   }
 
   Future<void> _processQueue({
@@ -418,6 +580,7 @@ class TransferManagerService {
       LogService.instance.error('TRANSFER_MGR', 'Unexpected queue processing error: $e', e, st);
     } finally {
       _isProcessing = false;
+      await _finishFolders();
       if (hasNetworkError.value) {
         // Stay alive in the background so the transfer resumes by itself
         tasks.value = List.from(tasks.value);
@@ -506,15 +669,6 @@ class TransferManagerService {
     return _isNetworkException(error) || error.toString().toLowerCase().contains('connection');
   }
 
-  /// Status code of a failed WebDAV request (a DioException, from a package we do not depend on).
-  int? _httpStatus(Object error) {
-    try {
-      return (error as dynamic).response?.statusCode as int?;
-    } catch (_) {
-      return null;
-    }
-  }
-
   String _describeError(Object? error) {
     if (error == null) return 'Transfer failed';
     if (error is FileSystemException) {
@@ -535,7 +689,7 @@ class TransferManagerService {
         _ => 'Server error: ${error.message}',
       };
     }
-    final status = _httpStatus(error);
+    final status = FolderException.httpStatus(error);
     if (status != null) {
       return switch (status) {
         401 || 403 => 'The server refused access (HTTP $status)',
@@ -681,7 +835,7 @@ class TransferManagerService {
     );
 
     if (task.isDirectory && sourceVfs is NetworkTransfers) {
-      task.errorMessage = 'This folder is empty or could not be read';
+      task.errorMessage = 'This folder could not be read';
       return false;
     }
 
@@ -711,6 +865,7 @@ class TransferManagerService {
         task.sourcePath,
         task.destPath,
         onProgress: (pct) {
+          if (isCanceled()) throw Exception('Transfer canceled by user');
           final sent = (pct * task.totalBytes).toInt();
           _onChunkTransferred(task, sent, task.totalBytes);
         },

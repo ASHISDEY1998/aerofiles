@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:path/path.dart' as p;
@@ -10,7 +12,10 @@ import 'package:pointycastle/export.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/vfs_node.dart';
 import '../log_service.dart';
+import '../safe_files.dart';
 import '../vfs/local_vfs.dart';
+import 'secret_store.dart';
+import 'vault_crypto.dart';
 
 class VaultItem {
   final String id;
@@ -19,28 +24,79 @@ class VaultItem {
   final int size;
   final DateTime dateAdded;
 
+  /// Identifies the key the file was encrypted with. Null for files added before this was stored.
+  final String? keyId;
+
+  /// [fileName] and [originalPath], encrypted. Only these are private enough to hide: the list is on
+  /// shared storage, where other apps can read it.
+  final String? sealedNames;
+
   VaultItem({
     required this.id,
     required this.fileName,
     required this.originalPath,
     required this.size,
     required this.dateAdded,
+    this.keyId,
+    this.sealedNames,
   });
+
+  /// True while the vault is locked, and for files of an earlier vault.
+  bool get isLocked => fileName.isEmpty;
+
+  String get displayName => isLocked ? 'Locked file' : fileName;
+
+  static Uint8List _namesKey(Uint8List vaultKey) => deriveKeyFor(vaultKey, 'names');
+
+  VaultItem _withNames(String fileName, String originalPath, String? sealedNames) => VaultItem(
+        id: id,
+        fileName: fileName,
+        originalPath: originalPath,
+        size: size,
+        dateAdded: dateAdded,
+        keyId: keyId,
+        sealedNames: sealedNames,
+      );
+
+  VaultItem sealed(Uint8List vaultKey) => sealedNames != null
+      ? this
+      : _withNames(
+          fileName,
+          originalPath,
+          sealBytes(_namesKey(vaultKey), utf8.encode(jsonEncode([fileName, originalPath]))),
+        );
+
+  VaultItem locked() => sealedNames == null ? this : _withNames('', '', sealedNames);
+
+  /// Stays locked if [vaultKey] is not the right one.
+  VaultItem opened(Uint8List vaultKey) {
+    if (!isLocked || sealedNames == null) return this;
+    final names = openSealed(_namesKey(vaultKey), sealedNames!);
+    if (names == null) return this;
+    final [fileName, originalPath] = (jsonDecode(utf8.decode(names)) as List).cast<String>();
+    return _withNames(fileName, originalPath, sealedNames);
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
-        'fileName': fileName,
-        'originalPath': originalPath,
+        if (sealedNames == null) ...{
+          'fileName': fileName,
+          'originalPath': originalPath,
+        } else
+          'names': sealedNames,
         'size': size,
         'dateAdded': dateAdded.toIso8601String(),
+        'keyId': ?keyId,
       };
 
   factory VaultItem.fromJson(Map<String, dynamic> json) => VaultItem(
         id: json['id'] as String,
-        fileName: json['fileName'] as String,
-        originalPath: json['originalPath'] as String,
+        fileName: json['fileName'] as String? ?? '',
+        originalPath: json['originalPath'] as String? ?? '',
         size: json['size'] as int,
         dateAdded: DateTime.parse(json['dateAdded'] as String),
+        keyId: json['keyId'] as String?,
+        sealedNames: json['names'] as String?,
       );
 
   bool get isVideo => [
@@ -92,6 +148,21 @@ class VaultItem {
       ].contains(p.extension(fileName).toLowerCase().replaceAll('.', ''));
 }
 
+/// What happened to each file of a restore. Everything not in [restored] is still in the vault.
+class VaultRestoreResult {
+  final List<VaultItem> restored = [];
+
+  /// Encrypted with another key, so the current PIN cannot open them.
+  final List<VaultItem> otherKey = [];
+
+  /// Files from older app versions that do not look like a readable file. They may be encrypted
+  /// with the key of an earlier PIN.
+  final List<VaultItem> unverified = [];
+  final List<VaultItem> failed = [];
+}
+
+enum VaultRecovery { opened, wrongCode, otherVault }
+
 class SafeVaultService {
   static final SafeVaultService instance = SafeVaultService._();
   SafeVaultService._();
@@ -100,7 +171,15 @@ class SafeVaultService {
   static const String _keyVaultPinHash = 'vault_pin_hash';
   static const String _keyVaultSalt = 'vault_salt';
   static const String _keyVaultBiometrics = 'vault_biometrics_enabled';
+  /// The key as it is. Only until there is a recovery code: the Keystore can lose what it protects.
   static const String _keyVaultKeyBackup = 'vault_key_backup';
+
+  /// The key, encrypted by the Android Keystore
+  static const String _keyVaultKeySecret = 'vault_key_secret';
+  static const String _keyVaultRecoveryId = 'vault_recovery_key_id';
+  static const String _keyVaultRecoveryOffered = 'vault_recovery_offered';
+  static const String _keyVaultWrongPins = 'vault_wrong_pins';
+  static const String _keyVaultPinLockedUntil = 'vault_pin_locked_until';
 
   static const MethodChannel _storageChannel = MethodChannel('com.aerofiles.app/storage');
 
@@ -109,6 +188,7 @@ class SafeVaultService {
 
   Uint8List? _unlockedKey;
   Directory? _vaultDir;
+  JsonListFile? _index;
   final List<VaultItem> _items = [];
 
   bool get isUnlocked => _unlockedKey != null;
@@ -117,8 +197,10 @@ class SafeVaultService {
   bool get isBiometricsEnabled => _prefs?.getBool(_keyVaultBiometrics) ?? true;
   List<VaultItem> get items => List.unmodifiable(_items);
 
-  Future<void> init() async {
+  /// [directory] replaces the usual vault folder in tests.
+  Future<void> init({@visibleForTesting Directory? directory}) async {
     _prefs ??= await SharedPreferences.getInstance();
+    _vaultDir = directory ?? _vaultDir;
     await _ensureVaultDir();
     await _loadMetadata();
   }
@@ -126,7 +208,9 @@ class SafeVaultService {
   Future<void> _ensureVaultDir() async {
     try {
       final extStorage = LocalVfs().rootPath;
-      if (extStorage.isNotEmpty && await Directory(extStorage).exists()) {
+      if (_vaultDir != null) {
+        // Already chosen
+      } else if (extStorage.isNotEmpty && await Directory(extStorage).exists()) {
         _vaultDir = Directory(p.join(extStorage, '.aerofiles_vault'));
       } else {
         final appDir = await getApplicationDocumentsDirectory();
@@ -136,6 +220,8 @@ class SafeVaultService {
       if (!await _vaultDir!.exists()) {
         await _vaultDir!.create(recursive: true);
       }
+
+      _index = JsonListFile(File(p.join(_vaultDir!.path, 'vault_index.json')));
 
       // Add .nomedia file so Android MediaScanner never indexes vault contents
       final nomedia = File(p.join(_vaultDir!.path, '.nomedia'));
@@ -148,33 +234,26 @@ class SafeVaultService {
   }
 
   Future<void> _loadMetadata() async {
-    if (_vaultDir == null) return;
+    if (_index == null) return;
     try {
-      final metaFile = File(p.join(_vaultDir!.path, 'vault_index.json'));
-      if (await metaFile.exists()) {
-        final content = await metaFile.readAsString();
-        if (content.isNotEmpty) {
-          final List list = jsonDecode(content) as List;
-          _items.clear();
-          for (final it in list) {
-            _items.add(VaultItem.fromJson(Map<String, dynamic>.from(it as Map)));
-          }
-        }
-      }
+      final list = await _index!.read();
+      _items
+        ..clear()
+        ..addAll([for (final it in list) VaultItem.fromJson(Map<String, dynamic>.from(it as Map))]);
+      if (_unlockedKey != null) _openNames(_unlockedKey!);
     } catch (e) {
+      // Saving now would replace a list that could not be read
+      _index = null;
       LogService.instance.error('VAULT', 'Failed to load vault metadata: $e');
     }
   }
 
+  /// Throws if the list could not be saved.
   Future<void> _saveMetadata() async {
-    if (_vaultDir == null) return;
-    try {
-      final metaFile = File(p.join(_vaultDir!.path, 'vault_index.json'));
-      final encoded = jsonEncode(_items.map((e) => e.toJson()).toList());
-      await metaFile.writeAsString(encoded, flush: true);
-    } catch (e) {
-      LogService.instance.error('VAULT', 'Failed to save vault metadata: $e');
-    }
+    if (_index == null) await _ensureVaultDir().then((_) => _loadMetadata());
+    final index = _index;
+    if (index == null) throw const FileSystemException('The vault list is not available');
+    await index.write([for (final item in _items) item.toJson()]);
   }
 
   Future<void> setVaultEnabled(bool enabled) async {
@@ -190,6 +269,156 @@ class SafeVaultService {
     await _prefs!.setBool(_keyVaultBiometrics, enabled);
   }
 
+  void _openNames(Uint8List key) {
+    _items.setAll(0, [for (final item in _items) item.opened(key)]);
+  }
+
+  /// How long no PIN is accepted, after too many wrong ones. Also counts while the app is closed.
+  Duration get pinWait {
+    final until = _prefs?.getInt(_keyVaultPinLockedUntil);
+    if (until == null) return Duration.zero;
+    final left = DateTime.fromMillisecondsSinceEpoch(until).difference(DateTime.now());
+    if (left.isNegative) return Duration.zero;
+    return left > _longestPinLock ? _longestPinLock : left; // The clock was set back
+  }
+
+  static const _longestPinLock = Duration(hours: 1);
+
+  @visibleForTesting
+  static Duration pinLock(int wrongPins) {
+    if (wrongPins < 5) return Duration.zero;
+    final lock = Duration(seconds: 30 << min(wrongPins - 5, 7));
+    return lock > _longestPinLock ? _longestPinLock : lock;
+  }
+
+  Future<void> _countWrongPin() async {
+    final wrong = (_prefs?.getInt(_keyVaultWrongPins) ?? 0) + 1;
+    await _prefs?.setInt(_keyVaultWrongPins, wrong);
+    final lock = pinLock(wrong);
+    if (lock > Duration.zero) {
+      await _prefs?.setInt(_keyVaultPinLockedUntil, DateTime.now().add(lock).millisecondsSinceEpoch);
+    }
+  }
+
+  Future<void> _unlock(Uint8List key) async {
+    _unlockedKey = key;
+    await _prefs?.remove(_keyVaultWrongPins);
+    await _prefs?.remove(_keyVaultPinLockedUntil);
+    _openNames(key);
+    // Names saved by versions that did not encrypt them
+    if (_items.any((i) => i.sealedNames == null)) {
+      _items.setAll(0, [for (final item in _items) item.sealed(key)]);
+      try {
+        await _saveMetadata();
+      } catch (e) {
+        LogService.instance.error('VAULT', 'Failed to encrypt the file names: ${_describe(e)}');
+      }
+    }
+  }
+
+  /// Without file names, which do not belong in a log that can be shared
+  static String _describe(Object e) =>
+      e is FileSystemException ? '${e.message} (${e.osError?.message ?? 'no details'})' : '$e';
+
+  // --- Recovery code ---
+
+  List<File> get _recoveryFiles {
+    try {
+      return [
+        for (final f in _vaultDir!.listSync())
+          if (f is File && RegExp(r'^recovery_[0-9a-f]+\.json$').hasMatch(p.basename(f.path))) f,
+      ];
+    } catch (_) {
+      return []; // No vault, or no permission yet
+    }
+  }
+
+  File _recoveryFile(String keyId) => File(p.join(_vaultDir!.path, 'recovery_$keyId.json'));
+
+  bool get hasRecoveryCode {
+    final id = _prefs?.getString(_keyVaultRecoveryId) ?? '';
+    return id.isNotEmpty && _vaultDir != null && _recoveryFile(id).existsSync();
+  }
+
+  /// A vault with a recovery code from before the app was reinstalled.
+  bool get hasEarlierVault => !hasPin && _recoveryFiles.isNotEmpty;
+
+  /// Asked once, and again if the recovery file was deleted.
+  bool get shouldOfferRecoveryCode =>
+      !hasRecoveryCode &&
+      (!(_prefs?.getBool(_keyVaultRecoveryOffered) ?? false) ||
+          (_prefs?.getString(_keyVaultRecoveryId) ?? '').isNotEmpty);
+
+  Future<void> markRecoveryCodeOffered() async => _prefs?.setBool(_keyVaultRecoveryOffered, true);
+
+  /// True if only the recovery code can open the vault: after a reinstall, or if the Keystore lost the key.
+  Future<bool> needsRecovery() async {
+    if (_recoveryFiles.isEmpty) return false;
+    return !hasPin || (_hasKeySecret && await _storedKey() == null);
+  }
+
+  /// Makes [code] the recovery code of the unlocked vault, instead of any earlier one.
+  Future<bool> saveRecoveryCode(String code) async {
+    final key = _unlockedKey;
+    if (key == null || _vaultDir == null) return false;
+    try {
+      final file = _recoveryFile(_keyIdOf(key));
+      final temp = File('${file.path}.tmp');
+      await temp.writeAsString(jsonEncode(RecoveryCode.wrapKey(key, code)), flush: true);
+      if (!listEquals(await _readRecoveryFile(temp, code), key)) throw Exception('The file is not readable');
+      await temp.rename(file.path);
+      await _prefs!.setString(_keyVaultRecoveryId, _keyIdOf(key));
+      await _storeKey(key);
+      return true;
+    } catch (e) {
+      LogService.instance.error('VAULT', 'Failed to save the recovery code: ${_describe(e)}');
+      return false;
+    }
+  }
+
+  Future<Uint8List?> _readRecoveryFile(File file, String code) async {
+    try {
+      return RecoveryCode.unwrapKey(jsonDecode(await file.readAsString()) as Map<String, dynamic>, code);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Opens the vault with its recovery code. The PIN stays as it is.
+  Future<VaultRecovery> recoverWithCode(String code) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    for (final file in _recoveryFiles) {
+      final key = await _readRecoveryFile(file, code);
+      if (key == null) continue;
+      if (hasPin) {
+        // Taking over the key of another vault would lock out the files of this one
+        final current = await _storedKey();
+        if (current == null ? !_hasKeySecret : !listEquals(current, key)) return VaultRecovery.otherVault;
+      }
+      await _prefs!.setString(_keyVaultRecoveryId, _keyIdOf(key));
+      await _storeKey(key);
+      await _prefs!.setBool(_keyVaultEnabled, true);
+      await _unlock(key);
+      LogService.instance.info('VAULT', 'Opened with the recovery code');
+      return VaultRecovery.opened;
+    }
+    return VaultRecovery.wrongCode;
+  }
+
+  /// Gives up the key, so that the next PIN creates a new vault. Files of the old one stay locked.
+  Future<void> startOver() async {
+    lock();
+    for (final name in [
+      _keyVaultKeyBackup,
+      _keyVaultKeySecret,
+      _keyVaultPinHash,
+      _keyVaultSalt,
+      _keyVaultRecoveryId,
+    ]) {
+      await _prefs?.remove(name);
+    }
+  }
+
   String _generateSalt() {
     final rng = Random.secure();
     final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
@@ -197,26 +426,55 @@ class SafeVaultService {
   }
 
   Uint8List _deriveKey(String pin, String salt) {
-    // 256-bit AES key derived from PIN + Salt
+    // Only for vaults whose key was not stored: older versions made it from PIN + salt
     final keyBytes = sha256.convert(utf8.encode('$pin::$salt::aerofiles_vault_v1')).bytes;
     return Uint8List.fromList(keyBytes);
   }
 
+  String _keyIdOf(Uint8List key) =>
+      sha256.convert([...utf8.encode('aerofiles_vault_key_id::'), ...key]).toString().substring(0, 16);
+
+  /// The key all files are encrypted with. It never changes once it exists.
+  Future<Uint8List?> _storedKey() async {
+    final plain = _prefs?.getString(_keyVaultKeyBackup) ?? '';
+    if (plain.isNotEmpty) return base64Url.decode(plain);
+    if (!_hasKeySecret) return null;
+    final revealed = await SecretStore.reveal(_prefs!.getString(_keyVaultKeySecret)!);
+    return revealed == null ? null : base64Url.decode(revealed);
+  }
+
+  bool get _hasKeySecret => (_prefs?.getString(_keyVaultKeySecret) ?? '').isNotEmpty;
+
+  /// Stores the key, protected by the Keystore if there is a recovery code in case that fails one day.
+  Future<bool> _storeKey(Uint8List key) async {
+    final text = base64UrlEncode(key);
+    final secret = hasRecoveryCode ? await SecretStore.protect(text) : null;
+    if (secret != null && await _prefs!.setString(_keyVaultKeySecret, secret)) {
+      await _prefs!.remove(_keyVaultKeyBackup);
+      return true;
+    }
+    return _prefs!.setString(_keyVaultKeyBackup, text);
+  }
+
+  /// Sets the PIN that unlocks the vault. Changing it keeps the key, so files stay readable.
   Future<bool> setVaultPin(String pin) async {
     try {
       _prefs ??= await SharedPreferences.getInstance();
       final salt = _generateSalt();
       final hash = sha256.convert(utf8.encode('$pin::$salt::hash_verifier')).toString();
 
-      final key = _deriveKey(pin, salt);
-      final keyHex = base64UrlEncode(key);
+      var key = await _storedKey() ?? _unlockedKey;
+      // There is a key, it just cannot be read. A new one would lock out all files
+      if (key == null && _hasKeySecret) return false;
+      key ??= randomBytes(32);
 
+      // The key first: if the app stops here, the old PIN still opens the same files
+      if (!await _storeKey(key)) return false;
       await _prefs!.setString(_keyVaultSalt, salt);
       await _prefs!.setString(_keyVaultPinHash, hash);
-      await _prefs!.setString(_keyVaultKeyBackup, keyHex);
       await _prefs!.setBool(_keyVaultEnabled, true);
 
-      _unlockedKey = key;
+      await _unlock(key);
       LogService.instance.info('VAULT', 'New Safe Vault PIN configured successfully');
       return true;
     } catch (e) {
@@ -225,17 +483,21 @@ class SafeVaultService {
     }
   }
 
-  bool verifyPin(String pin) {
-    _prefs ??= null;
+  /// Unlocks the vault if [pin] is right. Always fails during [pinWait].
+  Future<bool> verifyPin(String pin) async {
+    if (pinWait > Duration.zero) return false;
     final salt = _prefs?.getString(_keyVaultSalt) ?? '';
     final storedHash = _prefs?.getString(_keyVaultPinHash) ?? '';
     if (salt.isEmpty || storedHash.isEmpty) return false;
 
     final computed = sha256.convert(utf8.encode('$pin::$salt::hash_verifier')).toString();
     if (computed == storedHash) {
-      _unlockedKey = _deriveKey(pin, salt);
+      final key = await _storedKey() ?? (_hasKeySecret ? null : _deriveKey(pin, salt));
+      if (key == null) return false;
+      await _unlock(key);
       return true;
     }
+    await _countWrongPin();
     return false;
   }
 
@@ -252,9 +514,9 @@ class SafeVaultService {
       );
 
       if (success) {
-        final keyHex = _prefs?.getString(_keyVaultKeyBackup) ?? '';
-        if (keyHex.isNotEmpty) {
-          _unlockedKey = base64Url.decode(keyHex);
+        final key = await _storedKey();
+        if (key != null) {
+          await _unlock(key);
           return true;
         }
       }
@@ -267,151 +529,237 @@ class SafeVaultService {
 
   void lock() {
     _unlockedKey = null;
+    _items.setAll(0, [for (final item in _items) item.locked()]);
     clearPreviewCache();
   }
 
   // --- Encryption / Decryption ---
 
-  Future<void> _encryptFile(File source, File dest, Uint8List key) async {
-    final iv = Uint8List(16);
-    final rng = Random.secure();
-    for (int i = 0; i < 16; i++) {
-      iv[i] = rng.nextInt(256);
-    }
+  // In the background and in small parts: these can be videos of several GB
+  static Future<void> _encryptFile(File source, File dest, Uint8List key) =>
+      _crypt(source.path, dest.path, key, encrypt: true);
 
-    final cipher = StreamCipher('AES/CTR')
-      ..init(true, ParametersWithIV(KeyParameter(key), iv));
+  static Future<void> _decryptFile(File source, File dest, Uint8List key) =>
+      _crypt(source.path, dest.path, key, encrypt: false);
 
-    final out = dest.openWrite();
-    out.add(iv); // prepend 16-byte random IV
+  static Future<void> _crypt(String from, String to, Uint8List key, {required bool encrypt}) =>
+      Isolate.run(() => _cryptSync(from, to, key, encrypt));
 
-    final inStream = source.openRead();
-    await for (final chunk in inStream) {
-      final enc = cipher.process(Uint8List.fromList(chunk));
-      out.add(enc);
-    }
-    await out.flush();
-    await out.close();
-  }
-
-  Future<void> _decryptFile(File source, File dest, Uint8List key) async {
-    final inStream = source.openRead();
-    Uint8List? iv;
-    StreamCipher? cipher;
-    final out = dest.openWrite();
-
-    await for (final chunk in inStream) {
-      var data = Uint8List.fromList(chunk);
-      if (iv == null) {
-        if (data.length < 16) continue;
-        iv = data.sublist(0, 16);
-        cipher = StreamCipher('AES/CTR')
-          ..init(false, ParametersWithIV(KeyParameter(key), iv));
-        data = data.sublist(16);
+  /// The encrypted file starts with its random 16-byte IV.
+  static void _cryptSync(String from, String to, Uint8List key, bool encrypt) {
+    final input = File(from).openSync();
+    try {
+      final output = File(to).openSync(mode: FileMode.write);
+      try {
+        final iv = encrypt ? randomBytes(16) : input.readSync(16);
+        if (iv.length < 16) throw const FileSystemException('The encrypted file is damaged');
+        if (encrypt) output.writeFromSync(iv);
+        final cipher = StreamCipher('AES/CTR')..init(encrypt, ParametersWithIV(KeyParameter(key), iv));
+        while (true) {
+          final data = input.readSync(1024 * 1024);
+          if (data.isEmpty) break;
+          output.writeFromSync(cipher.process(data));
+        }
+        output.flushSync();
+      } finally {
+        output.closeSync();
       }
-      if (data.isNotEmpty && cipher != null) {
-        final dec = cipher.process(data);
-        out.add(dec);
-      }
+    } finally {
+      input.closeSync();
     }
-    await out.flush();
-    await out.close();
   }
 
   // --- Vault File Operations ---
 
   Future<bool> moveToVault(List<VfsNode> nodes) async {
-    if (!isUnlocked || _unlockedKey == null || _vaultDir == null) return false;
+    final key = _unlockedKey;
+    if (key == null || _vaultDir == null) return false;
+    if (_index == null) await init();
 
     bool allOk = true;
     for (final node in nodes) {
       if (node.isDirectory) continue; // files only
       final srcFile = File(node.path);
-      if (!await srcFile.exists()) continue;
-
-      try {
-        final id = '${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(10000)}';
-        final encFile = File(p.join(_vaultDir!.path, '$id.aef'));
-
-        await _encryptFile(srcFile, encFile, _unlockedKey!);
-
-        // Securely delete original
-        await srcFile.delete();
-
-        // Trigger MediaScanner so gallery removes the file immediately
-        try {
-          if (Platform.isAndroid) {
-            await _storageChannel.invokeMethod('scanFile', {'path': node.path});
-          }
-        } catch (_) {}
-
-        final item = VaultItem(
-          id: id,
-          fileName: node.name,
-          originalPath: node.path,
-          size: node.size,
-          dateAdded: DateTime.now(),
-        );
-        _items.insert(0, item);
-      } catch (e) {
-        LogService.instance.error('VAULT', 'Error moving "${node.name}" to vault: $e');
+      if (!await srcFile.exists()) {
         allOk = false;
+        continue;
       }
+
+      final id = '${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(1 << 32)}';
+      final encFile = File(p.join(_vaultDir!.path, '$id.aef'));
+      try {
+        await _encryptFile(srcFile, encFile, key);
+        final size = await srcFile.length();
+        if (await encFile.length() != size + 16) throw Exception('The encrypted copy is incomplete');
+
+        _items.insert(
+          0,
+          VaultItem(
+            id: id,
+            fileName: node.name,
+            originalPath: node.path,
+            size: size,
+            dateAdded: DateTime.now(),
+            keyId: _keyIdOf(key),
+          ).sealed(key),
+        );
+        // The original may only go once the vault can find its copy again
+        await _saveMetadata();
+        await srcFile.delete();
+      } catch (e) {
+        LogService.instance.error('VAULT', 'Error moving a file to the vault: ${_describe(e)}');
+        allOk = false;
+        if (await srcFile.exists()) {
+          _items.removeWhere((i) => i.id == id);
+          await _saveMetadata().catchError((_) {});
+          await encFile.delete().catchError((_) => encFile);
+        }
+        continue;
+      }
+
+      await _scanFile(node.path);
     }
 
-    await _saveMetadata();
     return allOk;
   }
 
-  Future<bool> restoreFromVault(List<VaultItem> itemsToRestore) async {
-    if (!isUnlocked || _unlockedKey == null || _vaultDir == null) return false;
+  /// Trigger MediaScanner so the gallery adds or removes the file immediately
+  Future<void> _scanFile(String path) async {
+    try {
+      if (Platform.isAndroid) await _storageChannel.invokeMethod('scanFile', {'path': path});
+    } catch (_) {}
+  }
 
-    bool allOk = true;
+  /// Puts files back where they came from. The encrypted copy is only deleted if the file was
+  /// decrypted with the right key.
+  ///
+  /// With [keepCopies], files that could not be verified are written anyway and also stay in the vault.
+  Future<VaultRestoreResult> restoreFromVault(
+    List<VaultItem> itemsToRestore, {
+    bool keepCopies = false,
+  }) async {
+    final result = VaultRestoreResult();
+    final key = _unlockedKey;
+    if (key == null || _vaultDir == null) return result..failed.addAll(itemsToRestore);
+
     for (final item in itemsToRestore) {
       final encFile = File(p.join(_vaultDir!.path, '${item.id}.aef'));
-      if (!await encFile.exists()) continue;
-
+      File? partial;
       try {
-        // Ensure original directory exists
-        final targetDir = Directory(p.dirname(item.originalPath));
-        if (!await targetDir.exists()) {
-          await targetDir.create(recursive: true);
+        if (!await encFile.exists()) throw Exception('The encrypted file is missing');
+        if (item.isLocked || (item.keyId != null && item.keyId != _keyIdOf(key))) {
+          result.otherKey.add(item);
+          continue;
+        }
+        final verified = item.keyId != null || await _looksReadable(encFile, key);
+        if (!verified && !keepCopies) {
+          result.unverified.add(item);
+          continue;
         }
 
-        var targetPath = item.originalPath;
-        if (await File(targetPath).exists()) {
-          final ext = p.extension(item.fileName);
-          final base = p.basenameWithoutExtension(item.fileName);
-          targetPath = p.join(targetDir.path, '${base}_restored$ext');
+        await Directory(p.dirname(item.originalPath)).create(recursive: true);
+        final destFile = File(await freePath(item.originalPath));
+        partial = destFile;
+        await _decryptFile(encFile, destFile, key);
+        if (await destFile.length() != await encFile.length() - 16) {
+          throw Exception('The restored file is incomplete');
         }
+        partial = null;
+        await _scanFile(destFile.path);
 
-        final destFile = File(targetPath);
-        await _decryptFile(encFile, destFile, _unlockedKey!);
-
-        // Delete encrypted copy
-        await encFile.delete();
-
-        // Notify MediaScanner
-        try {
-          if (Platform.isAndroid) {
-            await _storageChannel.invokeMethod('scanFile', {'path': targetPath});
-          }
-        } catch (_) {}
-
-        _items.removeWhere((e) => e.id == item.id);
+        if (verified) {
+          await encFile.delete();
+          _items.removeWhere((e) => e.id == item.id);
+          await _saveMetadata();
+        }
+        result.restored.add(item);
       } catch (e) {
-        LogService.instance.error('VAULT', 'Error restoring "${item.fileName}": $e');
-        allOk = false;
+        LogService.instance.error('VAULT', 'Error restoring ${item.id}: ${_describe(e)}');
+        await partial?.delete().catchError((_) => encFile);
+        result.failed.add(item);
       }
     }
 
-    await _saveMetadata();
-    return allOk;
+    return result;
   }
 
+  /// Decrypts the start of a file and checks that it is not just noise, which is what the wrong
+  /// key produces.
+  Future<bool> _looksReadable(File encFile, Uint8List key) async {
+    final raf = await encFile.open();
+    try {
+      final data = await raf.read(16 + 4096);
+      if (data.length < 16) return false;
+      final cipher = StreamCipher('AES/CTR')
+        ..init(false, ParametersWithIV(KeyParameter(key), data.sublist(0, 16)));
+      return looksReadable(cipher.process(data.sublist(16)));
+    } finally {
+      await raf.close();
+    }
+  }
+
+  @visibleForTesting
+  static bool looksReadable(Uint8List start) {
+    if (start.isEmpty) return true;
+    bool has(List<int> magic, [int at = 0]) {
+      if (start.length < at + magic.length) return false;
+      for (var i = 0; i < magic.length; i++) {
+        if (start[at + i] != magic[i]) return false;
+      }
+      return true;
+    }
+
+    const signatures = [
+      [0xFF, 0xD8, 0xFF], // JPEG
+      [0x89, 0x50, 0x4E, 0x47], // PNG
+      [0x47, 0x49, 0x46, 0x38], // GIF
+      [0x52, 0x49, 0x46, 0x46], // WebP, AVI, WAV
+      [0x1A, 0x45, 0xDF, 0xA3], // MKV, WebM
+      [0x49, 0x44, 0x33], // MP3
+      [0x4F, 0x67, 0x67, 0x53], // Ogg
+      [0x66, 0x4C, 0x61, 0x43], // FLAC
+      [0x25, 0x50, 0x44, 0x46], // PDF
+      [0x50, 0x4B, 0x03, 0x04], // ZIP, DOCX, APK
+      [0x52, 0x61, 0x72, 0x21], // RAR
+      [0x37, 0x7A, 0xBC, 0xAF], // 7z
+      [0x03, 0xD9, 0xA2, 0x9A], // KeePass
+      [0xD0, 0xCF, 0x11, 0xE0], // old Office files
+    ];
+    if (signatures.any(has) || has([0x66, 0x74, 0x79, 0x70], 4)) return true; // "ftyp": MP4, HEIC
+
+    // Text
+    if (!start.any((b) => b < 9 || (b > 13 && b < 32))) {
+      try {
+        // A character may be cut off at the end
+        utf8.decode(start.length > 8 ? start.sublist(0, _lastCharStart(start)) : start);
+        return true;
+      } on FormatException catch (_) {}
+    }
+
+    // Anything else has some pattern, while the wrong key spreads all byte values evenly
+    if (start.length < 256) return false;
+    final counts = List.filled(256, 0);
+    for (final b in start) {
+      counts[b]++;
+    }
+    final expected = start.length / 256;
+    final spread = counts.fold<double>(0, (sum, n) => sum + (n - expected) * (n - expected) / expected);
+    return spread > 400;
+  }
+
+  static int _lastCharStart(Uint8List bytes) {
+    var i = bytes.length - 1;
+    while (i > bytes.length - 4 && (bytes[i] & 0xC0) == 0x80) {
+      i--;
+    }
+    return bytes[i] < 0x80 ? bytes.length : i;
+  }
+
+  /// Returns false if any of the files is still there.
   Future<bool> deletePermanently(List<VaultItem> itemsToDelete) async {
     if (_vaultDir == null) return false;
 
+    bool allOk = true;
     for (final item in itemsToDelete) {
       try {
         final encFile = File(p.join(_vaultDir!.path, '${item.id}.aef'));
@@ -419,11 +767,18 @@ class SafeVaultService {
           await encFile.delete();
         }
         _items.removeWhere((e) => e.id == item.id);
-      } catch (_) {}
+      } catch (e) {
+        LogService.instance.error('VAULT', 'Failed to delete ${item.id}: ${_describe(e)}');
+        allOk = false;
+      }
     }
 
-    await _saveMetadata();
-    return true;
+    try {
+      await _saveMetadata();
+    } catch (e) {
+      LogService.instance.error('VAULT', 'Failed to save vault metadata: $e');
+    }
+    return allOk;
   }
 
   Future<File?> getDecryptedPreviewFile(VaultItem item) async {
@@ -431,6 +786,7 @@ class SafeVaultService {
 
     final encFile = File(p.join(_vaultDir!.path, '${item.id}.aef'));
     if (!await encFile.exists()) return null;
+    if (item.isLocked || (item.keyId != null && item.keyId != _keyIdOf(_unlockedKey!))) return null;
 
     try {
       final cacheDir = await getTemporaryDirectory();
@@ -441,11 +797,14 @@ class SafeVaultService {
 
       final destFile = File(p.join(previewDir.path, '${item.id}_${item.fileName}'));
       if (!await destFile.exists()) {
-        await _decryptFile(encFile, destFile, _unlockedKey!);
+        // Under another name until it is complete, so a half one is never opened later
+        final partial = File('${destFile.path}.part');
+        await _decryptFile(encFile, partial, _unlockedKey!);
+        await partial.rename(destFile.path);
       }
       return destFile;
     } catch (e) {
-      LogService.instance.error('VAULT', 'Failed to decrypt preview file: $e');
+      LogService.instance.error('VAULT', 'Failed to decrypt preview file: ${_describe(e)}');
       return null;
     }
   }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -467,72 +468,17 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
     }
   }
 
-  void _refreshCategory({String? folderHint}) {
-    if (folderHint != null) {
-      try {
-        final dir = Directory(folderHint);
-        if (dir.existsSync()) {
-          final existingMap = {for (final e in _currentItems) e.path: e};
-          for (final entity in dir.listSync(followLinks: false)) {
-            if (entity is File) {
-              try {
-                final stat = entity.statSync();
-                if (!existingMap.containsKey(entity.path)) {
-                  final newNode = VfsNode(
-                    path: entity.path,
-                    name: p.basename(entity.path),
-                    size: stat.size,
-                    isDirectory: false,
-                    modified: stat.modified,
-                  );
-                  if (newNode.category.name.toLowerCase() == widget.title.toLowerCase() || newNode.isVideo) {
-                    _currentItems.add(newNode);
-                  }
-                } else {
-                  final existing = existingMap[entity.path]!;
-                  if (existing.size != stat.size || existing.modified != stat.modified) {
-                    final idx = _currentItems.indexWhere((e) => e.path == entity.path);
-                    if (idx != -1) {
-                      _currentItems[idx] = VfsNode(
-                        path: entity.path,
-                        name: existing.name,
-                        size: stat.size,
-                        isDirectory: false,
-                        modified: stat.modified,
-                      );
-                    }
-                  }
-                }
-              } catch (_) {}
-            }
-          }
-        }
-      } catch (_) {}
-    }
-
-    // Refresh all items in _currentItems from disk stats to guarantee fresh sizes
-    for (int i = 0; i < _currentItems.length; i++) {
-      final item = _currentItems[i];
-      try {
-        final file = File(item.path);
-        if (file.existsSync()) {
-          final stat = file.statSync();
-          if (stat.size != item.size || stat.modified != item.modified) {
-            _currentItems[i] = VfsNode(
-              path: item.path,
-              name: item.name,
-              size: stat.size,
-              isDirectory: false,
-              modified: stat.modified,
-            );
-          }
-        }
-      } catch (_) {}
-    }
+  Future<void> _refreshCategory({String? folderHint}) async {
+    final before = {for (final e in _currentItems) e.path};
+    final fresh = await _readAgain(List.of(_currentItems), folderHint, widget.title.toLowerCase());
+    if (!mounted) return;
 
     setState(() {
-      _currentItems.removeWhere((item) => !File(item.path).existsSync() && !Directory(item.path).existsSync());
-      _currentItems.sort((a, b) => b.modified.compareTo(a.modified));
+      // Items removed from the list in the meantime must not come back
+      final removed = before.difference({for (final e in _currentItems) e.path});
+      _currentItems
+        ..clear()
+        ..addAll(fresh.where((e) => !removed.contains(e.path)));
       if (_selectedFolderGroup != null &&
           !_currentItems.any((e) => p.dirname(e.path) == _selectedFolderGroup!.folderPath)) {
         _selectedFolderGroup = null;
@@ -541,6 +487,35 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       _isSelectionMode = false;
     });
   }
+
+  /// [items] as they are on the storage now, plus new files of this category in [folderHint].
+  static Future<List<VfsNode>> _readAgain(List<VfsNode> items, String? folderHint, String category) =>
+      Isolate.run(() {
+        VfsNode? read(String path, String name) {
+          final stat = FileStat.statSync(path);
+          if (stat.type == FileSystemEntityType.notFound) return null;
+          return VfsNode(
+            path: path,
+            name: name,
+            size: stat.size,
+            isDirectory: stat.type == FileSystemEntityType.directory,
+            modified: stat.modified,
+          );
+        }
+
+        final known = {for (final e in items) e.path};
+        final result = [for (final e in items) ?read(e.path, e.name)];
+        if (folderHint != null) {
+          try {
+            for (final entity in Directory(folderHint).listSync(followLinks: false)) {
+              if (entity is! File || known.contains(entity.path)) continue;
+              final node = read(entity.path, p.basename(entity.path));
+              if (node != null && (node.category.name.toLowerCase() == category || node.isVideo)) result.add(node);
+            }
+          } on FileSystemException catch (_) {}
+        }
+        return result..sort((a, b) => b.modified.compareTo(a.modified));
+      });
 
   Future<void> _handleBatchDelete() async {
     final selected = _selectedNodes;
@@ -725,11 +700,16 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
   }
 
   Future<void> _executeBatchDelete(List<VfsNode> selected, {required bool moveToTrash}) async {
+    // Undo must only bring back what is deleted now
+    if (moveToTrash) RecycleBinService.instance.clearRecentlyTrashed();
+    final deleted = <String>{};
     for (final node in selected) {
-      await widget.localVfs.delete(node.path, moveToTrash: moveToTrash);
+      if (await widget.localVfs.delete(node.path, moveToTrash: moveToTrash)) deleted.add(node.path);
     }
+    if (!mounted) return;
+    final failed = selected.length - deleted.length;
     setState(() {
-      _currentItems.removeWhere((e) => _selectedPaths.contains(e.path));
+      _currentItems.removeWhere((e) => deleted.contains(e.path));
       _selectedPaths.clear();
       _isSelectionMode = false;
       if (_selectedFolderGroup != null &&
@@ -738,11 +718,18 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       }
     });
 
-    if (mounted) {
+    final failedText = failed > 0 ? ', $failed could not be deleted' : '';
+    if (deleted.isEmpty) {
+      AeroToast.show(
+        context,
+        message: failed == 1 ? 'Could not delete "${selected.first.name}"' : 'Could not delete the $failed items',
+        tone: AeroToastTone.warning,
+      );
+    } else {
       if (moveToTrash) {
         AeroToast.show(
           context,
-          message: '${selected.length} item${selected.length == 1 ? '' : 's'} moved to Recycle Bin',
+          message: '${deleted.length} item${deleted.length == 1 ? '' : 's'} moved to Recycle Bin$failedText',
           tone: AeroToastTone.trash,
           actionLabel: 'Undo',
           onAction: () async {
@@ -768,7 +755,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       } else {
         AeroToast.show(
           context,
-          message: '${selected.length} items permanently deleted',
+          message: '${deleted.length} item${deleted.length == 1 ? '' : 's'} permanently deleted$failedText',
           tone: AeroToastTone.error,
         );
       }
@@ -812,7 +799,8 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
 
     final success = await SafeVaultService.instance.moveToVault(nodes);
     if (mounted) {
-      final movedPaths = nodes.map((e) => e.path).toSet();
+      // Files that could not be moved are still there
+      final movedPaths = {for (final n in nodes) if (!File(n.path).existsSync()) n.path};
       setState(() {
         _currentItems.removeWhere((e) => movedPaths.contains(e.path));
         _selectedPaths.clear();
@@ -857,6 +845,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       items: selected,
       targetDirPath: targetPath,
       targetVfs: targetVfs,
+      isMove: isMove,
     );
 
     if (resolvedItems == null || !mounted) {
@@ -1136,6 +1125,12 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
                       );
                     });
                   }
+                } else if (mounted) {
+                  AeroToast.show(
+                    context,
+                    message: 'Could not rename "${node.name}". "$newName" may already exist.',
+                    tone: AeroToastTone.warning,
+                  );
                 }
               }
               if (ctx.mounted) Navigator.pop(ctx);

@@ -1,8 +1,10 @@
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+
+import 'log_service.dart';
+import 'safe_files.dart';
 
 class TrashedItem {
   final String trashId;
@@ -44,8 +46,9 @@ class RecycleBinService {
   static final RecycleBinService instance = RecycleBinService();
   static const MethodChannel _storageChannel = MethodChannel('com.aerofiles.app/storage');
 
-  Directory? _trashDir;
-  File? _metaFile;
+  late Directory _trashDir;
+  late JsonListFile _index;
+  Future<void>? _ready;
   final List<TrashedItem> _items = [];
   final List<TrashedItem> _recentlyTrashed = [];
 
@@ -72,52 +75,132 @@ class RecycleBinService {
     } catch (_) {}
   }
 
-  Future<void> init() async {
-    try {
-      // Prefer same-mount storage /storage/emulated/0/.aerofiles_trash for instant atomic rename
-      const extStorage = '/storage/emulated/0';
-      if (await Directory(extStorage).exists()) {
-        _trashDir = Directory(p.join(extStorage, '.aerofiles_trash'));
-      } else {
-        final appDir = await getApplicationDocumentsDirectory();
-        _trashDir = Directory(p.join(appDir.path, '.aerofiles_trash'));
-      }
+  Future<void> init() => _ready ??= _init();
 
-      if (!await _trashDir!.exists()) {
-        await _trashDir!.create(recursive: true);
+  Future<void> _init() async {
+    // Prefer same-mount storage /storage/emulated/0/.aerofiles_trash for instant atomic rename
+    const extStorage = '/storage/emulated/0';
+    if (await Directory(extStorage).exists()) {
+      try {
+        await _open(Directory(p.join(extStorage, '.aerofiles_trash')));
+        await _takeOverFallbackBin();
+        return;
+      } catch (e) {
+        LogService.instance.warn('RECYCLE_BIN', 'Shared storage bin not available: $e');
       }
-      _metaFile = File(p.join(_trashDir!.path, 'metadata.json'));
-      await _loadMetadata();
-    } catch (_) {
-      final appDir = await getApplicationDocumentsDirectory();
-      _trashDir = Directory(p.join(appDir.path, '.aerofiles_trash'));
-      if (!await _trashDir!.exists()) {
-        await _trashDir!.create(recursive: true);
-      }
-      _metaFile = File(p.join(_trashDir!.path, 'metadata.json'));
-      await _loadMetadata();
+    }
+    await _open(await _fallbackDir());
+  }
+
+  Future<Directory> _fallbackDir() async =>
+      Directory(p.join((await getApplicationDocumentsDirectory()).path, '.aerofiles_trash'));
+
+  Future<void> _open(Directory dir) async {
+    await dir.create(recursive: true);
+    final index = JsonListFile(File(p.join(dir.path, 'metadata.json')));
+    final loaded = _parse(await index.read());
+    final lost = await _findUnlisted(dir, loaded);
+    _trashDir = dir;
+    _index = index;
+    _items
+      ..clear()
+      ..addAll([...loaded, ...lost]);
+    if (lost.isNotEmpty) {
+      LogService.instance.info('RECYCLE_BIN', 'Found ${lost.length} files missing from the list');
+      await _saveMetadata();
     }
   }
 
-  Future<void> _loadMetadata() async {
-    if (_metaFile != null && await _metaFile!.exists()) {
+  static List<TrashedItem> _parse(List<dynamic> list) {
+    final items = <TrashedItem>[];
+    for (final entry in list) {
       try {
-        final content = await _metaFile!.readAsString();
-        final List<dynamic> list = jsonDecode(content);
-        _items.clear();
-        for (final item in list) {
-          _items.add(TrashedItem.fromJson(item as Map<String, dynamic>));
-        }
+        items.add(TrashedItem.fromJson(entry as Map<String, dynamic>));
       } catch (_) {}
+    }
+    return items;
+  }
+
+  /// Files in the bin that the list does not know, so they could neither be restored nor deleted.
+  /// Where they came from is not known: they are restored to Download.
+  static Future<List<TrashedItem>> _findUnlisted(Directory dir, List<TrashedItem> known) async {
+    final knownIds = {for (final item in known) item.trashId};
+    final found = <TrashedItem>[];
+    await for (final entity in dir.list(followLinks: false)) {
+      final id = p.basename(entity.path);
+      final match = RegExp(r'^\d{13}_(.+)$', dotAll: true).firstMatch(id);
+      if (match == null || knownIds.contains(id)) continue;
+      final isDirectory = entity is Directory;
+      found.add(TrashedItem(
+        trashId: id,
+        originalPath: p.join(p.dirname(dir.path), 'Download', match.group(1)!),
+        name: match.group(1)!,
+        size: isDirectory ? 0 : (await entity.stat()).size,
+        isDirectory: isDirectory,
+        // Counts from when it was found, so auto-empty does not remove it before it was seen
+        deletedAt: DateTime.now(),
+      ));
+    }
+    return found;
+  }
+
+  /// Before storage access was granted, deleted files went to a bin inside the app's own folder.
+  Future<void> _takeOverFallbackBin() async {
+    try {
+      final old = await _fallbackDir();
+      if (!await old.exists()) return;
+      final items = _parse(await JsonListFile(File(p.join(old.path, 'metadata.json'))).read());
+      var moved = 0;
+      for (final item in items) {
+        final target = p.join(_trashDir.path, item.trashId);
+        if (await FileSystemEntity.type(target) != FileSystemEntityType.notFound) continue;
+        if (await _moveEntity(p.join(old.path, item.trashId), target, item.isDirectory)) {
+          _items.add(item);
+          moved++;
+        }
+      }
+      if (moved > 0) await _saveMetadata();
+    } catch (e) {
+      LogService.instance.warn('RECYCLE_BIN', 'Could not take over the old bin: $e');
     }
   }
 
   Future<void> _saveMetadata() async {
-    if (_metaFile != null) {
-      try {
-        final jsonList = _items.map((e) => e.toJson()).toList();
-        await _metaFile!.writeAsString(jsonEncode(jsonList));
-      } catch (_) {}
+    try {
+      await _index.write([for (final item in _items) item.toJson()]);
+    } catch (e) {
+      LogService.instance.error('RECYCLE_BIN', 'Could not save the list: $e');
+    }
+  }
+
+  /// Renames, or copies and deletes if [to] is on another storage.
+  Future<bool> _moveEntity(String from, String to, bool isDirectory) async {
+    try {
+      if (isDirectory) {
+        await Directory(from).rename(to);
+      } else {
+        await File(from).rename(to);
+      }
+      return true;
+    } catch (_) {}
+    final FileSystemEntity source = isDirectory ? Directory(from) : File(from);
+    final FileSystemEntity copy = isDirectory ? Directory(to) : File(to);
+    try {
+      if (isDirectory) {
+        await _copyDirectory(Directory(from), Directory(to));
+      } else {
+        await File(from).copy(to);
+      }
+    } catch (_) {
+      // Incomplete, and the source is untouched
+      await copy.delete(recursive: true).catchError((_) => copy);
+      return false;
+    }
+    try {
+      await source.delete(recursive: true);
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -137,7 +220,7 @@ class RecycleBinService {
   }
 
   Future<bool> moveToTrash(String filePath, {bool saveIndex = true}) async {
-    if (_trashDir == null) await init();
+    await init();
 
     try {
       final isDir = await FileSystemEntity.isDirectory(filePath);
@@ -145,39 +228,14 @@ class RecycleBinService {
       final stat = await FileStat.stat(filePath);
       // Same-named files trashed within one millisecond must not overwrite each other
       var stamp = DateTime.now().millisecondsSinceEpoch;
-      while (await FileSystemEntity.type(p.join(_trashDir!.path, '${stamp}_$name')) !=
+      while (await FileSystemEntity.type(p.join(_trashDir.path, '${stamp}_$name')) !=
           FileSystemEntityType.notFound) {
         stamp++;
       }
       final trashId = '${stamp}_$name';
-      final targetPath = p.join(_trashDir!.path, trashId);
+      final targetPath = p.join(_trashDir.path, trashId);
 
-      // Attempt atomic filesystem move
-      bool moved = false;
-      try {
-        if (isDir) {
-          await Directory(filePath).rename(targetPath);
-        } else {
-          await File(filePath).rename(targetPath);
-        }
-        moved = true;
-      } catch (_) {
-        // Cross-device link (EXDEV) or permission: fall back to copy + delete
-        try {
-          if (isDir) {
-            await _copyDirectory(Directory(filePath), Directory(targetPath));
-            await Directory(filePath).delete(recursive: true);
-          } else {
-            await File(filePath).copy(targetPath);
-            await File(filePath).delete();
-          }
-          moved = true;
-        } catch (_) {
-          moved = false;
-        }
-      }
-
-      if (!moved) return false;
+      if (!await _moveEntity(filePath, targetPath, isDir)) return false;
 
       final item = TrashedItem(
         trashId: trashId,
@@ -198,55 +256,34 @@ class RecycleBinService {
     }
   }
 
-  Future<bool> restore(TrashedItem item) async {
-    if (_trashDir == null) await init();
+  Future<bool> restore(TrashedItem item) async => await restoreItem(item) != null;
+
+  /// Puts [item] back and returns where it went, or null if that failed. If something else has
+  /// taken its place since, it gets a numbered name next to it.
+  Future<String?> restoreItem(TrashedItem item) async {
+    await init();
 
     try {
-      final trashPath = p.join(_trashDir!.path, item.trashId);
-      final destDir = Directory(p.dirname(item.originalPath));
-      if (!await destDir.exists()) {
-        await destDir.create(recursive: true);
+      await Directory(p.dirname(item.originalPath)).create(recursive: true);
+      final target = await freePath(item.originalPath, isDirectory: item.isDirectory);
+      if (!await _moveEntity(p.join(_trashDir.path, item.trashId), target, item.isDirectory)) {
+        return null;
       }
-
-      bool restored = false;
-      try {
-        if (item.isDirectory) {
-          await Directory(trashPath).rename(item.originalPath);
-        } else {
-          await File(trashPath).rename(item.originalPath);
-        }
-        restored = true;
-      } catch (_) {
-        try {
-          if (item.isDirectory) {
-            await _copyDirectory(Directory(trashPath), Directory(item.originalPath));
-            await Directory(trashPath).delete(recursive: true);
-          } else {
-            await File(trashPath).copy(item.originalPath);
-            await File(trashPath).delete();
-          }
-          restored = true;
-        } catch (_) {
-          restored = false;
-        }
-      }
-
-      if (!restored) return false;
 
       _items.removeWhere((i) => i.trashId == item.trashId);
       await _saveMetadata();
-      await notifyMediaScanner(item.originalPath);
-      return true;
+      await notifyMediaScanner(target);
+      return target;
     } catch (_) {
-      return false;
+      return null;
     }
   }
 
   Future<bool> permanentDelete(TrashedItem item) async {
-    if (_trashDir == null) await init();
+    await init();
 
     try {
-      final trashPath = p.join(_trashDir!.path, item.trashId);
+      final trashPath = p.join(_trashDir.path, item.trashId);
       if (item.isDirectory) {
         final d = Directory(trashPath);
         if (await d.exists()) await d.delete(recursive: true);
@@ -261,6 +298,21 @@ class RecycleBinService {
     } catch (_) {
       return false;
     }
+  }
+
+  static const keepDuration = Duration(days: 30);
+
+  /// Deletes what has been in the bin for longer than [keepDuration], counted from [since] at the earliest.
+  Future<int> deleteExpired({required DateTime since, DateTime? now}) async {
+    await init();
+    final limit = (now ?? DateTime.now()).subtract(keepDuration);
+    if (since.isAfter(limit)) return 0;
+    var count = 0;
+    for (final item in _items.where((i) => i.deletedAt.isBefore(limit)).toList()) {
+      if (await permanentDelete(item)) count++;
+    }
+    if (count > 0) LogService.instance.info('RECYCLE_BIN', 'Auto-empty deleted $count old items');
+    return count;
   }
 
   Future<void> emptyTrash() async {

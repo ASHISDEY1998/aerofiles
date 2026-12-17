@@ -145,6 +145,11 @@ class LogService extends ChangeNotifier {
     log(tag, message, level: 'ERROR', error: errDetails);
   }
 
+  /// Hides passwords and access tokens in addresses.
+  static String redact(String text) => text
+      .replaceAllMapped(RegExp(r'(://)[^/\s@]+@'), (m) => '${m[1]}***@')
+      .replaceAllMapped(RegExp(r'''([?&]auth=)[^&\s"']+'''), (m) => '${m[1]}***');
+
   void log(String tag, String message, {String level = 'INFO', String? error}) {
     if (!_isLoggingEnabled) return;
 
@@ -152,8 +157,8 @@ class LogService extends ChangeNotifier {
       timestamp: DateTime.now(),
       level: level,
       tag: tag,
-      message: message,
-      error: error,
+      message: redact(message),
+      error: error == null ? null : redact(error),
     );
 
     _recentEntries.add(entry);
@@ -213,7 +218,7 @@ class LogService extends ChangeNotifier {
     try {
       if (_logFile != null && await _logFile!.exists()) {
         final content = await _logFile!.readAsString();
-        buffer.write(content);
+        buffer.write(redact(content)); // Also what the player or an older version wrote
       } else {
         for (final entry in _recentEntries) {
           buffer.writeln(entry.toString());

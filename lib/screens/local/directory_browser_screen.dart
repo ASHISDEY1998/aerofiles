@@ -922,6 +922,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       items: clip,
       targetDirPath: _currentPath,
       targetVfs: widget.vfs,
+      isMove: isCut,
     );
 
     if (resolvedItems == null || !mounted) return;
@@ -944,37 +945,23 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       duration: const Duration(seconds: 2),
     );
 
-    bool ok = false;
     if (isCut) {
-      ok = await FileOperationService.instance.moveItems(
+      await FileOperationService.instance.moveItems(
         items: resolvedItems,
         targetDirPath: _currentPath,
         targetVfs: widget.vfs,
         sourceVfs: sourceVfs,
       );
-      if (ok) {
-        FileOperationService.instance.clipboardItems.clear();
-      }
+      FileOperationService.instance.clipboardItems.clear();
     } else {
-      ok = await FileOperationService.instance.copyItems(
+      await FileOperationService.instance.copyItems(
         items: resolvedItems,
         targetDirPath: _currentPath,
         targetVfs: widget.vfs,
         sourceVfs: sourceVfs,
       );
     }
-
-    if (mounted) {
-      _loadDirectory();
-      AeroToast.show(
-        context,
-        message: ok
-            ? 'Successfully pasted ${resolvedItems.length} item${resolvedItems.length == 1 ? '' : 's'}'
-            : 'Failed to paste some items',
-        tone: ok ? AeroToastTone.success : AeroToastTone.warning,
-        duration: const Duration(seconds: 3),
-      );
-    }
+    // The transfer runs in the background from here and shows its own result
   }
 
   Future<void> _handleBatchTransfer({required bool isMove}) async {
@@ -1011,6 +998,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
         items: selected,
         targetDirPath: targetPath,
         targetVfs: targetVfs,
+        isMove: isMove,
       );
 
       if (resolvedItems == null || !mounted) return;
@@ -1298,7 +1286,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
               if (newName.isNotEmpty && newName != node.name) {
                 Navigator.pop(ctx);
                 if (!await widget.vfs.rename(node.path, newName)) {
-                  _showNotice('Could not rename "${node.name}"');
+                  _showNotice('Could not rename "${node.name}". "$newName" may already exist.');
                 }
                 _loadDirectory();
               }
@@ -1501,14 +1489,14 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(
-                                CupertinoIcons.wifi_exclamationmark,
+                              Icon(
+                                _isNetwork ? CupertinoIcons.wifi_exclamationmark : CupertinoIcons.lock_fill,
                                 size: 56,
                                 color: AppleColors.systemOrange,
                               ),
                               const SizedBox(height: 16),
                               Text(
-                                'Connection Failed',
+                                'Could Not Open Folder',
                                 style: TextStyle(
                                   color: isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight,
                                   fontSize: 18,
@@ -1528,7 +1516,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                               CupertinoButton.filled(
                                 padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
                                 onPressed: _loadDirectory,
-                                child: const Text('Retry Connection', style: TextStyle(fontWeight: FontWeight.w600)),
+                                child: const Text('Try Again', style: TextStyle(fontWeight: FontWeight.w600)),
                               ),
                             ],
                           ),
