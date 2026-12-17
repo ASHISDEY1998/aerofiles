@@ -5,6 +5,7 @@ import '../../models/vfs_node.dart';
 import '../../services/media/video_editor_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
+import '../../widgets/aero_dialog.dart';
 import 'video_render_progress_dialog.dart';
 
 class VideoMergeDialog extends StatefulWidget {
@@ -87,7 +88,7 @@ class _VideoMergeDialogState extends State<VideoMergeDialog> {
         height: MediaQuery.of(context).size.height * 0.72,
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF1C1C1E) : Colors.white,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(kAeroPopupRadius)),
       ),
       child: SafeArea(
         top: false,

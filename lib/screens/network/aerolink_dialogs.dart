@@ -8,6 +8,7 @@ import '../../services/network/aerolink_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
+import '../../widgets/aero_dialog.dart';
 
 class AeroLinkPairDialog extends StatefulWidget {
   final AeroLinkDevice device;
@@ -59,7 +60,7 @@ class _AeroLinkPairDialogState extends State<AeroLinkPairDialog> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return CupertinoAlertDialog(
+    return AeroDialog(
       title: Column(
         children: [
           const Icon(CupertinoIcons.lock_shield_fill, color: AppleColors.systemBlue, size: 36),
@@ -104,11 +105,11 @@ class _AeroLinkPairDialogState extends State<AeroLinkPairDialog> {
         ),
       ),
       actions: [
-        CupertinoDialogAction(
+        AeroDialogAction(
           child: const Text('Cancel'),
           onPressed: () => Navigator.pop(context, false),
         ),
-        CupertinoDialogAction(
+        AeroDialogAction(
           isDefaultAction: true,
           onPressed: _isLoading ? null : _handlePair,
           child: _isLoading ? const CupertinoActivityIndicator(radius: 8) : const Text('Pair & Connect'),
@@ -155,54 +156,32 @@ class _AeroLinkSharesSheetState extends State<AeroLinkSharesSheet> {
 
     showCupertinoModalPopup(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: const Text('Add Shared Folder or File'),
         message: const Text('Share any folder or individual file on your device with other AeroFiles devices.'),
         actions: [
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.folder_badge_plus,
+            iconColor: AppleColors.systemBlue,
+            label: 'Pick Any Folder...',
             onPressed: () {
               Navigator.pop(ctx);
               _openStoragePicker(AeroLinkPickerMode.folder);
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.folder_badge_plus, size: 18, color: AppleColors.systemBlue),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Pick Any Folder...',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.doc_fill,
+            iconColor: AppleColors.systemGreen,
+            label: 'Pick Any File...',
             onPressed: () {
               Navigator.pop(ctx);
               _openStoragePicker(AeroLinkPickerMode.file);
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.doc_fill, size: 18, color: AppleColors.systemGreen),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Pick Any File...',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
           ),
           for (final c in quickFolders)
-            CupertinoActionSheetAction(
+            AeroSheetAction(
+              icon: CupertinoIcons.folder,
+              label: c['name']!,
               onPressed: () {
                 Navigator.pop(ctx);
                 final dir = Directory(c['path']!);
@@ -214,26 +193,8 @@ class _AeroLinkSharesSheetState extends State<AeroLinkSharesSheet> {
                 _service.addShare(name: c['name']!, localPath: c['path']!);
                 setState(() {});
               },
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(CupertinoIcons.folder, size: 16),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      c['name']!,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
             ),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          child: const Text('Cancel'),
-          onPressed: () => Navigator.pop(ctx),
-        ),
       ),
     );
   }
@@ -258,7 +219,7 @@ class _AeroLinkSharesSheetState extends State<AeroLinkSharesSheet> {
     final controller = TextEditingController(text: _service.deviceName);
     showCupertinoDialog(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: const Text('Device Sharing Name'),
         content: Padding(
           padding: const EdgeInsets.only(top: 10),
@@ -269,11 +230,11 @@ class _AeroLinkSharesSheetState extends State<AeroLinkSharesSheet> {
           ),
         ),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
             child: const Text('Cancel'),
             onPressed: () => Navigator.pop(ctx),
           ),
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDefaultAction: true,
             child: const Text('Save'),
             onPressed: () {

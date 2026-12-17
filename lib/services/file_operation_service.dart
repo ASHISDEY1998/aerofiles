@@ -1,14 +1,13 @@
 import 'dart:io';
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:intl/intl.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 import '../models/vfs_node.dart';
-import '../theme/apple_theme.dart';
 import '../widgets/aero_toast.dart';
+import '../widgets/aero_dialog.dart';
+import '../widgets/file_info_sheet.dart';
 import 'log_service.dart';
 import 'safe_files.dart';
 import 'transfer_manager_service.dart';
@@ -110,24 +109,23 @@ class FileOperationService {
     final choice = await showCupertinoDialog<ConflictResolution>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: Text(title),
         content: Padding(
           padding: const EdgeInsets.only(top: 8.0),
           child: Text(content),
         ),
         actions: [
-          CupertinoDialogAction(
-            isDestructiveAction: true,
+          AeroDialogAction(
             onPressed: () => Navigator.pop(ctx, ConflictResolution.cancel),
             child: const Text('Cancel'),
           ),
-          CupertinoDialogAction(
+          AeroDialogAction(
             onPressed: () => Navigator.pop(ctx, ConflictResolution.skip),
             child: Text(isSingle ? 'Skip' : 'Skip Existing'),
           ),
-          CupertinoDialogAction(
-            isDefaultAction: true,
+          AeroDialogAction(
+            isDestructiveAction: true,
             onPressed: () => Navigator.pop(ctx, ConflictResolution.replace),
             child: Text(isSingle ? 'Replace' : 'Replace All'),
           ),
@@ -266,84 +264,7 @@ class FileOperationService {
     if (context.mounted) _showNotice(context, 'No browser found to open the link');
   }
 
-  void showFileInfo(BuildContext context, VfsNode node) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final dateStr = DateFormat('yyyy-MM-dd HH:mm:ss').format(node.modified);
-
-    showCupertinoModalPopup(
-      context: context,
-      builder: (ctx) => CupertinoActionSheet(
-        title: Text(
-          node.name,
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-        ),
-        message: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 10),
-            _infoRow('Type', node.isDirectory ? 'Folder' : (node.extension.isEmpty ? 'File' : node.extension.toUpperCase()), isDark),
-            _infoRow('Size', '${node.formattedSize} (${NumberFormat('#,###').format(node.size)} bytes)', isDark),
-            _infoRow('Modified', dateStr, isDark),
-            _infoRow('Path', node.path, isDark, isPath: true, onCopy: () {
-              Clipboard.setData(ClipboardData(text: node.path));
-              Navigator.pop(ctx);
-              AeroToast.show(
-                context,
-                message: 'Path copied to clipboard',
-                tone: AeroToastTone.success,
-                duration: const Duration(seconds: 2),
-              );
-            }),
-          ],
-        ),
-        actions: [
-          CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _infoRow(String label, String value, bool isDark, {bool isPath = false, VoidCallback? onCopy}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 70,
-            child: Text(
-              '$label:',
-              style: TextStyle(
-                fontWeight: FontWeight.w600,
-                color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                fontSize: 13,
-              ),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              value,
-              maxLines: isPath ? 3 : 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight,
-                fontSize: 13,
-              ),
-            ),
-          ),
-          if (isPath && onCopy != null) ...[
-            const SizedBox(width: 4),
-            GestureDetector(
-              onTap: onCopy,
-              child: const Icon(CupertinoIcons.doc_on_doc, size: 14, color: AppleColors.systemBlue),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
+  /// Shows what is known about the files. For a single video or song on this phone that includes its
+  /// length, resolution and formats.
+  void showInfo(BuildContext context, List<VfsNode> nodes) => showNodeInfo(context, nodes);
 }

@@ -11,7 +11,6 @@ import '../../services/log_service.dart';
 import '../../services/media/media_player_service.dart';
 import '../../services/media/playback_history_service.dart';
 import '../../services/recycle_bin_service.dart';
-import '../../services/settings_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/vfs_provider.dart';
@@ -22,6 +21,9 @@ import '../../widgets/native_video_surface.dart';
 import '../../widgets/delayed_spinner.dart';
 import '../../services/media/swipe_seek_controller.dart';
 import '../../services/media/player_diagnostics.dart';
+import '../../widgets/file_prompts.dart';
+import '../../widgets/aero_dialog.dart';
+import '../../widgets/aero_selection_bar.dart';
 import 'video_trim_screen.dart';
 
 class UniversalVideoPlayerScreen extends StatefulWidget {
@@ -635,7 +637,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   }
 
   // Delete Video Actions with identical Apple confirmation popup
-  void _confirmDeleteCurrentVideo() {
+  Future<void> _confirmDeleteCurrentVideo() async {
     if (_playlist.isEmpty || _currentIndex >= _playlist.length) return;
     final currentNode = _playlist[_currentIndex];
 
@@ -649,217 +651,12 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       return;
     }
 
-    // Network drives have no Recycle Bin: deleting there is always final, so always ask
-    if (widget.vfs != null && widget.vfs is! LocalVfs) {
-      _confirmPermanentDelete(currentNode);
-      return;
-    }
-
-    final settings = SettingsService.instance;
-    final behavior = settings.deleteBehavior;
-
-    if (behavior == DeleteBehavior.recycleBin) {
-      _executeDeleteCurrentVideo(currentNode, moveToTrash: true);
-      return;
-    } else if (behavior == DeleteBehavior.permanent) {
-      _confirmPermanentDelete(currentNode);
-      return;
-    }
-
-    bool moveToTrash = true;
-    bool rememberChoice = false;
-
-    showCupertinoDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-
-          return CupertinoAlertDialog(
-            title: Text('Delete "${currentNode.name}"?'),
-            content: Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Choose how to delete this video:',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-
-                  // Option 1: Move to Recycle Bin
-                  GestureDetector(
-                    onTap: () => setDialogState(() => moveToTrash = true),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: moveToTrash
-                            ? (isDark
-                                ? AppleColors.systemBlue.withValues(alpha: 0.2)
-                                : AppleColors.systemBlueLight.withValues(alpha: 0.15))
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            moveToTrash ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
-                            color: moveToTrash ? AppleColors.systemBlue : AppleColors.textTertiary,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Move to Recycle Bin',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: isDark ? Colors.white : Colors.black,
-                                  ),
-                                ),
-                                Text(
-                                  'Safely restore anytime from Trash',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-
-                  // Option 2: Delete Permanently
-                  GestureDetector(
-                    onTap: () => setDialogState(() => moveToTrash = false),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: !moveToTrash
-                            ? (isDark
-                                ? AppleColors.systemRed.withValues(alpha: 0.2)
-                                : AppleColors.systemRed.withValues(alpha: 0.15))
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            !moveToTrash ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
-                            color: !moveToTrash ? AppleColors.systemRed : AppleColors.textTertiary,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Delete Permanently',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: isDark ? Colors.white : Colors.black,
-                                  ),
-                                ),
-                                Text(
-                                  'Cannot be undone. Space is freed now.',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 14),
-
-                  // Remember choice checkbox
-                  GestureDetector(
-                    onTap: () => setDialogState(() => rememberChoice = !rememberChoice),
-                    child: Row(
-                      children: [
-                        Icon(
-                          rememberChoice ? CupertinoIcons.checkmark_square_fill : CupertinoIcons.square,
-                          size: 18,
-                          color: rememberChoice ? AppleColors.systemBlue : AppleColors.textTertiary,
-                        ),
-                        const SizedBox(width: 8),
-                        const Expanded(
-                          child: Text(
-                            'Make this the default choice',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              CupertinoDialogAction(
-                child: const Text('Cancel'),
-                onPressed: () => Navigator.pop(ctx),
-              ),
-              CupertinoDialogAction(
-                isDestructiveAction: !moveToTrash,
-                child: Text(moveToTrash ? 'Move to Bin' : 'Delete'),
-                onPressed: () async {
-                  Navigator.pop(ctx);
-                  if (rememberChoice) {
-                    await settings.setDeleteBehavior(
-                      moveToTrash ? DeleteBehavior.recycleBin : DeleteBehavior.permanent,
-                    );
-                  }
-                  _executeDeleteCurrentVideo(currentNode, moveToTrash: moveToTrash);
-                },
-              ),
-            ],
-          );
-        },
-      ),
+    final moveToTrash = await askHowToDelete(
+      context,
+      [currentNode],
+      isNetwork: widget.vfs != null && widget.vfs is! LocalVfs,
     );
-  }
-
-  void _confirmPermanentDelete(VfsNode node) {
-    showCupertinoDialog(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text('Permanently delete "${node.name}"?'),
-        content: const Text('This cannot be undone and will permanently remove this video from your storage.'),
-        actions: [
-          CupertinoDialogAction(
-            child: const Text('Cancel'),
-            onPressed: () => Navigator.pop(ctx),
-          ),
-          CupertinoDialogAction(
-            isDestructiveAction: true,
-            child: const Text('Delete Permanently'),
-            onPressed: () {
-              Navigator.pop(ctx);
-              _executeDeleteCurrentVideo(node, moveToTrash: false);
-            },
-          ),
-        ],
-      ),
-    );
+    if (moveToTrash != null && mounted) await _executeDeleteCurrentVideo(currentNode, moveToTrash: moveToTrash);
   }
 
   Future<void> _executeDeleteCurrentVideo(VfsNode node, {required bool moveToTrash}) async {
@@ -1139,7 +936,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   }
 
   void _showDecoderSheet() {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final current = _mediaService.decoderMode.value;
     final st = _mediaService.player.state;
     final dims = (st.width != null && st.height != null && st.width! > 0)
@@ -1152,7 +948,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
 
     showCupertinoModalPopup(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: const Text('Video Decoder Engine'),
         message: Text(
           'Switch Hardware / Software decoding (MX-style fallback)\n'
@@ -1161,7 +957,10 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         actions: [
           ...VideoDecoderMode.values.map((mode) {
             final isSelected = mode == current;
-            return CupertinoActionSheetAction(
+            return AeroSheetAction(
+              label: mode.title,
+              subtitle: mode.subtitle,
+              selected: isSelected,
               onPressed: () {
                 Navigator.pop(ctx);
                 if (mode != current) {
@@ -1169,44 +968,9 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                   _switchDecoderAndReload(mode, byUser: true);
                 }
               },
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (isSelected) ...[
-                        const Icon(CupertinoIcons.checkmark_alt, color: AppleColors.systemBlue, size: 18),
-                        const SizedBox(width: 6),
-                      ],
-                      Text(
-                        mode.title,
-                        style: TextStyle(
-                          color: isSelected
-                              ? AppleColors.systemBlue
-                              : (isDark ? Colors.white : Colors.black),
-                          fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    mode.subtitle,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: isDark ? Colors.white60 : Colors.black54,
-                    ),
-                  ),
-                ],
-              ),
             );
           }),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
       ),
     );
   }
@@ -1370,7 +1134,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
             ),
             decoration: BoxDecoration(
               color: isDark ? const Color(0xFF1C1C1E) : Colors.white,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(kAeroPopupRadius)),
             ),
             child: SafeArea(
               child: Column(
@@ -1558,11 +1322,12 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
 
         showCupertinoModalPopup(
           context: context,
-          builder: (ctx) => CupertinoActionSheet(
+          builder: (ctx) => AeroActionSheet(
             title: const Text('Available Subtitle Files'),
             message: const Text('Select a subtitle file to load'),
             actions: [
-              ...subs.map((f) => CupertinoActionSheetAction(
+              ...subs.map((f) => AeroSheetAction(
+                label: p.basename(f.path),
                 onPressed: () {
                   _mediaService.setSubtitleTrack(SubtitleTrack.uri(f.path, title: p.basename(f.path)));
                   Navigator.pop(ctx);
@@ -1571,13 +1336,8 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                     tone: AeroToastTone.success,
                   );
                 },
-                child: Text(p.basename(f.path)),
               )),
             ],
-            cancelButton: CupertinoActionSheetAction(
-              child: const Text('Cancel'),
-              onPressed: () => Navigator.pop(ctx),
-            ),
           ),
         );
       }
@@ -1589,30 +1349,104 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   void _showSpeedSelector() {
     showCupertinoModalPopup(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: const Text('Playback Speed'),
         actions: [
           for (final s in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
-            CupertinoActionSheetAction(
+            AeroSheetAction(
+              label: '${s}x${s == 1.0 ? ' (Normal)' : ''}',
+              selected: _playbackSpeed == s,
               onPressed: () {
                 Navigator.pop(ctx);
                 setState(() => _playbackSpeed = s);
                 _mediaService.setRate(s);
               },
-              child: Text(
-                '${s}x${_playbackSpeed == s ? " ✓" : ""}',
-                style: TextStyle(
-                  color: _playbackSpeed == s ? AppleColors.systemBlue : null,
-                  fontWeight: _playbackSpeed == s ? FontWeight.bold : FontWeight.normal,
-                ),
-              ),
             ),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          child: const Text('Cancel'),
-          onPressed: () => Navigator.pop(ctx),
-        ),
       ),
+    );
+  }
+
+  void _showVideoInfo() {
+    if (_currentIndex >= _playlist.length) return;
+    FileOperationService.instance.showInfo(context, [_playlist[_currentIndex]]);
+  }
+
+  Future<void> _trimCurrentVideo() async {
+    if (_currentIndex < _playlist.length) {
+      _mediaService.pause();
+      final currentNode = _playlist[_currentIndex];
+      final vfs = widget.vfs ?? LocalVfs();
+      final changed = await Navigator.push<bool>(
+        context,
+        CupertinoPageRoute(
+          builder: (_) => VideoTrimScreen(node: currentNode, vfs: vfs),
+        ),
+      );
+      if (changed == true && mounted) {
+        setState(() {
+          _hasModifiedAny = true;
+        });
+        try {
+          final f = File(currentNode.path);
+          if (f.existsSync()) {
+            final s = f.statSync();
+            _playlist[_currentIndex] = VfsNode(
+              path: currentNode.path,
+              name: currentNode.name,
+              size: s.size,
+              isDirectory: false,
+              modified: s.modified,
+            );
+          }
+        } catch (_) {}
+        _playVideoAtIndex(_currentIndex);
+      }
+    }
+  }
+
+  void _showMoreMenu({required bool canTrim, required bool readOnly}) {
+    if (_currentIndex >= _playlist.length) return;
+    final node = _playlist[_currentIndex];
+    showActionMenu(
+      context,
+      title: node.name,
+      actions: [
+        AeroAction(icon: CupertinoIcons.info_circle, label: 'Video Info', onTap: _showVideoInfo),
+        if (canTrim) AeroAction(icon: CupertinoIcons.scissors, label: 'Trim Video', onTap: _trimCurrentVideo),
+        AeroAction(
+          icon: CupertinoIcons.captions_bubble,
+          label: 'Subtitles',
+          onTap: () => _showTrackSheet(isAudio: false),
+        ),
+        AeroAction(
+          icon: CupertinoIcons.speaker_2,
+          label: 'Audio Tracks',
+          onTap: () => _showTrackSheet(isAudio: true),
+        ),
+        AeroAction(
+          icon: CupertinoIcons.speedometer,
+          label: 'Speed (${_playbackSpeed}x)',
+          onTap: _showSpeedSelector,
+        ),
+        AeroAction(
+          icon: Icons.picture_in_picture_alt_rounded,
+          label: 'Picture-in-Picture',
+          onTap: _enterPipMode,
+        ),
+        AeroAction(
+          icon: CupertinoIcons.arrow_up_right_square,
+          label: 'Open with...',
+          onTap: () => FileOperationService.instance.openWith(context, node, onTop: true),
+        ),
+        AeroAction(
+          icon: CupertinoIcons.trash,
+          label: readOnly ? 'Delete (Read-only)' : 'Delete',
+          enabled: !readOnly,
+          isDestructive: true,
+          onTap: _confirmDeleteCurrentVideo,
+        ),
+      ],
     );
   }
 
@@ -2376,27 +2210,15 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                               tooltip: 'Audio Tracks',
                               onPressed: () => _showTrackSheet(isAudio: true),
                             ),
-                            PopupMenuButton<double>(
+                            IconButton(
                               icon: const Icon(CupertinoIcons.speedometer, color: Colors.white),
                               tooltip: 'Speed',
-                              color: AppleColors.darkElevated,
-                              onSelected: (speed) {
-                                setState(() => _playbackSpeed = speed);
-                                _mediaService.setRate(speed);
-                              },
-                              itemBuilder: (ctx) => [
-                                for (final s in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
-                                  PopupMenuItem(
-                                    value: s,
-                                    child: Text(
-                                      '${s}x',
-                                      style: TextStyle(
-                                        color: _playbackSpeed == s ? AppleColors.systemBlue : Colors.white,
-                                        fontWeight: _playbackSpeed == s ? FontWeight.bold : FontWeight.normal,
-                                      ),
-                                    ),
-                                  ),
-                              ],
+                              onPressed: _showSpeedSelector,
+                            ),
+                            IconButton(
+                              icon: const Icon(CupertinoIcons.info_circle, color: Colors.white),
+                              tooltip: 'Video Info',
+                              onPressed: _showVideoInfo,
                             ),
                             IconButton(
                               icon: Icon(
@@ -2408,150 +2230,13 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                             ),
                           ] else ...[
                             // Compact phone / Portrait: Clean "More" Menu preventing layout squashing
-                            PopupMenuButton<String>(
+                            IconButton(
                               icon: const Icon(CupertinoIcons.ellipsis_circle, color: Colors.white),
                               tooltip: 'More options',
-                              color: AppleColors.darkElevated,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                              onSelected: (val) async {
-                                switch (val) {
-                                  case 'open_with':
-                                    if (_currentIndex < _playlist.length) {
-                                      FileOperationService.instance.openWith(context, _playlist[_currentIndex], onTop: true);
-                                    }
-                                    break;
-                                  case 'trim':
-                                    if (_currentIndex < _playlist.length) {
-                                      _mediaService.pause();
-                                      final currentNode = _playlist[_currentIndex];
-                                      final vfs = widget.vfs ?? LocalVfs();
-                                      final changed = await Navigator.push<bool>(
-                                        context,
-                                        CupertinoPageRoute(
-                                          builder: (_) => VideoTrimScreen(node: currentNode, vfs: vfs),
-                                        ),
-                                      );
-                                      if (changed == true && mounted) {
-                                        setState(() {
-                                          _hasModifiedAny = true;
-                                        });
-                                        try {
-                                          final f = File(currentNode.path);
-                                          if (f.existsSync()) {
-                                            final s = f.statSync();
-                                            _playlist[_currentIndex] = VfsNode(
-                                              path: currentNode.path,
-                                              name: currentNode.name,
-                                              size: s.size,
-                                              isDirectory: false,
-                                              modified: s.modified,
-                                            );
-                                          }
-                                        } catch (_) {}
-                                        _playVideoAtIndex(_currentIndex);
-                                      }
-                                    }
-                                    break;
-                                  case 'pip':
-                                    _enterPipMode();
-                                    break;
-                                  case 'subtitles':
-                                    _showTrackSheet(isAudio: false);
-                                    break;
-                                  case 'audio':
-                                    _showTrackSheet(isAudio: true);
-                                    break;
-                                  case 'speed':
-                                    _showSpeedSelector();
-                                    break;
-                                  case 'delete':
-                                    _confirmDeleteCurrentVideo();
-                                    break;
-                                }
-                              },
-                              itemBuilder: (ctx) => [
-                                const PopupMenuItem(
-                                  value: 'open_with',
-                                  child: Row(
-                                    children: [
-                                      Icon(CupertinoIcons.arrow_up_right_square, color: Colors.white, size: 20),
-                                      SizedBox(width: 12),
-                                      Text('Open in External App', style: TextStyle(color: Colors.white)),
-                                    ],
-                                  ),
-                                ),
-                                if (isLocal && _currentIndex < _playlist.length)
-                                  const PopupMenuItem(
-                                    value: 'trim',
-                                    child: Row(
-                                      children: [
-                                        Icon(CupertinoIcons.scissors, color: Colors.white, size: 20),
-                                        SizedBox(width: 12),
-                                        Text('Trim Video', style: TextStyle(color: Colors.white)),
-                                      ],
-                                    ),
-                                  ),
-                                const PopupMenuItem(
-                                  value: 'pip',
-                                  child: Row(
-                                    children: [
-                                      Icon(Icons.picture_in_picture_alt_rounded, color: Colors.white, size: 20),
-                                      SizedBox(width: 12),
-                                      Text('Picture-in-Picture', style: TextStyle(color: Colors.white)),
-                                    ],
-                                  ),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'subtitles',
-                                  child: Row(
-                                    children: [
-                                      Icon(CupertinoIcons.captions_bubble, color: Colors.white, size: 20),
-                                      SizedBox(width: 12),
-                                      Text('Subtitles', style: TextStyle(color: Colors.white)),
-                                    ],
-                                  ),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'audio',
-                                  child: Row(
-                                    children: [
-                                      Icon(CupertinoIcons.speaker_2, color: Colors.white, size: 20),
-                                      SizedBox(width: 12),
-                                      Text('Audio Tracks', style: TextStyle(color: Colors.white)),
-                                    ],
-                                  ),
-                                ),
-                                PopupMenuItem(
-                                  value: 'speed',
-                                  child: Row(
-                                    children: [
-                                      const Icon(CupertinoIcons.speedometer, color: Colors.white, size: 20),
-                                      const SizedBox(width: 12),
-                                      Text('Speed (${_playbackSpeed}x)', style: const TextStyle(color: Colors.white)),
-                                    ],
-                                  ),
-                                ),
-                                PopupMenuItem(
-                                  value: 'delete',
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        CupertinoIcons.trash,
-                                        color: isAeroLink ? Colors.grey : AppleColors.systemRed,
-                                        size: 20,
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Text(
-                                        isAeroLink ? 'Delete (Read-only)' : 'Delete Video',
-                                        style: TextStyle(
-                                          color: isAeroLink ? Colors.grey : AppleColors.systemRed,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
+                              onPressed: () => _showMoreMenu(
+                                canTrim: isLocal && _currentIndex < _playlist.length,
+                                readOnly: isAeroLink,
+                              ),
                             ),
                           ],
                         ],

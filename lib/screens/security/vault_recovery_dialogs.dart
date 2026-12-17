@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../services/security/safe_vault_service.dart';
 import '../../services/security/vault_crypto.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_dialog.dart';
 
 enum VaultRecoveryChoice { recovered, startOver }
 
@@ -74,7 +75,7 @@ class _NewCodeDialogState extends State<_NewCodeDialog> {
   @override
   Widget build(BuildContext context) {
     if (_confirming) {
-      return CupertinoAlertDialog(
+      return AeroDialog(
         title: const Text('Confirm Recovery Code'),
         content: Column(
           children: [
@@ -95,11 +96,11 @@ class _NewCodeDialogState extends State<_NewCodeDialog> {
           ],
         ),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
             onPressed: _busy ? null : () => setState(() => _confirming = false),
             child: const Text('Back'),
           ),
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDefaultAction: true,
             onPressed: _busy ? null : _confirm,
             child: const Text('Confirm'),
@@ -107,7 +108,7 @@ class _NewCodeDialogState extends State<_NewCodeDialog> {
         ],
       );
     }
-    return CupertinoAlertDialog(
+    return AeroDialog(
       title: const Text('Save Your Recovery Code'),
       content: Column(
         children: [
@@ -130,19 +131,19 @@ class _NewCodeDialogState extends State<_NewCodeDialog> {
         ],
       ),
       actions: [
-        CupertinoDialogAction(
+        AeroDialogAction(
           onPressed: () async {
             await Clipboard.setData(ClipboardData(text: _code));
             if (mounted) setState(() => _copied = true);
           },
           child: Text(_copied ? 'Copied' : 'Copy'),
         ),
-        CupertinoDialogAction(
+        AeroDialogAction(
           isDefaultAction: true,
           onPressed: () => setState(() => _confirming = true),
           child: const Text('I Saved It'),
         ),
-        CupertinoDialogAction(
+        AeroDialogAction(
           onPressed: () => Navigator.pop(context, false),
           child: const Text('Later'),
         ),
@@ -197,15 +198,15 @@ class _EnterCodeDialogState extends State<_EnterCodeDialog> {
   Future<void> _startOver() async {
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: const Text('Start a New Vault?'),
         content: const Text(
           'Files from your earlier vault stay locked, and you can no longer open them in the new vault, '
           'even if you find the code later.',
         ),
         actions: [
-          CupertinoDialogAction(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          CupertinoDialogAction(
+          AeroDialogAction(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          AeroDialogAction(
             isDestructiveAction: true,
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Start New Vault'),
@@ -218,7 +219,7 @@ class _EnterCodeDialogState extends State<_EnterCodeDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return CupertinoAlertDialog(
+    return AeroDialog(
       title: const Text('Enter Recovery Code'),
       content: Column(
         children: [
@@ -245,18 +246,18 @@ class _EnterCodeDialogState extends State<_EnterCodeDialog> {
         ],
       ),
       actions: [
-        CupertinoDialogAction(
+        AeroDialogAction(
           isDefaultAction: true,
           onPressed: _busy ? null : _open,
           child: const Text('Open Vault'),
         ),
         if (widget.canStartOver)
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDestructiveAction: true,
             onPressed: _busy ? null : _startOver,
             child: const Text('I Lost the Code'),
           ),
-        CupertinoDialogAction(
+        AeroDialogAction(
           onPressed: _busy ? null : () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),

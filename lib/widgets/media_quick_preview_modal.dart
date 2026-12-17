@@ -8,6 +8,7 @@ import '../models/vfs_node.dart';
 import '../services/media/thumbnail_service.dart';
 import '../services/vfs/vfs_provider.dart';
 import '../theme/apple_theme.dart';
+import '../services/file_operation_service.dart';
 
 enum MediaQuickPreviewAction {
   toggleSelect,
@@ -422,6 +423,17 @@ class _MediaQuickPreviewModalState extends State<MediaQuickPreviewModal> {
                                           ),
                                         ),
                                       ],
+                                    ),
+                                  ),
+                                  CupertinoButton(
+                                    padding: const EdgeInsets.all(8),
+                                    minimumSize: const Size(38, 38),
+                                    onPressed: () => FileOperationService.instance.showInfo(context, [widget.node]),
+                                    child: const Icon(
+                                      CupertinoIcons.info_circle,
+                                      color: AppleColors.systemBlue,
+                                      size: 22,
+                                      semanticLabel: 'Info',
                                     ),
                                   ),
                                   CupertinoButton(

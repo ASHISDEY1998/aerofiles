@@ -8,6 +8,7 @@ import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
 import '../../services/whatsapp_sent_service.dart';
+import '../../widgets/aero_dialog.dart';
 import 'whatsapp_sent_screen.dart';
 
 /// Lets the user review and remove cache and temp files. Pops with true if anything was cleaned.
@@ -78,7 +79,7 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
     final count = categories.fold<int>(0, (sum, c) => sum + scan[c]!.length);
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: Text('Delete $count ${count == 1 ? 'file' : 'files'}?'),
         content: Text(
           '${categories.map((c) => _details[c]!.$1).join('\n')}\n\n'
@@ -86,11 +87,11 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
           'permanently and do not go to the Recycle Bin.',
         ),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
             child: const Text('Cancel'),
             onPressed: () => Navigator.pop(ctx, false),
           ),
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDestructiveAction: true,
             child: const Text('Delete'),
             onPressed: () => Navigator.pop(ctx, true),
@@ -139,6 +140,10 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      clipBehavior: Clip.antiAlias,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(kAeroPopupRadius)),
+      ),
       backgroundColor: isDark ? AppleColors.darkCard : AppleColors.lightCard,
       builder: (ctx) => SafeArea(
         child: SizedBox(

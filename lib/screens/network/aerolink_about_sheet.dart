@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_dialog.dart';
 
 class AeroLinkAboutSheet extends StatelessWidget {
   const AeroLinkAboutSheet({super.key});
@@ -39,7 +40,7 @@ class AeroLinkAboutSheet extends StatelessWidget {
           ),
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(kAeroPopupRadius)),
             border: Border.all(color: borderColor, width: 0.5),
             boxShadow: [
               BoxShadow(

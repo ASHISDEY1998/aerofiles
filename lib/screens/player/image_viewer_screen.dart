@@ -7,12 +7,12 @@ import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/log_service.dart';
 import '../../services/recycle_bin_service.dart';
-import '../../services/settings_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
+import '../../widgets/file_prompts.dart';
 
 class ImageViewerScreen extends StatefulWidget {
   final List<VfsNode> images;
@@ -55,7 +55,7 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
     return false;
   }
 
-  void _confirmDeleteCurrentImage() {
+  Future<void> _confirmDeleteCurrentImage() async {
     if (_imageList.isEmpty || _currentIndex >= _imageList.length) return;
     final currentImage = _imageList[_currentIndex];
 
@@ -70,217 +70,12 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
       return;
     }
 
-    // Network drives have no Recycle Bin: deleting there is always final, so always ask
-    if (widget.vfs != null && widget.vfs is! LocalVfs) {
-      _confirmPermanentDelete(currentImage);
-      return;
-    }
-
-    final settings = SettingsService.instance;
-    final behavior = settings.deleteBehavior;
-
-    if (behavior == DeleteBehavior.recycleBin) {
-      _executeDeleteCurrentImage(currentImage, moveToTrash: true);
-      return;
-    } else if (behavior == DeleteBehavior.permanent) {
-      _confirmPermanentDelete(currentImage);
-      return;
-    }
-
-    bool moveToTrash = true;
-    bool rememberChoice = false;
-
-    showCupertinoDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-
-          return CupertinoAlertDialog(
-            title: Text('Delete "${currentImage.name}"?'),
-            content: Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Choose how to delete this image:',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-
-                  // Option 1: Move to Recycle Bin
-                  GestureDetector(
-                    onTap: () => setDialogState(() => moveToTrash = true),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: moveToTrash
-                            ? (isDark
-                                ? AppleColors.systemBlue.withValues(alpha: 0.2)
-                                : AppleColors.systemBlueLight.withValues(alpha: 0.15))
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            moveToTrash ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
-                            color: moveToTrash ? AppleColors.systemBlue : AppleColors.textTertiary,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Move to Recycle Bin',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: isDark ? Colors.white : Colors.black,
-                                  ),
-                                ),
-                                Text(
-                                  'Safely restore anytime from Trash',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-
-                  // Option 2: Delete Permanently
-                  GestureDetector(
-                    onTap: () => setDialogState(() => moveToTrash = false),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: !moveToTrash
-                            ? (isDark
-                                ? AppleColors.systemRed.withValues(alpha: 0.2)
-                                : AppleColors.systemRed.withValues(alpha: 0.15))
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            !moveToTrash ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.circle,
-                            color: !moveToTrash ? AppleColors.systemRed : AppleColors.textTertiary,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Delete Permanently',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: isDark ? Colors.white : Colors.black,
-                                  ),
-                                ),
-                                Text(
-                                  'Cannot be undone. Space is freed now.',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 14),
-
-                  // Remember choice checkbox
-                  GestureDetector(
-                    onTap: () => setDialogState(() => rememberChoice = !rememberChoice),
-                    child: Row(
-                      children: [
-                        Icon(
-                          rememberChoice ? CupertinoIcons.checkmark_square_fill : CupertinoIcons.square,
-                          size: 18,
-                          color: rememberChoice ? AppleColors.systemBlue : AppleColors.textTertiary,
-                        ),
-                        const SizedBox(width: 8),
-                        const Expanded(
-                          child: Text(
-                            'Make this the default choice',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              CupertinoDialogAction(
-                child: const Text('Cancel'),
-                onPressed: () => Navigator.pop(ctx),
-              ),
-              CupertinoDialogAction(
-                isDestructiveAction: !moveToTrash,
-                child: Text(moveToTrash ? 'Move to Bin' : 'Delete'),
-                onPressed: () async {
-                  Navigator.pop(ctx);
-                  if (rememberChoice) {
-                    await settings.setDeleteBehavior(
-                      moveToTrash ? DeleteBehavior.recycleBin : DeleteBehavior.permanent,
-                    );
-                  }
-                  _executeDeleteCurrentImage(currentImage, moveToTrash: moveToTrash);
-                },
-              ),
-            ],
-          );
-        },
-      ),
+    final moveToTrash = await askHowToDelete(
+      context,
+      [currentImage],
+      isNetwork: widget.vfs != null && widget.vfs is! LocalVfs,
     );
-  }
-
-  void _confirmPermanentDelete(VfsNode node) {
-    showCupertinoDialog(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text('Permanently delete "${node.name}"?'),
-        content: const Text('This cannot be undone and will permanently remove this image from your storage.'),
-        actions: [
-          CupertinoDialogAction(
-            child: const Text('Cancel'),
-            onPressed: () => Navigator.pop(ctx),
-          ),
-          CupertinoDialogAction(
-            isDestructiveAction: true,
-            child: const Text('Delete Permanently'),
-            onPressed: () {
-              Navigator.pop(ctx);
-              _executeDeleteCurrentImage(node, moveToTrash: false);
-            },
-          ),
-        ],
-      ),
-    );
+    if (moveToTrash != null && mounted) await _executeDeleteCurrentImage(currentImage, moveToTrash: moveToTrash);
   }
 
   Future<void> _executeDeleteCurrentImage(VfsNode node, {required bool moveToTrash}) async {
@@ -694,7 +489,7 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
                       CupertinoButton(
                         padding: EdgeInsets.zero,
                         onPressed: () {
-                          FileOperationService.instance.showFileInfo(context, currentImage);
+                          FileOperationService.instance.showInfo(context, [currentImage]);
                         },
                         child: const Column(
                           mainAxisSize: MainAxisSize.min,

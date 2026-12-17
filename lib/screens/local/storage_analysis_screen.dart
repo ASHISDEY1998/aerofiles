@@ -9,6 +9,7 @@ import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
 import '../../widgets/storage_donut_chart.dart';
+import '../../widgets/aero_dialog.dart';
 import 'storage_cleanup_screen.dart';
 
 class StorageAnalysisScreen extends StatefulWidget {
@@ -125,17 +126,17 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
 
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: const Text('Clean All Duplicates?'),
         content: Text(
           'This will keep the first original copy of each file and move all ${_info!.duplicateGroups.fold<int>(0, (sum, g) => sum + g.files.length - 1)} duplicate copies to the Recycle Bin (${StorageInfo.formatBytes(_totalWastedDuplicateBytes)}). You can undo this action.',
         ),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
             child: const Text('Cancel'),
             onPressed: () => Navigator.pop(ctx, false),
           ),
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDestructiveAction: true,
             child: const Text('Clean Duplicates'),
             onPressed: () => Navigator.pop(ctx, true),
@@ -152,15 +153,15 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
   Future<void> _deleteLargeFile(VfsNode file) async {
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: Text('Delete "${file.name}"?'),
         content: Text('Size: ${file.formattedSize}\nThis will move the file to the Recycle Bin.'),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
             child: const Text('Cancel'),
             onPressed: () => Navigator.pop(ctx, false),
           ),
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDestructiveAction: true,
             child: const Text('Move to Bin'),
             onPressed: () => Navigator.pop(ctx, true),

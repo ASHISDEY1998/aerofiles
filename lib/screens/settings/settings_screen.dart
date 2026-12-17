@@ -19,6 +19,7 @@ import '../../widgets/aero_toast.dart';
 import '../security/safe_vault_screen.dart';
 import '../security/vault_pin_dialog.dart';
 import '../security/vault_recovery_dialogs.dart';
+import '../../widgets/aero_dialog.dart';
 import 'legal_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -881,87 +882,25 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   }
 
   void _showDeleteBehaviorPicker() {
+    AeroSheetAction option(DeleteBehavior behavior, String label, IconData icon) => AeroSheetAction(
+          icon: icon,
+          label: label,
+          selected: _settings.deleteBehavior == behavior,
+          onPressed: () {
+            _settings.setDeleteBehavior(behavior);
+            Navigator.pop(context);
+          },
+        );
     showCupertinoModalPopup(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: const Text('Default Delete Action'),
         message: const Text('Choose what happens when you delete files or folders'),
         actions: [
-          CupertinoActionSheetAction(
-            onPressed: () {
-              _settings.setDeleteBehavior(DeleteBehavior.ask);
-              Navigator.pop(ctx);
-            },
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_settings.deleteBehavior == DeleteBehavior.ask)
-                  const Padding(
-                    padding: EdgeInsets.only(right: 8),
-                    child: Icon(CupertinoIcons.check_mark, size: 16),
-                  ),
-                const Flexible(
-                  child: Text(
-                    'Always ask each time',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              _settings.setDeleteBehavior(DeleteBehavior.recycleBin);
-              Navigator.pop(ctx);
-            },
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_settings.deleteBehavior == DeleteBehavior.recycleBin)
-                  const Padding(
-                    padding: EdgeInsets.only(right: 8),
-                    child: Icon(CupertinoIcons.check_mark, size: 16),
-                  ),
-                const Flexible(
-                  child: Text(
-                    'Move to Recycle Bin',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          CupertinoActionSheetAction(
-            isDestructiveAction: true,
-            onPressed: () {
-              _settings.setDeleteBehavior(DeleteBehavior.permanent);
-              Navigator.pop(ctx);
-            },
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_settings.deleteBehavior == DeleteBehavior.permanent)
-                  const Padding(
-                    padding: EdgeInsets.only(right: 8),
-                    child: Icon(CupertinoIcons.check_mark, size: 16),
-                  ),
-                const Flexible(
-                  child: Text(
-                    'Delete permanently',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
+          option(DeleteBehavior.ask, 'Always ask each time', CupertinoIcons.question_circle),
+          option(DeleteBehavior.recycleBin, 'Move to Recycle Bin', CupertinoIcons.trash),
+          option(DeleteBehavior.permanent, 'Delete permanently', CupertinoIcons.trash_slash),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
       ),
     );
   }
@@ -995,40 +934,21 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   void _showAppLockTimeoutPicker() {
     showCupertinoModalPopup(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: const Text('Require Authentication'),
         message: const Text('Choose when AeroFiles requires fingerprint or PIN:'),
         actions: [
           for (final timeout in AppLockTimeout.values)
-            CupertinoActionSheetAction(
+            AeroSheetAction(
+              label: _getTimeoutPickerTitle(timeout),
+              selected: BiometricService.instance.lockTimeout == timeout,
               onPressed: () async {
                 await BiometricService.instance.setLockTimeout(timeout);
                 if (ctx.mounted) Navigator.pop(ctx);
                 if (mounted) setState(() {});
               },
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (BiometricService.instance.lockTimeout == timeout)
-                    const Padding(
-                      padding: EdgeInsets.only(right: 8),
-                      child: Icon(CupertinoIcons.check_mark, size: 16),
-                    ),
-                  Flexible(
-                    child: Text(
-                      _getTimeoutPickerTitle(timeout),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
             ),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
       ),
     );
   }
@@ -1049,71 +969,37 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   void _showSendLogSheet() {
     showCupertinoModalPopup(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
+      builder: (ctx) => AeroActionSheet(
         title: const Text('Send Diagnostic Logs'),
         message: const Text('Choose how to send or export your diagnostic logs to developers:'),
         actions: [
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.cloud_upload_fill,
+            label: 'Upload & Get Cloud Link',
             onPressed: () async {
               Navigator.pop(ctx);
               await _handleUploadLogCloud();
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.cloud_upload_fill, size: 18),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Upload & Get Cloud Link',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.share,
+            label: 'Share via Other Apps',
             onPressed: () async {
               Navigator.pop(ctx);
               await _handleShareLogFile();
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.share, size: 18),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Share via Other Apps',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.arrow_down_doc_fill,
+            label: 'Save to Downloads',
             onPressed: () async {
               Navigator.pop(ctx);
               await _handleSaveToDownloads();
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.arrow_down_doc_fill, size: 18),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Save to Downloads',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
           ),
-          CupertinoActionSheetAction(
+          AeroSheetAction(
+            icon: CupertinoIcons.doc_on_clipboard_fill,
+            label: 'Copy to Clipboard',
             onPressed: () async {
               Navigator.pop(ctx);
               final content = await _logService.getLogContent();
@@ -1126,26 +1012,8 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                 );
               }
             },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.doc_on_clipboard_fill, size: 18),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Copy to Clipboard',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
           ),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
       ),
     );
   }
@@ -1153,15 +1021,15 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   Future<void> _handleUploadLogCloud() async {
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: const Text('Upload Log to a Public Page?'),
         content: const Text(
           'The log contains names of your files and folders and addresses in your network. '
           'It goes to dpaste.org for 30 days, where anyone with the link can read it.',
         ),
         actions: [
-          CupertinoDialogAction(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          CupertinoDialogAction(
+          AeroDialogAction(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          AeroDialogAction(
             isDestructiveAction: true,
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Upload'),
@@ -1181,7 +1049,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
 
       showCupertinoDialog(
         context: context,
-        builder: (dialogCtx) => CupertinoAlertDialog(
+        builder: (dialogCtx) => AeroDialog(
           title: const Text('Logs Uploaded Successfully!'),
           content: Padding(
             padding: const EdgeInsets.only(top: 8.0),
@@ -1203,7 +1071,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
             ),
           ),
           actions: [
-            CupertinoDialogAction(
+            AeroDialogAction(
               child: const Text('Submit to GitHub Issues'),
               onPressed: () {
                 Navigator.pop(dialogCtx);
@@ -1212,14 +1080,14 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                 FileOperationService.instance.openUrl(context, ghUrl);
               },
             ),
-            CupertinoDialogAction(
+            AeroDialogAction(
               child: const Text('Open Link'),
               onPressed: () {
                 Navigator.pop(dialogCtx);
                 FileOperationService.instance.openUrl(context, url);
               },
             ),
-            CupertinoDialogAction(
+            AeroDialogAction(
               isDefaultAction: true,
               child: const Text('Done'),
               onPressed: () => Navigator.pop(dialogCtx),
@@ -1314,7 +1182,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
             height: MediaQuery.of(context).size.height * 0.85,
             decoration: BoxDecoration(
               color: isDark ? AppleColors.darkElevated : AppleColors.lightCard,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(kAeroPopupRadius)),
             ),
             child: Column(
               children: [

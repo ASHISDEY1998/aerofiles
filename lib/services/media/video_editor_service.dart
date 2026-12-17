@@ -95,6 +95,18 @@ class VideoEditorService {
     }
   }
 
+  /// What Android can tell about a video or audio file. Empty if it cannot read the format.
+  Future<Map<String, Object?>> getMediaDetails(String path) async {
+    _ensureChannelInitialized();
+    try {
+      final details = await _channel.invokeMethod<Map>('getMediaDetails', {'path': path});
+      return {for (final e in (details ?? const {}).entries) '${e.key}': e.value};
+    } catch (e) {
+      LogService.instance.warn('VIDEO_EDITOR', 'Could not read media details: $e');
+      return const {};
+    }
+  }
+
   String generateTrimmedOutputPath(String originalPath) {
     final dir = p.dirname(originalPath);
     final baseName = p.basenameWithoutExtension(originalPath);

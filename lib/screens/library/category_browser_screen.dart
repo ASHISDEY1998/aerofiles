@@ -27,6 +27,9 @@ import '../player/universal_video_player_screen.dart';
 import '../player/video_merge_dialog.dart';
 import '../player/video_trim_screen.dart';
 import '../security/vault_pin_dialog.dart';
+import '../../widgets/aero_dialog.dart';
+import '../../widgets/file_prompts.dart';
+import '../../widgets/aero_selection_bar.dart';
 
 enum CategorySort { newToOld, oldToNew, nameAsc, nameDesc, sizeDesc, sizeAsc }
 enum CategoryViewMode { folders, allFiles }
@@ -365,58 +368,28 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
   }
 
   void _showSortMenu() {
-    showCupertinoModalPopup(
+    AeroSheetAction option(CategorySort sort, String label, IconData icon) => AeroSheetAction(
+          icon: icon,
+          label: label,
+          selected: _sort == sort,
+          onPressed: () {
+            setState(() => _sort = sort);
+            Navigator.pop(context);
+          },
+        );
+    showCupertinoModalPopup<void>(
       context: context,
-      builder: (ctx) => CupertinoActionSheet(
-        title: const Text('Arrange & Sort Items'),
+      builder: (_) => AeroActionSheet(
+        title: const Text('Sort Items By'),
+        closeLabel: 'Done',
         actions: [
-          CupertinoActionSheetAction(
-            onPressed: () {
-              setState(() => _sort = CategorySort.newToOld);
-              Navigator.pop(ctx);
-            },
-            child: Text('Date: Newest First ${_sort == CategorySort.newToOld ? '✓' : ''}'),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              setState(() => _sort = CategorySort.oldToNew);
-              Navigator.pop(ctx);
-            },
-            child: Text('Date: Oldest First ${_sort == CategorySort.oldToNew ? '✓' : ''}'),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              setState(() => _sort = CategorySort.nameAsc);
-              Navigator.pop(ctx);
-            },
-            child: Text('Name (A to Z) ${_sort == CategorySort.nameAsc ? '✓' : ''}'),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              setState(() => _sort = CategorySort.nameDesc);
-              Navigator.pop(ctx);
-            },
-            child: Text('Name (Z to A) ${_sort == CategorySort.nameDesc ? '✓' : ''}'),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              setState(() => _sort = CategorySort.sizeDesc);
-              Navigator.pop(ctx);
-            },
-            child: Text('Size: Largest First ${_sort == CategorySort.sizeDesc ? '✓' : ''}'),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              setState(() => _sort = CategorySort.sizeAsc);
-              Navigator.pop(ctx);
-            },
-            child: Text('Size: Smallest First ${_sort == CategorySort.sizeAsc ? '✓' : ''}'),
-          ),
+          option(CategorySort.newToOld, 'Date: Newest First', CupertinoIcons.calendar),
+          option(CategorySort.oldToNew, 'Date: Oldest First', CupertinoIcons.calendar),
+          option(CategorySort.nameAsc, 'Name (A to Z)', CupertinoIcons.textformat),
+          option(CategorySort.nameDesc, 'Name (Z to A)', CupertinoIcons.textformat),
+          option(CategorySort.sizeDesc, 'Size: Largest First', CupertinoIcons.chart_bar),
+          option(CategorySort.sizeAsc, 'Size: Smallest First', CupertinoIcons.chart_bar),
         ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Done'),
-        ),
       ),
     );
   }
@@ -520,183 +493,8 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
   Future<void> _handleBatchDelete() async {
     final selected = _selectedNodes;
     if (selected.isEmpty) return;
-
-    final settings = SettingsService.instance;
-    final behavior = settings.deleteBehavior;
-
-    if (behavior == DeleteBehavior.recycleBin) {
-      _executeBatchDelete(selected, moveToTrash: true);
-      return;
-    } else if (behavior == DeleteBehavior.permanent) {
-      _confirmBatchPermanentDelete(selected);
-      return;
-    }
-
-    bool moveToTrash = true;
-
-    showCupertinoDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-
-          return CupertinoAlertDialog(
-            title: Text('Delete ${selected.length} items?'),
-            content: Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Choose how to delete the selected items:',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  GestureDetector(
-                    onTap: () => setDialogState(() => moveToTrash = true),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: moveToTrash
-                            ? (isDark ? AppleColors.systemBlue.withValues(alpha: 0.15) : AppleColors.systemBlueLight.withValues(alpha: 0.1))
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: moveToTrash ? AppleColors.systemBlue : Colors.transparent,
-                          width: 1.5,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            CupertinoIcons.trash,
-                            color: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Move to Recycle Bin',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                    color: isDark ? Colors.white : AppleColors.textPrimaryLight,
-                                  ),
-                                ),
-                                Text(
-                                  'Can be restored later if needed',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (moveToTrash)
-                            const Icon(CupertinoIcons.checkmark_circle_fill, color: AppleColors.systemBlue, size: 20),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  GestureDetector(
-                    onTap: () => setDialogState(() => moveToTrash = false),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: !moveToTrash
-                            ? (isDark ? AppleColors.systemRed.withValues(alpha: 0.15) : AppleColors.systemRed.withValues(alpha: 0.1))
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: !moveToTrash ? AppleColors.systemRed : Colors.transparent,
-                          width: 1.5,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(CupertinoIcons.trash_fill, color: AppleColors.systemRed, size: 20),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Permanently Delete',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                    color: isDark ? Colors.white : AppleColors.textPrimaryLight,
-                                  ),
-                                ),
-                                Text(
-                                  'Irreversible; immediately frees up storage',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (!moveToTrash)
-                            const Icon(CupertinoIcons.checkmark_circle_fill, color: AppleColors.systemRed, size: 20),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              CupertinoDialogAction(
-                child: const Text('Cancel'),
-                onPressed: () => Navigator.pop(ctx),
-              ),
-              CupertinoDialogAction(
-                isDestructiveAction: !moveToTrash,
-                child: Text(moveToTrash ? 'Move to Bin' : 'Delete Forever'),
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  _executeBatchDelete(selected, moveToTrash: moveToTrash);
-                },
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  void _confirmBatchPermanentDelete(List<VfsNode> selected) {
-    showCupertinoDialog(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text('Permanently delete ${selected.length} items?'),
-        content: const Text('This cannot be undone and will permanently remove them from your storage.'),
-        actions: [
-          CupertinoDialogAction(
-            child: const Text('Cancel'),
-            onPressed: () => Navigator.pop(ctx),
-          ),
-          CupertinoDialogAction(
-            isDestructiveAction: true,
-            child: const Text('Delete Permanently'),
-            onPressed: () {
-              Navigator.pop(ctx);
-              _executeBatchDelete(selected, moveToTrash: false);
-            },
-          ),
-        ],
-      ),
-    );
+    final moveToTrash = await askHowToDelete(context, selected, isNetwork: false);
+    if (moveToTrash != null && mounted) await _executeBatchDelete(selected, moveToTrash: moveToTrash);
   }
 
   Future<void> _executeBatchDelete(List<VfsNode> selected, {required bool moveToTrash}) async {
@@ -776,17 +574,17 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
     if (!mounted) return;
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: const Text('Move to Safe Vault?'),
         content: Text(
           'Move ${nodes.length} ${nodes.length == 1 ? "file" : "files"} to Safe Vault? Files will be AES-256 encrypted and hidden from gallery and storage.',
         ),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
             onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Cancel'),
           ),
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDefaultAction: true,
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Move to Vault'),
@@ -889,256 +687,71 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
     );
   }
 
-  void _showSingleNodeOptions(VfsNode node) {
-    showCupertinoModalPopup(
-      context: context,
-      builder: (ctx) => CupertinoActionSheet(
-        title: Text(node.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-        message: Text('${_formatBytes(node.size)} • ${p.dirname(node.path)}'),
-        actions: [
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(ctx);
-              FileOperationService.instance.shareItems(context, [node]);
-            },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.share, size: 18),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Share File',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (!node.isDirectory)
-            CupertinoActionSheetAction(
-              onPressed: () {
-                Navigator.pop(ctx);
-                FileOperationService.instance.openWith(context, node);
-              },
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(CupertinoIcons.arrow_up_right_square, size: 18),
-                  SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'Open with...',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          if (node.isArchive)
-            CupertinoActionSheetAction(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _openArchiveUnpack(node);
-              },
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(CupertinoIcons.archivebox_fill, size: 18, color: AppleColors.systemIndigo),
-                  SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'Unpack / Extract...',
-                      style: TextStyle(color: AppleColors.systemIndigo),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          if (node.isVideo)
-            CupertinoActionSheetAction(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _openTrimScreen(node);
-              },
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(CupertinoIcons.scissors, size: 18, color: AppleColors.systemBlue),
-                  SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'Trim Video',
-                      style: TextStyle(color: AppleColors.systemBlue),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(ctx);
-              setState(() {
-                _selectedPaths.clear();
-                _selectedPaths.add(node.path);
-              });
-              _handleBatchTransfer(isMove: false);
-            },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.doc_on_doc, size: 18),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Copy to...',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(ctx);
-              setState(() {
-                _selectedPaths.clear();
-                _selectedPaths.add(node.path);
-              });
-              _handleBatchTransfer(isMove: true);
-            },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.arrow_right_arrow_left, size: 18),
-                SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'Move to...',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (SafeVaultService.instance.isVaultEnabled && !node.isDirectory)
-            CupertinoActionSheetAction(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _handleMoveToVault([node]);
-              },
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(CupertinoIcons.lock_shield_fill, size: 18, color: AppleColors.systemIndigo),
-                  SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'Move to Safe Vault',
-                      style: TextStyle(color: AppleColors.systemIndigo),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _promptRename(node);
-            },
-            child: const Text('Rename'),
-          ),
-          CupertinoActionSheetAction(
-            isDestructiveAction: true,
-            onPressed: () {
-              Navigator.pop(ctx);
-              setState(() {
-                _selectedPaths.clear();
-                _selectedPaths.add(node.path);
-              });
-              _handleBatchDelete();
-            },
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(CupertinoIcons.trash, size: 18, color: AppleColors.systemRed),
-                SizedBox(width: 8),
-                Text('Delete', style: TextStyle(color: AppleColors.systemRed)),
-              ],
-            ),
-          ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
-      ),
+  List<AeroAction> _actionsFor(List<VfsNode> nodes) {
+    // Batch actions work on the selection, so a file's own menu selects it first
+    VoidCallback onSelection(VoidCallback action) => () {
+          setState(() {
+            _selectedPaths
+              ..clear()
+              ..addAll(nodes.map((n) => n.path));
+          });
+          action();
+        };
+    final files = FileOperationService.instance;
+    return fileActions(
+      nodes: nodes,
+      vaultEnabled: SafeVaultService.instance.isVaultEnabled,
+      onInfo: () => files.showInfo(context, nodes),
+      onShare: () => files.shareItems(context, nodes),
+      onOpenWith: () => files.openWith(context, nodes.first),
+      onUnpack: () => _openArchiveUnpack(nodes.first),
+      onTrim: () => _openTrimScreen(nodes.first),
+      onMerge: () => _openMergeDialog(nodes),
+      onCopy: onSelection(() => _handleBatchTransfer(isMove: false)),
+      onMove: onSelection(() => _handleBatchTransfer(isMove: true)),
+      onRename: () => _promptRename(nodes.first),
+      onVault: () => _handleMoveToVault(nodes.where((n) => !n.isDirectory).toList()),
+      onDelete: onSelection(_handleBatchDelete),
     );
   }
 
-  void _promptRename(VfsNode node) {
-    final controller = TextEditingController(text: node.name);
-    showCupertinoDialog(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('Rename Item'),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: CupertinoTextField(
-            controller: controller,
-            autofocus: true,
-          ),
-        ),
-        actions: [
-          CupertinoDialogAction(
-            child: const Text('Cancel'),
-            onPressed: () => Navigator.pop(ctx),
-          ),
-          CupertinoDialogAction(
-            child: const Text('Save'),
-            onPressed: () async {
-              final newName = controller.text.trim();
-              if (newName.isNotEmpty && newName != node.name) {
-                final parent = p.dirname(node.path);
-                final newPath = p.join(parent, newName);
-                final ok = await widget.localVfs.rename(node.path, newPath);
-                if (ok && mounted) {
-                  final idx = _currentItems.indexWhere((e) => e.path == node.path);
-                  if (idx != -1) {
-                    setState(() {
-                      _currentItems[idx] = VfsNode(
-                        path: newPath,
-                        name: newName,
-                        size: node.size,
-                        isDirectory: node.isDirectory,
-                        modified: DateTime.now(),
-                      );
-                    });
-                  }
-                } else if (mounted) {
-                  AeroToast.show(
-                    context,
-                    message: 'Could not rename "${node.name}". "$newName" may already exist.',
-                    tone: AeroToastTone.warning,
-                  );
-                }
-              }
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-          ),
-        ],
-      ),
+  void _showSingleNodeOptions(VfsNode node) {
+    showActionMenu(
+      context,
+      title: node.name,
+      message: '${_formatBytes(node.size)} • ${p.dirname(node.path)}',
+      actions: _actionsFor([node]),
     );
+  }
+
+  Future<void> _promptRename(VfsNode node) async {
+    final newName = await askRename(context, node);
+    if (newName == null) return;
+    final newPath = p.join(p.dirname(node.path), newName);
+    final ok = await widget.localVfs.rename(node.path, newPath);
+    if (!mounted) return;
+    if (!ok) {
+      AeroToast.show(
+        context,
+        message: 'Could not rename "${node.name}". "$newName" may already exist.',
+        tone: AeroToastTone.warning,
+      );
+      return;
+    }
+    setState(() {
+      _selectedPaths.clear();
+      _isSelectionMode = false;
+      final idx = _currentItems.indexWhere((e) => e.path == node.path);
+      if (idx != -1) {
+        _currentItems[idx] = VfsNode(
+          path: newPath,
+          name: newName,
+          size: node.size,
+          isDirectory: node.isDirectory,
+          modified: node.modified,
+        );
+      }
+    });
   }
 
   Widget _buildFallbackFolderIcon(VfsNode node) {
@@ -1702,95 +1315,9 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
 
             // Multi-Select Bottom Action Toolbar
             if (_isSelectionMode)
-              Container(
-                decoration: BoxDecoration(
-                  color: isDark ? AppleColors.darkCard : AppleColors.lightCard,
-                  border: Border(
-                    top: BorderSide(
-                      color: isDark ? AppleColors.borderStroke : AppleColors.lightBorderStroke,
-                      width: 0.5,
-                    ),
-                  ),
-                ),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: SafeArea(
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      _toolbarButton(
-                        icon: CupertinoIcons.share,
-                        label: 'Share',
-                        enabled: _selectedPaths.isNotEmpty,
-                        onTap: () => FileOperationService.instance.shareItems(context, _selectedNodes),
-                        isDark: isDark,
-                      ),
-                      if (_selectedNodes.length == 1 && !_selectedNodes.first.isDirectory)
-                        _toolbarButton(
-                          icon: CupertinoIcons.arrow_up_right_square,
-                          label: 'Open with',
-                          enabled: true,
-                          onTap: () => FileOperationService.instance.openWith(context, _selectedNodes.first),
-                          isDark: isDark,
-                        ),
-                      if (_selectedNodes.length == 1 && _selectedNodes.first.isArchive)
-                        _toolbarButton(
-                          icon: CupertinoIcons.archivebox_fill,
-                          label: 'Unpack',
-                          enabled: true,
-                          onTap: () => _openArchiveUnpack(_selectedNodes.first),
-                          isDark: isDark,
-                        ),
-                      if (_selectedNodes.length == 1 && _selectedNodes.first.isVideo)
-                        _toolbarButton(
-                          icon: CupertinoIcons.scissors,
-                          label: 'Trim',
-                          enabled: true,
-                          onTap: () => _openTrimScreen(_selectedNodes.first),
-                          isDark: isDark,
-                        ),
-                      if (_selectedNodes.length >= 2 && _selectedNodes.every((n) => n.isVideo))
-                        _toolbarButton(
-                          icon: CupertinoIcons.layers_alt,
-                          label: 'Merge',
-                          enabled: true,
-                          onTap: () => _openMergeDialog(_selectedNodes),
-                          isDark: isDark,
-                        ),
-                      _toolbarButton(
-                        icon: CupertinoIcons.doc_on_doc,
-                        label: 'Copy',
-                        enabled: _selectedPaths.isNotEmpty,
-                        onTap: () => _handleBatchTransfer(isMove: false),
-                        isDark: isDark,
-                      ),
-                      _toolbarButton(
-                        icon: CupertinoIcons.arrow_right_arrow_left,
-                        label: 'Move',
-                        enabled: _selectedPaths.isNotEmpty,
-                        onTap: () => _handleBatchTransfer(isMove: true),
-                        isDark: isDark,
-                      ),
-                      if (SafeVaultService.instance.isVaultEnabled)
-                        _toolbarButton(
-                          icon: CupertinoIcons.lock_shield_fill,
-                          label: 'Vault',
-                          enabled: _selectedPaths.isNotEmpty,
-                          onTap: () => _handleMoveToVault(
-                            _selectedNodes.where((n) => !n.isDirectory).toList(),
-                          ),
-                          isDark: isDark,
-                        ),
-                      _toolbarButton(
-                        icon: CupertinoIcons.trash,
-                        label: 'Delete',
-                        isDestructive: true,
-                        enabled: _selectedPaths.isNotEmpty,
-                        onTap: _handleBatchDelete,
-                        isDark: isDark,
-                      ),
-                    ],
-                  ),
-                ),
+              AeroSelectionBar(
+                title: '${_selectedNodes.length} selected',
+                actions: _actionsFor(_selectedNodes),
               ),
           ],
         ),
@@ -1798,38 +1325,4 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
     );
   }
 
-  Widget _toolbarButton({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-    required bool isDark,
-    bool enabled = true,
-    bool isDestructive = false,
-  }) {
-    final color = !enabled
-        ? (isDark ? AppleColors.textTertiary : AppleColors.textTertiaryLight)
-        : isDestructive
-            ? AppleColors.systemRed
-            : (isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight);
-
-    return CupertinoButton(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      onPressed: enabled ? onTap : null,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, color: color, size: 22),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: TextStyle(
-              color: color,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }

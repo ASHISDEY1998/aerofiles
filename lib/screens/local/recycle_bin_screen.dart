@@ -5,6 +5,7 @@ import '../../services/recycle_bin_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
+import '../../widgets/aero_dialog.dart';
 
 class RecycleBinScreen extends StatefulWidget {
   final RecycleBinService recycleBinService;
@@ -19,15 +20,15 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
   Future<void> _confirmDelete(TrashedItem item) async {
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
+      builder: (ctx) => AeroDialog(
         title: Text('Permanently delete "${item.name}"?'),
         content: const Text('This cannot be undone.'),
         actions: [
-          CupertinoDialogAction(
+          AeroDialogAction(
             onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Cancel'),
           ),
-          CupertinoDialogAction(
+          AeroDialogAction(
             isDestructiveAction: true,
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Delete Permanently'),
@@ -60,15 +61,15 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
               onPressed: () {
                 showCupertinoDialog(
                   context: context,
-                  builder: (ctx) => CupertinoAlertDialog(
+                  builder: (ctx) => AeroDialog(
                     title: const Text('Empty Recycle Bin?'),
                     content: const Text('All items will be permanently deleted.'),
                     actions: [
-                      CupertinoDialogAction(
+                      AeroDialogAction(
                         child: const Text('Cancel'),
                         onPressed: () => Navigator.pop(ctx),
                       ),
-                      CupertinoDialogAction(
+                      AeroDialogAction(
                         isDestructiveAction: true,
                         child: const Text('Empty'),
                         onPressed: () async {
