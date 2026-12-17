@@ -11,6 +11,7 @@ import '../../services/vfs/sftp_vfs.dart';
 import '../../services/vfs/smb_vfs.dart';
 import '../../services/vfs/webdav_vfs.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
 import '../../widgets/settings_nav_button.dart';
 import '../local/directory_browser_screen.dart';
@@ -310,6 +311,12 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
       ).then((_) {
         if (mounted && widget.isActive) _pingAllConnections();
       });
+    } else {
+      AeroToast.show(
+        context,
+        message: "${conn.protocolName} servers can't be opened yet. Use SMB, WebDAV or SFTP.",
+        tone: AeroToastTone.warning,
+      );
     }
   }
 

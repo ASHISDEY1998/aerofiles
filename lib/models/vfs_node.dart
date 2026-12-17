@@ -22,6 +22,9 @@ class VfsNode {
   final String? customMimeType;
   final String? remoteStorageId; // null for local, connection ID for remote
 
+  /// The file is on a network drive or another AeroLink device, so other apps cannot reach it.
+  bool get isRemote => (remoteStorageId?.isNotEmpty ?? false) || path.startsWith('http');
+
   const VfsNode({
     required this.path,
     required this.name,

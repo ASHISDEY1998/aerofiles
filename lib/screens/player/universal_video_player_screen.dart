@@ -649,6 +649,12 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       return;
     }
 
+    // Network drives have no Recycle Bin: deleting there is always final, so always ask
+    if (widget.vfs != null && widget.vfs is! LocalVfs) {
+      _confirmPermanentDelete(currentNode);
+      return;
+    }
+
     final settings = SettingsService.instance;
     final behavior = settings.deleteBehavior;
 
@@ -868,7 +874,9 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       if (moveToTrash) {
         RecycleBinService.instance.clearRecentlyTrashed();
       }
-      await vfsProvider.delete(node.path, moveToTrash: moveToTrash);
+      if (!await vfsProvider.delete(node.path, moveToTrash: moveToTrash)) {
+        throw Exception('"${node.name}" could not be deleted');
+      }
       LogService.instance.info('PLAYER', 'Successfully deleted "${node.name}" from storage');
 
       final deletedIndex = _currentIndex;
@@ -932,7 +940,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       }
     } catch (e) {
       if (mounted) {
-        _showPlayerToast('Failed to delete video: $e', tone: AeroToastTone.error);
+        _showPlayerToast(e.toString().replaceFirst('Exception: ', ''), tone: AeroToastTone.error);
       }
     }
   }
@@ -1926,7 +1934,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                             borderRadius: BorderRadius.circular(12),
                             onPressed: () {
                               if (_playlist.isNotEmpty && _currentIndex >= 0 && _currentIndex < _playlist.length) {
-                                FileOperationService.instance.openWith(_playlist[_currentIndex]);
+                                FileOperationService.instance.openWith(context, _playlist[_currentIndex], onTop: true);
                               }
                             },
                             child: const Text('Open With...', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
@@ -2409,7 +2417,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                                 switch (val) {
                                   case 'open_with':
                                     if (_currentIndex < _playlist.length) {
-                                      FileOperationService.instance.openWith(_playlist[_currentIndex]);
+                                      FileOperationService.instance.openWith(context, _playlist[_currentIndex], onTop: true);
                                     }
                                     break;
                                   case 'trim':

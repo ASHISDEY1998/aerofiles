@@ -70,6 +70,12 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
       return;
     }
 
+    // Network drives have no Recycle Bin: deleting there is always final, so always ask
+    if (widget.vfs != null && widget.vfs is! LocalVfs) {
+      _confirmPermanentDelete(currentImage);
+      return;
+    }
+
     final settings = SettingsService.instance;
     final behavior = settings.deleteBehavior;
 
@@ -286,7 +292,9 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
       if (moveToTrash) {
         RecycleBinService.instance.clearRecentlyTrashed();
       }
-      await vfsProvider.delete(node.path, moveToTrash: moveToTrash);
+      if (!await vfsProvider.delete(node.path, moveToTrash: moveToTrash)) {
+        throw Exception('"${node.name}" could not be deleted');
+      }
       await RecycleBinService.notifyMediaScanner(node.path);
       LogService.instance.info('IMAGE', 'Successfully deleted "${node.name}" from storage');
 
@@ -368,7 +376,7 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
       if (mounted) {
         AeroToast.show(
           context,
-          message: 'Error deleting image: $e',
+          message: e.toString().replaceFirst('Exception: ', ''),
           tone: AeroToastTone.error,
           position: AeroToastPosition.top,
           topOffset: MediaQuery.of(context).padding.top + 64,
@@ -672,7 +680,7 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
                       CupertinoButton(
                         padding: EdgeInsets.zero,
                         onPressed: () {
-                          FileOperationService.instance.shareItems([currentImage]);
+                          FileOperationService.instance.shareItems(context, [currentImage], onTop: true);
                         },
                         child: const Column(
                           mainAxisSize: MainAxisSize.min,

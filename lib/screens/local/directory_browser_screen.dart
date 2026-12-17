@@ -2,7 +2,6 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
@@ -258,6 +257,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   Future<void> _openTrimScreen(VfsNode node) async {
+    if (FileOperationService.instance.blockedForNetwork(context, [node], NetworkBlockedAction.trim)) return;
     final changed = await Navigator.push<bool>(
       context,
       CupertinoPageRoute(
@@ -281,6 +281,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   Future<void> _openMergeDialog(List<VfsNode> nodes) async {
+    if (FileOperationService.instance.blockedForNetwork(context, nodes, NetworkBlockedAction.merge)) return;
     final changed = await VideoMergeDialog.show(
       context,
       orderedVideos: nodes,
@@ -360,9 +361,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     } else if (node.isArchive) {
       await _openArchiveUnpack(node);
     } else {
-      try {
-        await OpenFilex.open(node.path);
-      } catch (_) {}
+      await FileOperationService.instance.openFile(context, node);
     }
   }
 
@@ -507,12 +506,21 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
 
   bool get _isReadOnly => widget.vfs is AeroLinkVfs;
 
+  bool get _isNetwork => widget.vfs is! LocalVfs;
+
+  void _showNotice(String message) {
+    if (mounted) AeroToast.show(context, message: message, tone: AeroToastTone.warning);
+  }
+
   void _showReadOnlyAlert() {
-    AeroToast.show(
-      context,
-      message: 'Cannot modify remote files. AeroLink storage is read-only.',
-      tone: AeroToastTone.warning,
-    );
+    _showNotice('Cannot modify remote files. AeroLink storage is read-only.');
+  }
+
+  /// Transfers always have this phone on one side.
+  bool _blockedBetweenNetworks(VfsProvider source, VfsProvider target) {
+    if (source is LocalVfs || target is LocalVfs) return false;
+    _showNotice("Files can't go straight from one network folder to another. Copy them to your phone first.");
+    return true;
   }
 
   void _showCreateFolderDialog() {
@@ -544,7 +552,9 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
               final name = controller.text.trim();
               if (name.isNotEmpty) {
                 Navigator.pop(ctx);
-                await widget.vfs.createDirectory(_currentPath, name);
+                if (!await widget.vfs.createDirectory(_currentPath, name)) {
+                  _showNotice('Could not create the folder "$name"');
+                }
                 _loadDirectory();
               }
             },
@@ -560,6 +570,12 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
 
     if (_isReadOnly) {
       _showReadOnlyAlert();
+      return;
+    }
+
+    // Network drives have no Recycle Bin: deleting there is always final, so always ask
+    if (_isNetwork) {
+      _confirmBatchPermanentDelete(selected);
       return;
     }
 
@@ -725,8 +741,16 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     showCupertinoDialog(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
-        title: Text('Permanently delete ${selected.length} items?'),
-        content: const Text('This cannot be undone and will permanently remove them from your storage.'),
+        title: Text(
+          selected.length == 1
+              ? 'Permanently delete "${selected.first.name}"?'
+              : 'Permanently delete ${selected.length} items?',
+        ),
+        content: Text(
+          _isNetwork
+              ? 'Network drives have no Recycle Bin. This cannot be undone.'
+              : 'This cannot be undone and will permanently remove them from your storage.',
+        ),
         actions: [
           CupertinoDialogAction(
             child: const Text('Cancel'),
@@ -747,22 +771,31 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
 
   Future<void> _executeBatchDelete(List<VfsNode> selected, {required bool moveToTrash}) async {
     RecycleBinService.instance.clearRecentlyTrashed();
+    final deleted = <VfsNode>[];
     for (final node in selected) {
-      await widget.vfs.delete(node.path, moveToTrash: moveToTrash);
+      if (await widget.vfs.delete(node.path, moveToTrash: moveToTrash)) deleted.add(node);
     }
+    if (!mounted) return;
     _loadDirectory();
     setState(() {
       _selectedPaths.clear();
       _isSelectionMode = false;
     });
-    if (mounted) {
+    final failed = selected.length - deleted.length;
+    if (deleted.isEmpty) {
+      _showNotice(failed == 1 ? 'Could not delete "${selected.first.name}"' : 'Could not delete the $failed items');
+    } else {
       AeroToast.show(
         context,
-        message: moveToTrash
-            ? (selected.length == 1
-                ? '"${selected.first.name}" moved to Recycle Bin'
-                : '${selected.length} items moved to Recycle Bin')
-            : '${selected.length} items permanently deleted',
+        message: [
+          if (moveToTrash)
+            deleted.length == 1
+                ? '"${deleted.first.name}" moved to Recycle Bin'
+                : '${deleted.length} items moved to Recycle Bin'
+          else
+            '${deleted.length} item${deleted.length == 1 ? '' : 's'} permanently deleted',
+          if (failed > 0) '$failed could not be deleted',
+        ].join(', '),
         tone: moveToTrash ? AeroToastTone.trash : AeroToastTone.error,
         actionLabel: moveToTrash ? 'Undo' : null,
         onAction: moveToTrash
@@ -784,7 +817,11 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   Future<void> _handleMoveToVault(List<VfsNode> nodes) async {
-    if (nodes.isEmpty) return;
+    if (nodes.isEmpty) {
+      _showNotice('Folders can\'t be moved to the Safe Vault. Select files instead.');
+      return;
+    }
+    if (FileOperationService.instance.blockedForNetwork(context, nodes, NetworkBlockedAction.vault)) return;
 
     if (!SafeVaultService.instance.isUnlocked) {
       final unlocked = await VaultPinDialog.show(
@@ -851,6 +888,10 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
 
   void _handleKeyboardCut() {
     if (_selectedNodes.isEmpty) return;
+    if (_isReadOnly) {
+      _showReadOnlyAlert();
+      return;
+    }
     final count = _selectedNodes.length;
     FileOperationService.instance.clipboardItems = List.from(_selectedNodes);
     FileOperationService.instance.isClipboardCut = true;
@@ -874,6 +915,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
 
     final isCut = FileOperationService.instance.isClipboardCut;
     final sourceVfs = FileOperationService.instance.clipboardSourceVfs ?? widget.vfs;
+    if (_blockedBetweenNetworks(sourceVfs, widget.vfs)) return;
 
     final resolvedItems = await FileOperationService.instance.resolveConflicts(
       context: context,
@@ -938,6 +980,10 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   Future<void> _handleBatchTransfer({required bool isMove}) async {
     final selected = _selectedNodes;
     if (selected.isEmpty) return;
+    if (isMove && _isReadOnly) {
+      _showReadOnlyAlert();
+      return;
+    }
 
     final localVfs = widget.vfs is LocalVfs ? (widget.vfs as LocalVfs) : LocalVfs();
 
@@ -948,8 +994,9 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
           actionTitle: isMove ? 'Move to' : 'Copy to',
           itemsToTransfer: selected,
           localVfs: localVfs,
-          initialVfs: widget.vfs,
-          initialPath: _currentPath,
+          // Files from a network drive can only go to this phone, so start there
+          initialVfs: localVfs,
+          initialPath: _isNetwork ? null : _currentPath,
         ),
       ),
     );
@@ -957,6 +1004,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     if (result != null && mounted) {
       final targetPath = (result['targetPath'] ?? result['path']) as String;
       final targetVfs = (result['targetVfs'] ?? result['vfs']) as VfsProvider;
+      if (_blockedBetweenNetworks(widget.vfs, targetVfs)) return;
 
       final resolvedItems = await FileOperationService.instance.resolveConflicts(
         context: context,
@@ -1034,7 +1082,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
           CupertinoActionSheetAction(
             onPressed: () {
               Navigator.pop(ctx);
-              FileOperationService.instance.shareItems([node]);
+              FileOperationService.instance.shareItems(context, [node]);
             },
             child: const Row(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -1055,7 +1103,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
-                FileOperationService.instance.openWith(node);
+                FileOperationService.instance.openWith(context, node);
               },
               child: const Row(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -1249,7 +1297,9 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
               final newName = controller.text.trim();
               if (newName.isNotEmpty && newName != node.name) {
                 Navigator.pop(ctx);
-                await widget.vfs.rename(node.path, newName);
+                if (!await widget.vfs.rename(node.path, newName)) {
+                  _showNotice('Could not rename "${node.name}"');
+                }
                 _loadDirectory();
               }
             },
@@ -1597,7 +1647,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                       icon: CupertinoIcons.share,
                       label: 'Share',
                       enabled: _selectedPaths.isNotEmpty,
-                      onTap: () => FileOperationService.instance.shareItems(_selectedNodes),
+                      onTap: () => FileOperationService.instance.shareItems(context, _selectedNodes),
                       isDark: isDark,
                     ),
                     if (_selectedNodes.length == 1 && !_selectedNodes.first.isDirectory)
@@ -1605,7 +1655,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                         icon: CupertinoIcons.arrow_up_right_square,
                         label: 'Open with',
                         enabled: true,
-                        onTap: () => FileOperationService.instance.openWith(_selectedNodes.first),
+                        onTap: () => FileOperationService.instance.openWith(context, _selectedNodes.first),
                         isDark: isDark,
                       ),
                     if (_selectedNodes.length == 1 && _selectedNodes.first.isArchive)

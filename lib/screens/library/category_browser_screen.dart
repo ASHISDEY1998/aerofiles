@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
@@ -298,9 +297,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
     } else if (node.isArchive) {
       await _openArchiveUnpack(node);
     } else {
-      try {
-        await OpenFilex.open(node.path);
-      } catch (_) {}
+      await FileOperationService.instance.openFile(context, node);
     }
   }
 
@@ -913,7 +910,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
           CupertinoActionSheetAction(
             onPressed: () {
               Navigator.pop(ctx);
-              FileOperationService.instance.shareItems([node]);
+              FileOperationService.instance.shareItems(context, [node]);
             },
             child: const Row(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -934,7 +931,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
             CupertinoActionSheetAction(
               onPressed: () {
                 Navigator.pop(ctx);
-                FileOperationService.instance.openWith(node);
+                FileOperationService.instance.openWith(context, node);
               },
               child: const Row(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -1729,7 +1726,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
                         icon: CupertinoIcons.share,
                         label: 'Share',
                         enabled: _selectedPaths.isNotEmpty,
-                        onTap: () => FileOperationService.instance.shareItems(_selectedNodes),
+                        onTap: () => FileOperationService.instance.shareItems(context, _selectedNodes),
                         isDark: isDark,
                       ),
                       if (_selectedNodes.length == 1 && !_selectedNodes.first.isDirectory)
@@ -1737,7 +1734,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
                           icon: CupertinoIcons.arrow_up_right_square,
                           label: 'Open with',
                           enabled: true,
-                          onTap: () => FileOperationService.instance.openWith(_selectedNodes.first),
+                          onTap: () => FileOperationService.instance.openWith(context, _selectedNodes.first),
                           isDark: isDark,
                         ),
                       if (_selectedNodes.length == 1 && _selectedNodes.first.isArchive)

@@ -3,9 +3,10 @@ import 'dart:io';
 import '../../models/aerolink_models.dart';
 import '../../models/vfs_node.dart';
 import '../log_service.dart';
+import 'transfer_cursor.dart';
 import 'vfs_provider.dart';
 
-class AeroLinkVfs implements VfsProvider {
+class AeroLinkVfs with NetworkTransfers implements VfsProvider {
   final AeroLinkDevice device;
   final String authToken;
 
@@ -151,6 +152,64 @@ class AeroLinkVfs implements VfsProvider {
 
     LogService.instance.info('AEROLINK_VFS', 'Generated zero-download stream URL: $streamUrl');
     return streamUrl;
+  }
+
+  /// Not needed: [readToLocalFile] already compares what arrived with the size the device reports.
+  @override
+  Future<int?> remoteFileSize(String path) async => null;
+
+  @override
+  Future<bool> readToLocalFile(
+    String remotePath,
+    File localFile, {
+    void Function(int sent, int total)? onProgress,
+    bool Function()? isCanceled,
+  }) async {
+    lastTransferError = null;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    RandomAccessFile? sink;
+    try {
+      final request = await client.getUrl(Uri.parse(await getPlaybackUri(remotePath)));
+      final response = await request.close();
+      if (response.statusCode != HttpStatus.ok) {
+        throw HttpException('${device.deviceName} answered with HTTP ${response.statusCode}');
+      }
+
+      await localFile.parent.create(recursive: true);
+      sink = await localFile.open(mode: FileMode.write);
+      final total = response.contentLength;
+      final cursor = TransferCursor(total);
+      await for (final chunk in response.timeout(const Duration(seconds: 30))) {
+        if (isCanceled?.call() == true) throw Exception('Transfer canceled by user');
+        await sink.writeFrom(chunk);
+        cursor.advance(chunk.length);
+        onProgress?.call(cursor.position, total);
+      }
+      if (total >= 0 && cursor.position != total) {
+        throw const HttpException('The connection closed before the whole file arrived');
+      }
+      return true;
+    } catch (e, st) {
+      lastTransferError = e;
+      LogService.instance.error('AEROLINK_VFS', 'Download failed for $remotePath: $e', e, st);
+      return false;
+    } finally {
+      client.close(force: true);
+      try {
+        await sink?.close();
+      } catch (_) {}
+    }
+  }
+
+  @override
+  Future<bool> writeLocalFile(
+    String remotePath,
+    File localFile, {
+    void Function(int sent, int total)? onProgress,
+    bool Function()? isCanceled,
+  }) async {
+    lastTransferError = Exception('AeroLink storage is read-only');
+    return false;
   }
 
   @override

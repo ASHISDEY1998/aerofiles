@@ -398,7 +398,7 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
           CupertinoActionSheetAction(
             onPressed: () {
               Navigator.pop(ctx);
-              FileOperationService.instance.openWith(node);
+              FileOperationService.instance.openWith(context, node, onTop: true);
             },
             child: const Row(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -418,7 +418,7 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
           CupertinoActionSheetAction(
             onPressed: () {
               Navigator.pop(ctx);
-              FileOperationService.instance.shareItems([node]);
+              FileOperationService.instance.shareItems(context, [node], onTop: true);
             },
             child: const Row(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -498,6 +498,12 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
         position: AeroToastPosition.top,
         topOffset: MediaQuery.of(context).padding.top + 64,
       );
+      return;
+    }
+
+    // Network drives have no Recycle Bin: deleting there is always final, so always ask
+    if (widget.vfs != null && widget.vfs is! LocalVfs) {
+      _confirmPermanentDelete(currentAudio);
       return;
     }
 
@@ -718,7 +724,9 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
       if (moveToTrash) {
         RecycleBinService.instance.clearRecentlyTrashed();
       }
-      await vfsProvider.delete(node.path, moveToTrash: moveToTrash);
+      if (!await vfsProvider.delete(node.path, moveToTrash: moveToTrash)) {
+        throw Exception('"${node.name}" could not be deleted');
+      }
       await RecycleBinService.notifyMediaScanner(node.path);
 
       final deletedIndex = _currentIndex;
@@ -800,7 +808,7 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
       if (mounted) {
         AeroToast.show(
           context,
-          message: 'Error deleting audio: $e',
+          message: e.toString().replaceFirst('Exception: ', ''),
           tone: AeroToastTone.error,
           position: AeroToastPosition.top,
           topOffset: MediaQuery.of(context).padding.top + 64,
@@ -1202,7 +1210,7 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                         color: Colors.white.withValues(alpha: 0.08),
                         borderRadius: BorderRadius.circular(16),
-                        onPressed: () => FileOperationService.instance.openWith(currentTrack),
+                        onPressed: () => FileOperationService.instance.openWith(context, currentTrack, onTop: true),
                         child: const Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [

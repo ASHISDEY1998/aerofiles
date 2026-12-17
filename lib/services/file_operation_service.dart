@@ -8,6 +8,7 @@ import 'package:share_plus/share_plus.dart';
 import '../models/vfs_node.dart';
 import '../theme/apple_theme.dart';
 import '../widgets/aero_toast.dart';
+import 'log_service.dart';
 import 'transfer_manager_service.dart';
 import 'vfs/vfs_provider.dart';
 
@@ -15,6 +16,18 @@ enum ConflictResolution {
   replace,
   skip,
   cancel,
+}
+
+/// Actions that need the file on this phone.
+enum NetworkBlockedAction {
+  share("Network files can't be shared."),
+  openWith("Network files can't be opened in other apps."),
+  trim("Network videos can't be trimmed."),
+  merge("Network videos can't be merged."),
+  vault("Network files can't be moved to the Safe Vault.");
+
+  const NetworkBlockedAction(this.reason);
+  final String reason;
 }
 
 class FileOperationService {
@@ -136,19 +149,71 @@ class FileOperationService {
     return true;
   }
 
-  Future<void> shareItems(List<VfsNode> items) async {
-    final localFiles = items
-        .where((e) => !e.isDirectory && !e.path.startsWith('http'))
-        .map((e) => XFile(e.path))
-        .toList();
+  /// Explains why [action] does nothing for files on a network drive or another AeroLink device.
+  /// Returns true if the action has to stop. Pass [onTop] in players, whose controls are at the bottom.
+  bool blockedForNetwork(
+    BuildContext context,
+    Iterable<VfsNode> items,
+    NetworkBlockedAction action, {
+    bool onTop = false,
+  }) {
+    final remote = items.where((e) => e.isRemote).length;
+    if (remote == 0) return false;
+    _showNotice(
+      context,
+      '${action.reason} Copy ${remote == 1 ? 'it' : 'them'} to your phone first.',
+      onTop: onTop,
+    );
+    return true;
+  }
 
-    if (localFiles.isNotEmpty) {
-      await SharePlus.instance.share(ShareParams(files: localFiles));
+  void _showNotice(BuildContext context, String message, {bool onTop = false}) {
+    if (!context.mounted) return;
+    AeroToast.show(
+      context,
+      message: message,
+      tone: AeroToastTone.warning,
+      position: onTop ? AeroToastPosition.top : AeroToastPosition.bottom,
+      topOffset: onTop ? MediaQuery.of(context).padding.top + 64 : null,
+    );
+  }
+
+  Future<void> shareItems(BuildContext context, List<VfsNode> items, {bool onTop = false}) async {
+    if (items.isEmpty || blockedForNetwork(context, items, NetworkBlockedAction.share, onTop: onTop)) return;
+
+    final files = items.where((e) => !e.isDirectory).map((e) => XFile(e.path)).toList();
+    if (files.isEmpty) {
+      _showNotice(context, "Folders can't be shared. Open the folder and select files.", onTop: onTop);
+      return;
+    }
+    try {
+      await SharePlus.instance.share(ShareParams(files: files));
+    } catch (e) {
+      LogService.instance.error('FILE_OPS', 'Share failed: $e');
+      if (context.mounted) _showNotice(context, 'Could not share the selected files', onTop: onTop);
     }
   }
 
-  Future<void> openWith(VfsNode node) async {
-    if (node.isDirectory) return;
+  /// Opens a file in the phone's default app for it.
+  Future<void> openFile(BuildContext context, VfsNode node, {bool onTop = false}) async {
+    if (blockedForNetwork(context, [node], NetworkBlockedAction.openWith, onTop: onTop)) return;
+    String? problem;
+    try {
+      final result = await OpenFilex.open(node.path);
+      problem = switch (result.type) {
+        ResultType.done => null,
+        ResultType.noAppToOpen => 'No app found to open "${node.name}"',
+        _ => 'Could not open "${node.name}"',
+      };
+    } catch (_) {
+      problem = 'Could not open "${node.name}"';
+    }
+    if (problem != null && context.mounted) _showNotice(context, problem, onTop: onTop);
+  }
+
+  /// Lets the user choose an app for the file.
+  Future<void> openWith(BuildContext context, VfsNode node, {bool onTop = false}) async {
+    if (node.isDirectory || blockedForNetwork(context, [node], NetworkBlockedAction.openWith, onTop: onTop)) return;
     try {
       if (Platform.isAndroid) {
         final success = await _storageChannel.invokeMethod<bool>('openWith', {
@@ -159,12 +224,15 @@ class FileOperationService {
       }
     } catch (_) {}
 
+    if (context.mounted) await openFile(context, node, onTop: onTop);
+  }
+
+  /// Opens a web page in the browser.
+  Future<void> openUrl(BuildContext context, String url) async {
     try {
-      await OpenFilex.open(
-        node.path,
-        type: node.mimeType.isNotEmpty ? node.mimeType : null,
-      );
+      if (await _storageChannel.invokeMethod<bool>('openUrl', {'url': url}) == true) return;
     } catch (_) {}
+    if (context.mounted) _showNotice(context, 'No browser found to open the link');
   }
 
   void showFileInfo(BuildContext context, VfsNode node) {

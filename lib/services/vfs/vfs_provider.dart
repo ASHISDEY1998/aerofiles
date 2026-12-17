@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import '../../models/vfs_node.dart';
 
 abstract class VfsProvider {
@@ -24,4 +26,20 @@ mixin NetworkTransfers {
 
   /// Size of a file on the server, or null if it is missing or cannot be read.
   Future<int?> remoteFileSize(String path);
+
+  /// Downloads a file. Returns false and sets [lastTransferError] if it fails.
+  Future<bool> readToLocalFile(
+    String remotePath,
+    File localFile, {
+    void Function(int sent, int total)? onProgress,
+    bool Function()? isCanceled,
+  });
+
+  /// Uploads a file. Returns false and sets [lastTransferError] if it fails.
+  Future<bool> writeLocalFile(
+    String remotePath,
+    File localFile, {
+    void Function(int sent, int total)? onProgress,
+    bool Function()? isCanceled,
+  });
 }

@@ -307,7 +307,15 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
               final name = controller.text.trim();
               if (name.isNotEmpty) {
                 Navigator.pop(ctx);
-                await _currentVfs.createDirectory(_currentPath, name);
+                final created = await _currentVfs.createDirectory(_currentPath, name);
+                if (!mounted) return;
+                if (!created) {
+                  AeroToast.show(
+                    context,
+                    message: 'Could not create the folder "$name"',
+                    tone: AeroToastTone.warning,
+                  );
+                }
                 _loadDirectory();
               }
             },

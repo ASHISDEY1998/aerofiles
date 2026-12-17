@@ -1,10 +1,10 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:open_filex/open_filex.dart';
 
 import '../../models/storage_info.dart';
 import '../../models/vfs_node.dart';
+import '../../services/file_operation_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/whatsapp_sent_service.dart';
 import '../../theme/apple_theme.dart';
@@ -108,9 +108,7 @@ class _WhatsAppSentScreenState extends State<WhatsAppSentScreen> {
   }
 
   Future<void> _open(VfsNode node) async {
-    try {
-      await OpenFilex.open(node.path);
-    } catch (_) {}
+    await FileOperationService.instance.openFile(context, node);
   }
 
   Future<void> _delete(List<VfsNode> items) async {

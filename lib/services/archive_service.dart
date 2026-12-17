@@ -391,6 +391,14 @@ class ArchiveService {
           remoteVfs: destinationVfs,
           isCancelled: isCancelled,
         );
+        if (isCancelled?.call() == true) {
+          return ArchiveExtractResult(
+            success: false,
+            cancelled: true,
+            outputPath: finalTargetPath,
+            errorMessage: 'Extraction cancelled',
+          );
+        }
       } else {
         await RecycleBinService.notifyMediaScanner(finalTargetPath);
       }
@@ -406,7 +414,7 @@ class ArchiveService {
       return ArchiveExtractResult(
         success: false,
         outputPath: finalTargetPath,
-        errorMessage: e.toString(),
+        errorMessage: e.toString().replaceFirst('Exception: ', ''),
       );
     } finally {
       cancelPollTimer?.cancel();
@@ -441,7 +449,11 @@ class ArchiveService {
           isCancelled: isCancelled,
         );
       } else if (entity is File) {
-        await remoteVfs.copy(entity.path, targetPath);
+        final uploaded = remoteVfs is NetworkTransfers &&
+            await (remoteVfs as NetworkTransfers).writeLocalFile(targetPath, entity, isCanceled: isCancelled);
+        if (!uploaded && isCancelled?.call() != true) {
+          throw Exception('Could not upload "$name" to ${remoteVfs.displayName}');
+        }
       }
     }
   }

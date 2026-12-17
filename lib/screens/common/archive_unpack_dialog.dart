@@ -1,10 +1,10 @@
 import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 import '../../models/vfs_node.dart';
 import '../../services/archive_service.dart';
+import '../../services/file_operation_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/vfs_provider.dart';
@@ -187,24 +187,33 @@ class _ArchiveUnpackSheetState extends State<ArchiveUnpackSheet> {
     });
 
     String localArchivePath = widget.archiveNode.path;
-    File? tempDownloadedFile;
+    Directory? tempDownloadDir;
 
     try {
       // If source archive lives on remote VFS, download locally first for extraction
       if (widget.archiveNode.remoteStorageId != null && widget.sourceVfs != null && widget.sourceVfs is! LocalVfs) {
-        final tempDir = Directory.systemTemp;
-        final cached = File(
-          p.join(
-            tempDir.path,
-            'aerofiles_src_${DateTime.now().millisecondsSinceEpoch}_${widget.archiveNode.name}',
-          ),
-        );
+        // Keep the archive's own name: the folder it unpacks into is named after it
+        final tempDir = await Directory.systemTemp.createTemp('aerofiles_src_');
+        tempDownloadDir = tempDir;
+        final cached = File(p.join(tempDir.path, p.basename(widget.archiveNode.name)));
         setState(() => _currentEntry = 'Downloading archive from ${widget.sourceVfs!.displayName}...');
-        final ok = await widget.sourceVfs!.copy(widget.archiveNode.path, cached.path);
+        final source = widget.sourceVfs;
+        final ok = source is NetworkTransfers &&
+            await (source as NetworkTransfers).readToLocalFile(
+              widget.archiveNode.path,
+              cached,
+              isCanceled: () => _isCancelled,
+              onProgress: (received, total) {
+                final progress = total > 0 ? received / total : 0.0;
+                // Redrawing for every small block would slow the download down
+                if (mounted && !_isCancelled && progress - _progress >= 0.01) setState(() => _progress = progress);
+              },
+            );
+        if (_isCancelled) throw Exception('Extraction cancelled.');
         if (!ok || !await cached.exists()) {
           throw Exception('Could not download "${widget.archiveNode.name}" for unpacking.');
         }
-        tempDownloadedFile = cached;
+        if (mounted) setState(() => _progress = 0.0);
         localArchivePath = cached.path;
       }
 
@@ -252,17 +261,13 @@ class _ArchiveUnpackSheetState extends State<ArchiveUnpackSheet> {
       if (mounted) {
         setState(() {
           _isExtracting = false;
-          _errorMessage = e.toString();
+          _errorMessage = e.toString().replaceFirst('Exception: ', '');
         });
       }
     } finally {
-      if (tempDownloadedFile != null) {
-        try {
-          if (await tempDownloadedFile.exists()) {
-            await tempDownloadedFile.delete();
-          }
-        } catch (_) {}
-      }
+      try {
+        await tempDownloadDir?.delete(recursive: true);
+      } catch (_) {}
     }
   }
 
@@ -555,8 +560,9 @@ class _ArchiveUnpackSheetState extends State<ArchiveUnpackSheet> {
                       CupertinoButton.filled(
                         borderRadius: BorderRadius.circular(14),
                         onPressed: () {
+                          final screen = Navigator.of(context).context;
                           Navigator.of(context).pop();
-                          OpenFilex.open(widget.archiveNode.path);
+                          FileOperationService.instance.openFile(screen, widget.archiveNode);
                         },
                         child: const Text('Open with External App'),
                       ),

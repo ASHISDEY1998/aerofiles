@@ -417,6 +417,7 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
     }
   }
 
+  @override
   Future<bool> writeLocalFile(
     String remotePath,
     File localFile, {
@@ -473,6 +474,7 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
     }
   }
 
+  @override
   Future<bool> readToLocalFile(
     String remotePath,
     File localFile, {

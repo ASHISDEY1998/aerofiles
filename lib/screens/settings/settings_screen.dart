@@ -2,13 +2,13 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../services/app_update_service.dart';
 import '../../services/background_transfer_service.dart';
+import '../../services/file_operation_service.dart';
 import '../../services/log_service.dart';
 import '../../services/media/thumbnail_service.dart';
 import '../../services/security/biometric_service.dart';
@@ -1175,14 +1175,14 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                 Navigator.pop(dialogCtx);
                 final ghUrl =
                     'https://github.com/ASHISDEY1998/aerofiles/issues/new?title=Diagnostic+Log&body=View+full+diagnostic+log+here:+${Uri.encodeComponent(url)}';
-                OpenFilex.open(ghUrl);
+                FileOperationService.instance.openUrl(context, ghUrl);
               },
             ),
             CupertinoDialogAction(
               child: const Text('Open Link'),
               onPressed: () {
                 Navigator.pop(dialogCtx);
-                OpenFilex.open(url);
+                FileOperationService.instance.openUrl(context, url);
               },
             ),
             CupertinoDialogAction(

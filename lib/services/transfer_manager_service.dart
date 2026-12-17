@@ -7,6 +7,7 @@ import '../models/vfs_node.dart';
 import 'background_transfer_service.dart';
 import 'log_service.dart';
 import 'recycle_bin_service.dart';
+import 'vfs/aerolink_vfs.dart';
 import 'vfs/local_vfs.dart';
 import 'vfs/sftp_vfs.dart';
 import 'vfs/smb_vfs.dart';
@@ -158,6 +159,8 @@ class TransferManagerService {
         if (await dir.exists()) {
           await _expandLocalDirectory(dir, targetDirPath, isMove, newTasks, sourceVfs, targetVfs);
         }
+      } else if (node.isDirectory && sourceVfs is NetworkTransfers && targetVfs is LocalVfs) {
+        await _expandNetworkDirectory(node, targetDirPath, isMove, newTasks, sourceVfs, targetVfs);
       } else {
         final destPath = p.join(targetDirPath, node.name);
         newTasks.add(
@@ -220,6 +223,54 @@ class TransferManagerService {
     } catch (e) {
       LogService.instance.error('TRANSFER_MGR', 'Error expanding directory ${dir.path}: $e');
     }
+  }
+
+  /// Adds the files of a network folder. A folder that cannot be read, and a chosen folder without
+  /// any files, is added itself so that the transfer list shows it as failed.
+  Future<void> _expandNetworkDirectory(
+    VfsNode folder,
+    String targetBaseDir,
+    bool isMove,
+    List<TransferTask> outTasks,
+    VfsProvider sourceVfs,
+    VfsProvider targetVfs, {
+    bool isChosen = true,
+  }) async {
+    final countBefore = outTasks.length;
+    // The names come from another device: never let them point outside the target folder
+    final folderName = p.basename(folder.name);
+    if (folderName.isEmpty || folderName == '.' || folderName == '..') return;
+    final destDir = p.join(targetBaseDir, folderName);
+
+    void add(VfsNode node, String destPath) => outTasks.add(
+          TransferTask(
+            id: '${DateTime.now().microsecondsSinceEpoch}_${outTasks.length}',
+            name: node.name,
+            sourcePath: node.path,
+            destPath: destPath,
+            totalBytes: node.isDirectory ? 0 : node.size,
+            isMove: isMove,
+            isDirectory: node.isDirectory,
+            sourceVfs: sourceVfs,
+            targetVfs: targetVfs,
+          ),
+        );
+
+    var readable = true;
+    try {
+      for (final child in await sourceVfs.listDirectory(folder.path)) {
+        if (child.isDirectory) {
+          await _expandNetworkDirectory(child, destDir, isMove, outTasks, sourceVfs, targetVfs, isChosen: false);
+        } else {
+          final name = p.basename(child.name);
+          if (name != '.' && name != '..') add(child, p.join(destDir, name));
+        }
+      }
+    } catch (e) {
+      readable = false;
+      LogService.instance.error('TRANSFER_MGR', 'Error reading network folder ${folder.path}: $e');
+    }
+    if (!readable || (isChosen && outTasks.length == countBefore)) add(folder, destDir);
   }
 
   Future<void> _processQueue({
@@ -548,16 +599,17 @@ class TransferManagerService {
     try {
       var probed = false;
       for (final vfs in [source, target]) {
-        final connection = switch (vfs) {
-          SmbVfs() => vfs.connection,
-          SftpVfs() => vfs.connection,
-          WebDavVfs() => vfs.connection,
+        final (String, int)? server = switch (vfs) {
+          SmbVfs() => (vfs.connection.host, vfs.connection.port),
+          SftpVfs() => (vfs.connection.host, vfs.connection.port),
+          WebDavVfs() => (vfs.connection.host, vfs.connection.port),
+          AeroLinkVfs() => (vfs.device.ip, vfs.device.port),
           _ => null,
         };
-        if (connection == null) continue;
+        if (server == null) continue;
         final socket = await Socket.connect(
-          connection.host,
-          connection.port,
+          server.$1,
+          server.$2,
           timeout: const Duration(seconds: 2),
         );
         socket.destroy();
@@ -628,85 +680,32 @@ class TransferManagerService {
       'Transferring "${task.name}" (${task.formattedTotalSize}) -> ${task.destPath}',
     );
 
-    // 1. Local -> SMB
-    if (sourceVfs is LocalVfs && targetVfs is SmbVfs) {
+    if (task.isDirectory && sourceVfs is NetworkTransfers) {
+      task.errorMessage = 'This folder is empty or could not be read';
+      return false;
+    }
+
+    void onProgress(int sent, int total) => _onChunkTransferred(task, sent, total);
+    bool isCanceled() => _cancelCurrentBatch || task.status == TransferStatus.canceled;
+
+    // Phone -> network
+    if (sourceVfs is LocalVfs && targetVfs is NetworkTransfers) {
       final localFile = File(task.sourcePath);
       if (!await localFile.exists()) {
         task.errorMessage = 'Local source file not found';
         return false;
       }
-      return await targetVfs.writeLocalFile(
-        task.destPath,
-        localFile,
-        onProgress: (sent, total) => _onChunkTransferred(task, sent, total),
-        isCanceled: () => _cancelCurrentBatch || task.status == TransferStatus.canceled,
-      );
+      return await (targetVfs as NetworkTransfers)
+          .writeLocalFile(task.destPath, localFile, onProgress: onProgress, isCanceled: isCanceled);
     }
 
-    // 2. Local -> SFTP
-    if (sourceVfs is LocalVfs && targetVfs is SftpVfs) {
-      final localFile = File(task.sourcePath);
-      if (!await localFile.exists()) {
-        task.errorMessage = 'Local source file not found';
-        return false;
-      }
-      return await targetVfs.writeLocalFile(
-        task.destPath,
-        localFile,
-        onProgress: (sent, total) => _onChunkTransferred(task, sent, total),
-        isCanceled: () => _cancelCurrentBatch || task.status == TransferStatus.canceled,
-      );
+    // Network -> phone
+    if (sourceVfs is NetworkTransfers && targetVfs is LocalVfs) {
+      return await (sourceVfs as NetworkTransfers)
+          .readToLocalFile(task.sourcePath, File(task.destPath), onProgress: onProgress, isCanceled: isCanceled);
     }
 
-    // 3. Local -> WebDAV
-    if (sourceVfs is LocalVfs && targetVfs is WebDavVfs) {
-      final localFile = File(task.sourcePath);
-      if (!await localFile.exists()) {
-        task.errorMessage = 'Local source file not found';
-        return false;
-      }
-      return await targetVfs.writeLocalFile(
-        task.destPath,
-        localFile,
-        onProgress: (sent, total) => _onChunkTransferred(task, sent, total),
-        isCanceled: () => _cancelCurrentBatch || task.status == TransferStatus.canceled,
-      );
-    }
-
-    // 4. SMB -> Local
-    if (sourceVfs is SmbVfs && targetVfs is LocalVfs) {
-      final localFile = File(task.destPath);
-      return await sourceVfs.readToLocalFile(
-        task.sourcePath,
-        localFile,
-        onProgress: (sent, total) => _onChunkTransferred(task, sent, total),
-        isCanceled: () => _cancelCurrentBatch || task.status == TransferStatus.canceled,
-      );
-    }
-
-    // 5. SFTP -> Local
-    if (sourceVfs is SftpVfs && targetVfs is LocalVfs) {
-      final localFile = File(task.destPath);
-      return await sourceVfs.readToLocalFile(
-        task.sourcePath,
-        localFile,
-        onProgress: (sent, total) => _onChunkTransferred(task, sent, total),
-        isCanceled: () => _cancelCurrentBatch || task.status == TransferStatus.canceled,
-      );
-    }
-
-    // 6. WebDAV -> Local
-    if (sourceVfs is WebDavVfs && targetVfs is LocalVfs) {
-      final localFile = File(task.destPath);
-      return await sourceVfs.readToLocalFile(
-        task.sourcePath,
-        localFile,
-        onProgress: (sent, total) => _onChunkTransferred(task, sent, total),
-        isCanceled: () => _cancelCurrentBatch || task.status == TransferStatus.canceled,
-      );
-    }
-
-    // 7. Local -> Local
+    // Phone -> phone
     if (sourceVfs is LocalVfs && targetVfs is LocalVfs) {
       final ok = await targetVfs.copy(
         task.sourcePath,
@@ -719,8 +718,7 @@ class TransferManagerService {
       return ok;
     }
 
-    // Fallback
-    task.errorMessage = 'Unsupported VFS transfer pair';
+    task.errorMessage = 'Copying between two network locations is not supported';
     return false;
   }
 

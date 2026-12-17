@@ -80,7 +80,15 @@ class WebDavVfs with NetworkTransfers implements VfsProvider {
 
   @override
   Future<bool> rename(String path, String newName) async {
-    return false;
+    try {
+      final target = p.posix.join(p.posix.dirname(path), newName);
+      // Folder paths end with "/", and some servers need it on both sides
+      await _client.rename(path, path.endsWith('/') ? '$target/' : target, false);
+      return true;
+    } catch (e, st) {
+      LogService.instance.error('WEBDAV_VFS', 'Failed to rename $path to $newName: $e', e, st);
+      return false;
+    }
   }
 
   @override
@@ -120,6 +128,7 @@ class WebDavVfs with NetworkTransfers implements VfsProvider {
     }
   }
 
+  @override
   Future<bool> writeLocalFile(
     String remotePath,
     File localFile, {
@@ -153,6 +162,7 @@ class WebDavVfs with NetworkTransfers implements VfsProvider {
     }
   }
 
+  @override
   Future<bool> readToLocalFile(
     String remotePath,
     File localFile, {

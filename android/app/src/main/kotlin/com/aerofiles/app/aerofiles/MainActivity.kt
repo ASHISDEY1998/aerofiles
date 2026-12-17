@@ -681,6 +681,14 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("ERROR", e.message ?: "Failed to scan file", null)
                     }
                 }
+                "openUrl" -> {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(call.argument<String>("url"))))
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("ERROR", e.message ?: "Failed to open link", null)
+                    }
+                }
                 "openWith" -> {
                     val path = call.argument<String>("path")
                     var mimeType = call.argument<String>("mimeType")
