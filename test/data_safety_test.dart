@@ -237,6 +237,46 @@ void main() {
       expect(vault.items, isEmpty);
     });
 
+    test('the decoy PIN opens a separate vault and never touches the real one', () async {
+      await vault.setVaultPin('111111');
+      expect(await vault.moveToVault([node(secret)]), isTrue);
+      expect(await vault.setDecoyPin('111111'), isFalse); // Not the real PIN
+      expect(await vault.setDecoyPin('12345'), isFalse); // Not another length
+      expect(await vault.setDecoyPin('222222'), isTrue);
+      vault.lock();
+
+      // The decoy: empty, files can be added and opened like in the real one
+      expect(await vault.verifyPin('222222'), isTrue);
+      expect(vault.isDecoy, isTrue);
+      expect(vault.items, isEmpty);
+      final other = file('other.txt', 'decoy file');
+      expect(await vault.moveToVault([node(other)]), isTrue);
+      expect(vault.items.single.displayName, 'other.txt');
+      // Nothing about the real vault can be changed from here
+      expect(await vault.setVaultPin('333333'), isFalse);
+      expect(await vault.saveRecoveryCode('ABCD-EFGH-IJKL-MNOP'), isFalse);
+      expect(await vault.setDecoyPin('444444'), isFalse);
+      vault.lock();
+      expect(vault.isDecoy, isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      // The real vault: still its own file, with the real PIN, and no wrong PIN was counted
+      expect(await vault.verifyPin('111111'), isTrue);
+      expect(vault.isDecoy, isFalse);
+      expect(vault.items.map((i) => i.displayName), ['secret.txt']);
+      expect((await SharedPreferences.getInstance()).getInt('vault_wrong_pins'), isNull);
+      expect((await vault.restoreFromVault(vault.items)).restored, hasLength(1));
+      expect(secret.readAsStringSync(), 'my secret');
+
+      // And the decoy's file is still in the decoy
+      vault.lock();
+      expect(await vault.verifyPin('222222'), isTrue);
+      expect(vault.items.single.displayName, 'other.txt');
+      vault.lock();
+      await vault.removeDecoyPin();
+      expect(await vault.verifyPin('222222'), isFalse);
+    });
+
     test('a vault made by an older version keeps working through a PIN change', () async {
       final key = sha256.convert(utf8.encode('1111::salt::aerofiles_vault_v1')).bytes;
       final prefs = await SharedPreferences.getInstance();

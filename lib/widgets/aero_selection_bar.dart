@@ -53,6 +53,22 @@ List<AeroAction> fileActions({
 
   /// All of [nodes] are favorites already
   bool isFavorite = false,
+
+  /// Shows which folders take the most space, for one folder on the phone
+  VoidCallback? onFolderSize,
+
+  /// Adds or removes the folder's `.nomedia`, for one folder on the phone
+  VoidCallback? onGallery,
+  bool hiddenFromGallery = false,
+
+  /// Rotate, crop, convert and more, for one photo on the phone
+  VoidCallback? onEditImage,
+
+  /// Downloads server files to keep on the phone
+  VoidCallback? onMakeOffline,
+
+  /// All of [nodes] are on the phone already: the action removes the copies
+  bool isOffline = false,
 }) {
   final onPhone = nodes.isNotEmpty && nodes.every((n) => !n.isRemote);
   final any = nodes.isNotEmpty;
@@ -113,6 +129,34 @@ List<AeroAction> fileActions({
         label: 'Folder',
         menuLabel: 'Show in Folder',
         onTap: onShowInFolder,
+      ),
+    if (single != null && single.isImage && onPhone && onEditImage != null)
+      AeroAction(
+        icon: CupertinoIcons.slider_horizontal_3,
+        label: 'Edit',
+        menuLabel: 'Edit Photo (Rotate, Crop, Convert)',
+        onTap: onEditImage,
+      ),
+    if (single != null && single.isDirectory && onPhone && onFolderSize != null)
+      AeroAction(
+        icon: CupertinoIcons.chart_pie,
+        label: 'Size',
+        menuLabel: 'Folder Size',
+        onTap: onFolderSize,
+      ),
+    if (single != null && single.isDirectory && onPhone && onGallery != null)
+      AeroAction(
+        icon: hiddenFromGallery ? CupertinoIcons.eye : CupertinoIcons.eye_slash,
+        label: hiddenFromGallery ? 'Show' : 'Hide',
+        menuLabel: hiddenFromGallery ? 'Show in Gallery' : 'Hide from Gallery',
+        onTap: onGallery,
+      ),
+    if (any && nodes.every((n) => n.isRemote) && onMakeOffline != null)
+      AeroAction(
+        icon: isOffline ? CupertinoIcons.xmark_circle : CupertinoIcons.arrow_down_circle,
+        label: 'Offline',
+        menuLabel: isOffline ? 'Remove Offline Copy' : 'Make Available Offline',
+        onTap: onMakeOffline,
       ),
     if (onPhone && onCompress != null)
       AeroAction(

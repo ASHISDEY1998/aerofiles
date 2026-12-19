@@ -7,6 +7,8 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../services/log_service.dart';
+import '../services/media/media_player_service.dart';
+import '../services/settings_service.dart';
 
 /// MX Player style video output: libmpv renders into a native Android `SurfaceView` placed behind
 /// the (transparent) FlutterView by the vendored media_kit_video `NativeVideoLayer`. This widget
@@ -57,6 +59,8 @@ class _NativeVideoSurfaceState extends State<NativeVideoSurface> with WidgetsBin
     _paramsSub = _player.stream.videoParams.listen((p) {
       if (_readParams(p) && mounted) setState(() {});
     });
+    _playingSub = _player.stream.playing.listen(_followPlaying);
+    if (_player.state.playing) _followPlaying(true);
     _attach();
   }
 
@@ -96,12 +100,81 @@ class _NativeVideoSurfaceState extends State<NativeVideoSurface> with WidgetsBin
     }
   }
 
+  static const _storage = MethodChannel('com.aerofiles.app/storage');
+
+  /// The player whose sound plays on in the background, with its video off.
+  static Player? _inBackground;
+
+  /// The playback service runs. Android only lets it start while the app is in front, so it
+  /// starts when a video plays with Background Play on, not when the app leaves.
+  static bool _serviceOn = false;
+  StreamSubscription<bool>? _playingSub;
+
+  void _followPlaying(bool playing) {
+    final front = WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    if (playing && SettingsService.instance.backgroundPlay && front) {
+      _setService(true);
+    } else if (!playing && _inBackground == null) {
+      _setService(false);
+    }
+  }
+
+  void _setService(bool on) {
+    if (on == _serviceOn) return;
+    _serviceOn = on;
+    _storage
+        .invokeMethod('backgroundPlay', {'on': on, if (on) 'title': _title})
+        .catchError((_) => null);
+  }
+
+  /// Background Play: on, and not the PiP window just closed by the user.
+  static bool get _keepPlaying {
+    if (!SettingsService.instance.backgroundPlay || MediaPlayerService.inPip.value) return false;
+    final closed = MediaPlayerService.pipClosedAt;
+    return closed == null || DateTime.now().difference(closed) > const Duration(seconds: 2);
+  }
+
+  Future<void> _setVideo(bool on) async {
+    try {
+      final dynamic native = _player.platform;
+      await native?.setProperty('vid', on ? 'auto' : 'no', waitForInitialization: false);
+    } catch (_) {}
+  }
+
+  String get _title {
+    final uri = _player.state.playlist.medias.isEmpty ? '' : _player.state.playlist.medias.first.uri;
+    try {
+      return Uri.decodeComponent(uri.split('/').last.split('?').first);
+    } catch (_) {
+      return 'AeroFiles';
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused && _player.state.playing) {
+      if (_keepPlaying) {
+        if (_inBackground == null) {
+          _inBackground = _player;
+          LogService.instance.info('PLAYER', 'App backgrounded -> Background Play, sound only');
+          _setVideo(false);
+          _setService(true); // Started already while playing; a late start may be refused
+        }
+        return;
+      }
       LogService.instance.info('PLAYER', 'App backgrounded -> pausing playback');
       _player.pause();
+      _setService(false);
+    } else if (state == AppLifecycleState.resumed && identical(_inBackground, _player)) {
+      _endBackground();
+      // The picture again, at the point the sound reached
+      _setVideo(true).then((_) => _player.seek(_player.state.position)).catchError((_) {});
     }
+  }
+
+  void _endBackground() {
+    _inBackground = null;
+    if (!_player.state.playing || !SettingsService.instance.backgroundPlay) _setService(false);
   }
 
   void _pushRect() {
@@ -177,6 +250,11 @@ class _NativeVideoSurfaceState extends State<NativeVideoSurface> with WidgetsBin
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _paramsSub?.cancel();
+    _playingSub?.cancel();
+    if (widget.keepAttached?.call() != true) {
+      if (identical(_inBackground, _player)) _inBackground = null;
+      _setService(false);
+    }
     if (_handle != null && widget.keepAttached?.call() != true) {
       _channel.invokeMethod('NativeVideoLayer.Detach', {'handle': _handle.toString()});
       LogService.instance.info('PLAYER', 'Native video layer detached handle=$_handle');

@@ -467,6 +467,18 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                         isDark: isDark,
                       ),
                       _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.headphones, AppleColors.systemOrange),
+                        title: 'Background Play',
+                        subtitle: 'A video\'s sound keeps playing with the screen off or in another app',
+                        trailing: CupertinoSwitch(
+                          key: const ValueKey('background_play_switch'),
+                          value: _settings.backgroundPlay,
+                          activeTrackColor: AppleColors.systemBlue,
+                          onChanged: (val) => _settings.setBackgroundPlay(val),
+                        ),
+                        isDark: isDark,
+                      ),
+                      _buildRowItem(
                         icon: _buildSquircleIcon(CupertinoIcons.rectangle_dock, AppleColors.systemIndigo),
                         title: 'Mini Player on Back',
                         subtitle: 'Back keeps a playing video going in a small player. Swipe it sideways to close',
@@ -687,6 +699,15 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                               );
                             }
                           },
+                          isDark: isDark,
+                        ),
+                        _buildRowItem(
+                          icon: _buildSquircleIcon(CupertinoIcons.person_crop_circle_badge_xmark, AppleColors.systemPurple),
+                          title: 'Decoy PIN',
+                          // The same words whether one is set or not: anyone may look here
+                          subtitle: 'A second PIN that opens a separate vault',
+                          trailing: const Icon(CupertinoIcons.chevron_right, size: 14, color: AppleColors.textTertiary),
+                          onTap: _handleDecoyPin,
                           isDark: isDark,
                         ),
                         _buildRowItem(
@@ -1202,6 +1223,56 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
         tone: AeroToastTone.error,
       );
     }
+  }
+
+  Future<void> _handleDecoyPin() async {
+    final vault = SafeVaultService.instance;
+    if (!await VaultPinDialog.show(context, mode: VaultPinMode.unlock) || !mounted) return;
+    if (vault.isDecoy) {
+      AeroToast.show(context, message: 'Could not open these settings. Try again.', tone: AeroToastTone.warning);
+      return;
+    }
+    Future<void> create() async {
+      if (!await VaultPinDialog.show(context, mode: VaultPinMode.decoy) || !mounted) return;
+      AeroToast.show(
+        context,
+        message: 'Decoy PIN set. It opens a separate, empty vault',
+        tone: AeroToastTone.success,
+      );
+    }
+
+    if (!vault.hasDecoyPin) return create();
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => AeroActionSheet(
+        title: const Text('Decoy PIN'),
+        message: const Text(
+          'Opens a separate vault with its own files. Your real vault and its files stay hidden.',
+        ),
+        actions: [
+          AeroSheetAction(
+            icon: CupertinoIcons.pencil,
+            label: 'Change Decoy PIN',
+            onPressed: () {
+              Navigator.pop(ctx);
+              create();
+            },
+          ),
+          AeroSheetAction(
+            icon: CupertinoIcons.trash,
+            label: 'Remove Decoy PIN',
+            isDestructiveAction: true,
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await vault.removeDecoyPin();
+              if (mounted) {
+                AeroToast.show(context, message: 'Decoy PIN removed', tone: AeroToastTone.success);
+              }
+            },
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _handleRecoveryCode() async {

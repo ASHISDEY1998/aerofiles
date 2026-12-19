@@ -29,6 +29,7 @@ class SettingsService extends ChangeNotifier {
   bool _autoPip = true;
   bool _autoPlayNext = true;
   bool _miniPlayer = true;
+  bool _backgroundPlay = false;
   final List<NetworkConnection> _savedConnections = [];
 
   ThemeMode get themeMode => _themeMode;
@@ -49,6 +50,15 @@ class SettingsService extends ChangeNotifier {
     _autoPip = on;
     notifyListeners();
     if (_initialized) await _prefs.setBool('auto_pip', on);
+  }
+
+  /// A video's sound keeps playing with the screen off or the app in the background.
+  bool get backgroundPlay => _backgroundPlay;
+
+  Future<void> setBackgroundPlay(bool on) async {
+    _backgroundPlay = on;
+    notifyListeners();
+    if (_initialized) await _prefs.setBool('background_play', on);
   }
 
   /// Back while a video plays keeps it going in a small player above the app.
@@ -114,6 +124,7 @@ class SettingsService extends ChangeNotifier {
     _autoPip = _prefs.getBool('auto_pip') ?? true;
     _autoPlayNext = _prefs.getBool('auto_play_next') ?? true;
     _miniPlayer = _prefs.getBool('mini_player') ?? true;
+    _backgroundPlay = _prefs.getBool('background_play') ?? false;
 
     // Load saved network connections (Dual persistence: SharedPreferences + Persistent File Backup)
     _savedConnections.clear();

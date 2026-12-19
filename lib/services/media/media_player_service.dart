@@ -69,6 +69,10 @@ class MediaPlayerService {
   /// True while the app is shown as a small Picture-in-Picture window.
   static final ValueNotifier<bool> inPip = ValueNotifier(false);
 
+  /// When the small window last closed. Closing it stops the app, and that must stop the video
+  /// too, even with Background Play.
+  static DateTime? pipClosedAt;
+
   /// How many players are playing now, in any screen. Tailscale stays on while one plays.
   static final ValueNotifier<int> playingNow = ValueNotifier(0);
   bool _countedPlaying = false;
@@ -203,7 +207,9 @@ class MediaPlayerService {
 
     _audioChannel.setMethodCallHandler((call) async {
       if (call.method == 'onPipChanged') {
-        inPip.value = (call.arguments as Map?)?['inPip'] == true;
+        final now = (call.arguments as Map?)?['inPip'] == true;
+        if (inPip.value && !now) pipClosedAt = DateTime.now();
+        inPip.value = now;
         return;
       }
       if (call.method == 'onAudioFocusLost' || call.method == 'onAudioBecomingNoisy') {
@@ -495,6 +501,7 @@ class MediaPlayerService {
       }
 
       _recordTrace('media_kit opening (${decoderMode.value.shortLabel}) uri: $effectiveUri');
+      await clearAbLoop(); // A loop belongs to one video
       if (autoPlay) {
         await requestAudioFocus();
       }
@@ -575,6 +582,68 @@ class MediaPlayerService {
   }
 
   Future<void> seek(Duration duration) => player.seek(duration);
+
+  // --- A-B repeat, frame step, background play ---
+
+  /// The A-B loop's ends, when set.
+  final ValueNotifier<({Duration? a, Duration? b})> abLoop = ValueNotifier((a: null, b: null));
+
+  Future<void> _mpvProperty(String name, String value) async {
+    try {
+      final dynamic native = player.platform;
+      await native?.setProperty(name, value, waitForInitialization: false);
+    } catch (e) {
+      _recordTrace('Could not set $name: $e', level: 'WARN');
+    }
+  }
+
+  static String _seconds(Duration d) => (d.inMilliseconds / 1000).toStringAsFixed(3);
+
+  /// First call sets A at the position, the second sets B and starts looping, the third clears it.
+  /// Returns the loop as it is now.
+  Future<({Duration? a, Duration? b})> stepAbLoop() async {
+    final now = player.state.position;
+    final loop = abLoop.value;
+    if (loop.a == null) {
+      abLoop.value = (a: now, b: null);
+      await _mpvProperty('ab-loop-a', _seconds(now));
+      await _mpvProperty('ab-loop-b', 'no');
+    } else if (loop.b == null) {
+      if (now <= loop.a!) {
+        // B before A: the new point is A
+        abLoop.value = (a: now, b: null);
+        await _mpvProperty('ab-loop-a', _seconds(now));
+      } else {
+        abLoop.value = (a: loop.a, b: now);
+        await _mpvProperty('ab-loop-b', _seconds(now));
+        await player.seek(loop.a!);
+      }
+    } else {
+      await clearAbLoop();
+    }
+    return abLoop.value;
+  }
+
+  Future<void> clearAbLoop() async {
+    if (abLoop.value.a == null && abLoop.value.b == null) return;
+    abLoop.value = (a: null, b: null);
+    await _mpvProperty('ab-loop-a', 'no');
+    await _mpvProperty('ab-loop-b', 'no');
+  }
+
+  /// One frame forward or back. Pauses first, as frames are stepped while paused.
+  Future<void> frameStep({bool back = false}) async {
+    try {
+      if (player.state.playing) await player.pause();
+      final dynamic native = player.platform;
+      await native?.command([back ? 'frame-back-step' : 'frame-step'], waitForInitialization: false);
+    } catch (e) {
+      _recordTrace('Frame step failed: $e', level: 'WARN');
+    }
+  }
+
+  /// Video off with only the sound playing (screen off), or back on.
+  Future<void> setVideoEnabled(bool on) => _mpvProperty('vid', on ? 'auto' : 'no');
 
   /// Whether frames can follow the finger while swiping. Network streams would have to download
   /// data for every step, so they only seek on release.

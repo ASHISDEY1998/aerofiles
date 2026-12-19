@@ -3,6 +3,10 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import '../../services/folder_tools_service.dart';
+import '../../services/offline_service.dart';
+import '../player/image_tools_screen.dart';
+import 'folder_size_screen.dart';
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/recycle_bin_service.dart';
@@ -859,6 +863,15 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       onCompress: widget.vfs is LocalVfs ? () => _compress(nodes) : null,
       onFavorite: widget.vfs is LocalVfs ? () => _toggleFavorites(nodes) : null,
       isFavorite: QuickAccessService.instance.allFavorite(nodes),
+      onFolderSize: widget.vfs is LocalVfs ? () => FolderSizeScreen.open(context, nodes.first.path) : null,
+      onGallery: widget.vfs is LocalVfs ? () => _toggleGallery(nodes.first) : null,
+      hiddenFromGallery: widget.vfs is LocalVfs &&
+          nodes.length == 1 &&
+          nodes.first.isDirectory &&
+          FolderToolsService.isHiddenFromGallery(nodes.first.path),
+      onEditImage: widget.vfs is LocalVfs ? () => _editImage(nodes.first) : null,
+      onMakeOffline: widget.vfs is LocalVfs ? null : onSelection(() => _toggleOffline(nodes)),
+      isOffline: widget.vfs is! LocalVfs && nodes.every((n) => OfflineService.isOffline(n, widget.vfs.displayName)),
     );
     final other = widget.otherSide;
     if (other != null && nodes.isNotEmpty) {
@@ -880,6 +893,53 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       ]);
     }
     return actions;
+  }
+
+  Future<void> _toggleGallery(VfsNode folder) async {
+    final hide = !FolderToolsService.isHiddenFromGallery(folder.path);
+    final ok = await FolderToolsService.setHiddenFromGallery(folder.path, hide);
+    _leaveSelection();
+    if (!mounted) return;
+    AeroToast.show(
+      context,
+      message: !ok
+          ? 'Could not change "${folder.name}"'
+          : hide
+              ? '"${folder.name}" is hidden from gallery apps. It can take a minute to disappear there.'
+              : '"${folder.name}" shows in gallery apps again',
+      tone: ok ? AeroToastTone.success : AeroToastTone.error,
+    );
+    // The .nomedia file shows when hidden files do
+    _loadDirectory();
+  }
+
+  Future<void> _editImage(VfsNode image) async {
+    final saved = await ImageToolsScreen.open(context, image.path);
+    _leaveSelection();
+    if (saved != null) _loadDirectory();
+  }
+
+  Future<void> _toggleOffline(List<VfsNode> nodes) async {
+    final server = widget.vfs.displayName;
+    final remove = nodes.every((n) => OfflineService.isOffline(n, server));
+    _leaveSelection();
+    if (remove) {
+      await OfflineService.removeOffline(nodes, server);
+      if (mounted) {
+        AeroToast.show(context, message: 'Offline copy removed. The files stay on $server.', tone: AeroToastTone.success);
+      }
+      return;
+    }
+    final count = await OfflineService.makeOffline(nodes, widget.vfs);
+    if (!mounted) return;
+    AeroToast.show(
+      context,
+      message: count == 0
+          ? 'Already available offline'
+          : 'Downloading $count ${count == 1 ? 'item' : 'items'} for offline use. Find them in Local → Offline Files.',
+      tone: count == 0 ? AeroToastTone.info : AeroToastTone.success,
+      duration: const Duration(seconds: 4),
+    );
   }
 
   void _leaveSelection() {

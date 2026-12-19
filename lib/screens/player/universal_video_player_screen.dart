@@ -80,6 +80,9 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   bool _hasModifiedAny = false;
 
   bool _showControls = true;
+
+  /// The A-B repeat and frame step bar, opened from the More menu.
+  bool _showPracticeBar = false;
   Timer? _hideTimer;
   double _playbackSpeed = 1.0;
   bool _isLandscape = true;
@@ -544,6 +547,104 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   }
 
   /// A small card in the bottom right corner, just above the progress bar, as on YouTube.
+  static String _clock(Duration d) {
+    final m = d.inMinutes;
+    final s = d.inSeconds % 60;
+    final tenth = (d.inMilliseconds % 1000) ~/ 100;
+    return '$m:${s.toString().padLeft(2, '0')}.$tenth';
+  }
+
+  Widget _buildPracticeBar() {
+    final bottom = MediaQuery.paddingOf(context).bottom + 104 + (_showUpNext && _hasNext ? 112 : 0);
+    Widget button({required Key key, required IconData icon, required String tooltip, required VoidCallback onTap}) =>
+        IconButton(
+          key: key,
+          tooltip: tooltip,
+          visualDensity: VisualDensity.compact,
+          icon: Icon(icon, color: Colors.white, size: 22),
+          onPressed: () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+        );
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: bottom,
+      child: Center(
+        child: Container(
+          key: const ValueKey('practice_bar'),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: const Color(0xEB1C1C1E),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: Colors.white12, width: 0.5),
+            boxShadow: const [BoxShadow(color: Color(0x66000000), blurRadius: 12)],
+          ),
+          child: ValueListenableBuilder<({Duration? a, Duration? b})>(
+            valueListenable: _mediaService.abLoop,
+            builder: (context, loop, _) {
+              final label = loop.a == null
+                  ? 'Set A'
+                  : loop.b == null
+                      ? 'A ${_clock(loop.a!)} · Set B'
+                      : 'A–B ${_clock(loop.a!)}–${_clock(loop.b!)}';
+              final looping = loop.a != null && loop.b != null;
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  button(
+                    key: const ValueKey('frame_back'),
+                    icon: CupertinoIcons.backward_end_alt,
+                    tooltip: 'Previous Frame',
+                    onTap: () => _mediaService.frameStep(back: true),
+                  ),
+                  TextButton(
+                    key: const ValueKey('ab_loop'),
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      _mediaService.stepAbLoop();
+                    },
+                    style: TextButton.styleFrom(
+                      foregroundColor: looping ? AppleColors.systemBlue : Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(CupertinoIcons.repeat, size: 18, color: looping ? AppleColors.systemBlue : Colors.white),
+                        const SizedBox(width: 6),
+                        Text(
+                          looping ? '$label  ✕' : label,
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, decoration: TextDecoration.none),
+                        ),
+                      ],
+                    ),
+                  ),
+                  button(
+                    key: const ValueKey('frame_forward'),
+                    icon: CupertinoIcons.forward_end_alt,
+                    tooltip: 'Next Frame',
+                    onTap: () => _mediaService.frameStep(),
+                  ),
+                  button(
+                    key: const ValueKey('practice_close'),
+                    icon: CupertinoIcons.xmark,
+                    tooltip: 'Close',
+                    onTap: () {
+                      _mediaService.clearAbLoop();
+                      setState(() => _showPracticeBar = false);
+                    },
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildUpNext() {
     final next = _playlist[_currentIndex + 1];
     return Positioned(
@@ -1655,6 +1756,11 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     }
   }
 
+  void _togglePracticeBar() {
+    if (_showPracticeBar) _mediaService.clearAbLoop();
+    setState(() => _showPracticeBar = !_showPracticeBar);
+  }
+
   void _showMoreMenu({required bool canTrim, required bool readOnly}) {
     if (_currentIndex >= _playlist.length) return;
     final node = _playlist[_currentIndex];
@@ -1680,9 +1786,29 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
           onTap: _showSpeedSelector,
         ),
         AeroAction(
+          icon: CupertinoIcons.repeat,
+          label: _showPracticeBar ? 'Hide A–B Repeat & Frame Step' : 'A–B Repeat & Frame Step',
+          onTap: _togglePracticeBar,
+        ),
+        AeroAction(
           icon: Icons.picture_in_picture_alt_rounded,
           label: 'Picture-in-Picture',
           onTap: _enterPipMode,
+        ),
+        AeroAction(
+          icon: CupertinoIcons.headphones,
+          label: SettingsService.instance.backgroundPlay ? 'Background Play: On' : 'Background Play: Off',
+          onTap: () {
+            final on = !SettingsService.instance.backgroundPlay;
+            SettingsService.instance.setBackgroundPlay(on);
+            AeroToast.show(
+              context,
+              message: on
+                  ? 'Background Play on: the sound keeps playing with the screen off'
+                  : 'Background Play off',
+              tone: AeroToastTone.success,
+            );
+          },
         ),
         AeroAction(
           icon: CupertinoIcons.arrow_up_right_square,
@@ -2513,6 +2639,14 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                               onPressed: _showSpeedSelector,
                             ),
                             IconButton(
+                              icon: Icon(
+                                CupertinoIcons.repeat,
+                                color: _showPracticeBar ? AppleColors.systemBlue : Colors.white,
+                              ),
+                              tooltip: 'A–B Repeat & Frame Step',
+                              onPressed: _togglePracticeBar,
+                            ),
+                            IconButton(
                               icon: const Icon(CupertinoIcons.info_circle, color: Colors.white),
                               tooltip: 'Video Info',
                               onPressed: _showVideoInfo,
@@ -2715,6 +2849,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         ),
       ),
     ),
+          if (_showPracticeBar && !MediaPlayerService.inPip.value && !_minimized) _buildPracticeBar(),
           // Up next: on top of the controls, so they never cover it
             if (_showUpNext && _hasNext && !MediaPlayerService.inPip.value) _buildUpNext(),
           ],

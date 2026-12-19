@@ -199,6 +199,9 @@ class SafeVaultService {
   /// start of the phone it belongs to.
   static const String _keyVaultPinLockedUntilUptime = 'vault_pin_locked_until_uptime';
 
+  /// A second PIN that opens a separate vault: salt, digits and a check of the key it makes.
+  static const String _keyVaultDecoy = 'vault_decoy_pin';
+
   static const MethodChannel _storageChannel = MethodChannel('com.aerofiles.app/storage');
 
   final LocalAuthentication _auth = LocalAuthentication();
@@ -210,6 +213,11 @@ class SafeVaultService {
   final List<VaultItem> _items = [];
 
   bool get isUnlocked => _unlockedKey != null;
+
+  /// The vault opened with the decoy PIN: its own list and key, never the real ones.
+  bool _decoy = false;
+  bool get isDecoy => _decoy;
+  bool get hasDecoyPin => (_prefs?.getString(_keyVaultDecoy) ?? '').isNotEmpty;
   bool get isVaultEnabled => _prefs?.getBool(_keyVaultEnabled) ?? false;
   bool get hasPin => (_prefs?.getString(_keyVaultPinHash) ?? '').isNotEmpty;
 
@@ -248,7 +256,8 @@ class SafeVaultService {
         await _vaultDir!.create(recursive: true);
       }
 
-      _index = JsonListFile(File(p.join(_vaultDir!.path, 'vault_index.json')));
+      // The decoy vault keeps its own list until it is locked
+      if (!_decoy) _index = JsonListFile(File(p.join(_vaultDir!.path, 'vault_index.json')));
 
       // Add .nomedia file so Android MediaScanner never indexes vault contents
       final nomedia = File(p.join(_vaultDir!.path, '.nomedia'));
@@ -261,22 +270,27 @@ class SafeVaultService {
   }
 
   Future<void> _loadMetadata() async {
-    if (_index == null) return;
+    final index = _index;
+    if (index == null) return;
     try {
-      final list = await _index!.read();
+      final list = await index.read();
+      // The other vault's list was opened meanwhile (decoy PIN)
+      if (!identical(index, _index)) return;
       _items
         ..clear()
         ..addAll([for (final it in list) VaultItem.fromJson(Map<String, dynamic>.from(it as Map))]);
       if (_unlockedKey != null) _openNames(_unlockedKey!);
     } catch (e) {
       // Saving now would replace a list that could not be read
-      _index = null;
+      if (identical(index, _index)) _index = null;
       LogService.instance.error('VAULT', 'Failed to load vault metadata: $e');
     }
   }
 
   /// Throws if the list could not be saved.
   Future<void> _saveMetadata() async {
+    // The decoy list must never be written over the real one
+    if (_index == null && _decoy) throw const FileSystemException('The vault list is not available');
     if (_index == null) await _ensureVaultDir().then((_) => _loadMetadata());
     final index = _index;
     if (index == null) throw const FileSystemException('The vault list is not available');
@@ -406,6 +420,7 @@ class SafeVaultService {
 
   /// Asked once, and again if the recovery file was deleted.
   bool get shouldOfferRecoveryCode =>
+      !_decoy &&
       !hasRecoveryCode &&
       (!(_prefs?.getBool(_keyVaultRecoveryOffered) ?? false) ||
           (_prefs?.getString(_keyVaultRecoveryId) ?? '').isNotEmpty);
@@ -421,7 +436,7 @@ class SafeVaultService {
   /// Makes [code] the recovery code of the unlocked vault, instead of any earlier one.
   Future<bool> saveRecoveryCode(String code) async {
     final key = _unlockedKey;
-    if (key == null || _vaultDir == null) return false;
+    if (key == null || _vaultDir == null || _decoy) return false;
     try {
       final file = _recoveryFile(_keyIdOf(key));
       final temp = File('${file.path}.tmp');
@@ -479,6 +494,7 @@ class SafeVaultService {
       _keyVaultKeyPin,
       _keyVaultPinLength,
       _keyVaultRecoveryId,
+      _keyVaultDecoy,
     ]) {
       await _prefs?.remove(name);
     }
@@ -513,6 +529,7 @@ class SafeVaultService {
   /// Stores the key. With [pin], also encrypted with it, and then never in plain text: the Keystore
   /// copy is only needed to unlock with a fingerprint.
   Future<bool> _storeKey(Uint8List key, {String? pin}) async {
+    if (_decoy) return false; // The decoy key replaces nothing
     final text = base64UrlEncode(key);
     if (pin != null) {
       final salt = _generateSalt();
@@ -563,8 +580,15 @@ class SafeVaultService {
 
   /// Sets the PIN that unlocks the vault. Changing it keeps the key, so files stay readable.
   Future<bool> setVaultPin(String pin) async {
+    if (_decoy) return false;
     try {
       _prefs ??= await SharedPreferences.getInstance();
+      // The decoy must differ from the real PIN, and have its length to be typed in
+      final decoy = _prefs!.getString(_keyVaultDecoy) ?? '';
+      if (decoy.isNotEmpty) {
+        final digits = (jsonDecode(decoy) as Map<String, dynamic>)['digits'] as int?;
+        if (digits != pin.length || await _openDecoy(pin) != null) await _prefs!.remove(_keyVaultDecoy);
+      }
       var key = _unlockedKey ?? await _storedKey();
       // There is a key, it just cannot be read. A new one would lock out all files
       if (key == null && (_hasKeySecret || _hasPinKey)) return false;
@@ -589,9 +613,11 @@ class SafeVaultService {
   /// Unlocks the vault if [pin] is right. Always fails during [pinWait].
   Future<bool> verifyPin(String pin) async {
     if (pinWait > Duration.zero) return false;
+    if (_decoy) lock(); // Asked again: start from the real vault
     if (_hasPinKey) {
       final key = await _openWithPin(pin);
       if (key == null) {
+        if (await _tryDecoy(pin)) return true;
         await _countWrongPin();
         return false;
       }
@@ -620,12 +646,74 @@ class SafeVaultService {
       }
       return true;
     }
+    if (await _tryDecoy(pin)) return true;
     await _countWrongPin();
     return false;
   }
 
+  // --- Decoy PIN ---
+
+  /// The decoy vault's key, if [pin] is the decoy PIN.
+  Future<Uint8List?> _openDecoy(String pin) async {
+    final raw = _prefs?.getString(_keyVaultDecoy) ?? '';
+    if (raw.isEmpty) return null;
+    try {
+      final json = jsonDecode(raw) as Map<String, dynamic>;
+      if (pin.length != (json['digits'] as int? ?? pin.length)) return null;
+      final key = await _pinKeyOf(pin, json['salt'] as String);
+      return sha256.convert(key).toString() == json['check'] ? key : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _tryDecoy(String pin) async {
+    final key = await _openDecoy(pin);
+    if (key == null || _vaultDir == null) return false;
+    lock();
+    _decoy = true;
+    _index = JsonListFile(File(p.join(_vaultDir!.path, 'vault_index_2.json')));
+    _items.clear();
+    await _loadMetadata();
+    if (_index == null) {
+      lock();
+      return false;
+    }
+    await _unlock(key);
+    // The same words as for the real vault: logs may be shared
+    LogService.instance.info('VAULT', 'Vault opened with PIN');
+    return true;
+  }
+
+  /// Sets [pin] as the decoy PIN: it opens a separate vault. Only from the real, open vault, and
+  /// never the same as the real PIN. Returns false if it could not be set.
+  Future<bool> setDecoyPin(String pin) async {
+    if (_unlockedKey == null || _decoy || pin.length != pinLength) return false;
+    if (_hasPinKey && await _openWithPin(pin) != null) return false;
+    if (!_hasPinKey) {
+      final salt = _prefs?.getString(_keyVaultSalt) ?? '';
+      if (salt.isNotEmpty &&
+          sha256.convert(utf8.encode('$pin::$salt::hash_verifier')).toString() == _prefs?.getString(_keyVaultPinHash)) {
+        return false;
+      }
+    }
+    final salt = _generateSalt();
+    final key = await _pinKeyOf(pin, salt);
+    return await _prefs!.setString(
+      _keyVaultDecoy,
+      jsonEncode({'salt': salt, 'digits': pin.length, 'check': sha256.convert(key).toString()}),
+    );
+  }
+
+  /// Removes the decoy PIN. Files in the decoy vault stay locked in the vault folder.
+  Future<void> removeDecoyPin() async {
+    if (_decoy) return;
+    await _prefs?.remove(_keyVaultDecoy);
+  }
+
   Future<bool> authenticateBiometrics() async {
     if (!isBiometricsEnabled) return false;
+    if (_decoy) lock(); // The fingerprint opens the real vault
     try {
       final canAuth = await _auth.canCheckBiometrics || await _auth.isDeviceSupported();
       if (!canAuth) return false;
@@ -654,6 +742,13 @@ class SafeVaultService {
     _unlockedKey = null;
     _items.setAll(0, [for (final item in _items) item.locked()]);
     clearPreviewCache();
+    if (_decoy) {
+      // Back to the real vault's list
+      _decoy = false;
+      _items.clear();
+      _index = _vaultDir == null ? null : JsonListFile(File(p.join(_vaultDir!.path, 'vault_index.json')));
+      _loadMetadata();
+    }
   }
 
   // --- Encryption / Decryption ---

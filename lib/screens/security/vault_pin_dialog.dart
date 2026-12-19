@@ -5,7 +5,14 @@ import '../../services/security/safe_vault_service.dart';
 import '../../theme/apple_theme.dart';
 import 'vault_recovery_dialogs.dart';
 
-enum VaultPinMode { setup, unlock, change }
+enum VaultPinMode {
+  setup,
+  unlock,
+  change,
+
+  /// A second PIN that opens a separate vault
+  decoy,
+}
 
 enum _PinResult { done, canceled, useRecoveryCode }
 
@@ -21,7 +28,7 @@ class VaultPinDialog extends StatefulWidget {
   /// asks for it if the vault needs it, and shows a new one after the setup.
   static Future<bool> show(BuildContext context, {VaultPinMode mode = VaultPinMode.unlock}) async {
     final vault = SafeVaultService.instance;
-    if (mode != VaultPinMode.change && await vault.needsRecovery()) {
+    if (mode != VaultPinMode.change && mode != VaultPinMode.decoy && await vault.needsRecovery()) {
       if (!context.mounted) return false;
       final choice = await enterRecoveryCode(context, canStartOver: true);
       if (choice == null) return false;
@@ -102,6 +109,7 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
 
     // Auto-prompt biometrics if in unlock mode
     if (widget.mode == VaultPinMode.unlock && _vaultService.isBiometricsEnabled) {
+      // Biometrics opens the real vault
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _tryBiometricUnlock();
       });
@@ -124,7 +132,10 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
 
   /// The current PIN may still have 4 digits; a new one has 6.
   int get _digits {
-    final current = widget.mode == VaultPinMode.unlock || (widget.mode == VaultPinMode.change && _stage == 0);
+    // A decoy PIN is typed into the same dialog, so it has the real PIN's length
+    final current = widget.mode == VaultPinMode.unlock ||
+        widget.mode == VaultPinMode.decoy ||
+        (widget.mode == VaultPinMode.change && _stage == 0);
     return current ? _vaultService.pinLength : SafeVaultService.newPinLength;
   }
 
@@ -200,6 +211,30 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
           });
         }
       }
+    } else if (widget.mode == VaultPinMode.decoy) {
+      if (_stage == 0) {
+        _stagedNewPin = pin;
+        setState(() {
+          _stage = 1;
+          _currentInput = '';
+        });
+      } else if (pin != _stagedNewPin) {
+        _shakeAndReset(error: 'PINs do not match. Re-enter PIN.');
+        setState(() {
+          _stage = 0;
+          _stagedNewPin = '';
+        });
+      } else if (await _vaultService.setDecoyPin(pin)) {
+        if (!mounted) return;
+        HapticFeedback.mediumImpact();
+        Navigator.of(context).pop(_PinResult.done);
+      } else {
+        _shakeAndReset(error: 'Use a PIN different from your Vault PIN');
+        setState(() {
+          _stage = 0;
+          _stagedNewPin = '';
+        });
+      }
     } else if (widget.mode == VaultPinMode.change) {
       if (_stage == 0) {
         final ok = await _vaultService.verifyPin(pin);
@@ -243,6 +278,8 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
       return 'Safe Vault';
     } else if (widget.mode == VaultPinMode.setup) {
       return _stage == 0 ? 'Create Vault PIN' : 'Confirm Vault PIN';
+    } else if (widget.mode == VaultPinMode.decoy) {
+      return _stage == 0 ? 'Create Decoy PIN' : 'Confirm Decoy PIN';
     } else {
       if (_stage == 0) return 'Enter Current PIN';
       if (_stage == 1) return 'Enter New PIN';
@@ -257,6 +294,10 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
       return _stage == 0
           ? 'Set a $_digits-digit PIN separate from your device lock'
           : 'Repeat your $_digits-digit PIN to confirm';
+    } else if (widget.mode == VaultPinMode.decoy) {
+      return _stage == 0
+          ? 'A $_digits-digit PIN that opens a separate, empty vault, if someone makes you open it'
+          : 'Repeat the decoy PIN to confirm';
     } else {
       if (_stage == 0) return 'Verify your current Vault PIN first';
       if (_stage == 1) return 'Choose a new $_digits-digit PIN';

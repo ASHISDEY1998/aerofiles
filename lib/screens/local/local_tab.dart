@@ -1,3 +1,4 @@
+import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -5,6 +6,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../models/storage_info.dart';
 import '../../models/usb_drive_info.dart';
 import '../../services/quick_access_service.dart';
+import '../../services/offline_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/security/safe_vault_service.dart';
 import '../../services/storage_analyzer_service.dart';
@@ -402,6 +404,32 @@ class _LocalTabState extends State<LocalTab> {
                   isDark: isDark,
                   onTap: _openQuickAccess,
                 ),
+
+                // Copies of server files: only once there are some
+                if (Directory(OfflineService.rootPath(root: widget.localVfs.rootPath)).existsSync()) ...[
+                  const SizedBox(height: 10),
+                  _buildTile(
+                    icon: CupertinoIcons.arrow_down_circle_fill,
+                    iconColor: AppleColors.systemTeal,
+                    title: 'Offline Files',
+                    subtitle: 'Server files kept on this phone',
+                    isDark: isDark,
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        CupertinoPageRoute(
+                          builder: (_) => DirectoryBrowserScreen(
+                            vfs: widget.localVfs,
+                            initialPath: OfflineService.rootPath(root: widget.localVfs.rootPath),
+                            title: 'Offline Files',
+                          ),
+                        ),
+                      ).then((_) {
+                        if (mounted) setState(() {});
+                      });
+                    },
+                  ),
+                ],
 
                 const SizedBox(height: 10),
 

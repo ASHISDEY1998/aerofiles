@@ -784,6 +784,57 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("ERROR", e.message ?: "Failed to get storage stats", null)
                     }
                 }
+                "scanFiles" -> {
+                    // Many files at once: after a folder was hidden from or shown in the gallery
+                    val paths = call.argument<List<String>>("paths") ?: emptyList()
+                    if (paths.isNotEmpty()) {
+                        MediaScannerConnection.scanFile(applicationContext, paths.toTypedArray(), null, null)
+                    }
+                    result.success(true)
+                }
+                "imageEdit" -> {
+                    Thread {
+                        try {
+                            @Suppress("UNCHECKED_CAST")
+                            val out = ImageTools.edit(
+                                java.io.File(call.argument<String>("input")!!),
+                                java.io.File(call.argument<String>("output")!!),
+                                call.argument<Int>("rotate") ?: 0,
+                                (call.argument<List<Number>>("crop"))?.map { it.toDouble() },
+                                call.argument<Int>("maxSide") ?: 0,
+                                call.argument<String>("format") ?: "jpg",
+                                call.argument<Int>("quality") ?: 92,
+                                call.argument<Boolean>("removeLocation") ?: false,
+                            )
+                            runOnUiThread { result.success(out) }
+                        } catch (e: Throwable) {
+                            runOnUiThread { result.error("IMAGE_ERROR", e.message ?: "The photo could not be saved", null) }
+                        }
+                    }.start()
+                }
+                "imageWithoutLocation" -> {
+                    Thread {
+                        try {
+                            val path = ImageTools.withoutLocation(
+                                java.io.File(call.argument<String>("input")!!),
+                                java.io.File(call.argument<String>("outputDir")!!),
+                            )
+                            runOnUiThread { result.success(path) }
+                        } catch (e: Throwable) {
+                            runOnUiThread { result.error("IMAGE_ERROR", e.message ?: "The photo could not be copied", null) }
+                        }
+                    }.start()
+                }
+                "backgroundPlay" -> {
+                    if (call.argument<Boolean>("on") == true) {
+                        setupMediaSession()
+                        PlaybackService.sessionToken = mediaSession?.sessionToken
+                        PlaybackService.start(applicationContext, call.argument<String>("title") ?: "AeroFiles")
+                    } else {
+                        PlaybackService.stop(applicationContext)
+                    }
+                    result.success(true)
+                }
                 "scanFile" -> {
                     try {
                         val path = call.argument<String>("path")
@@ -1594,6 +1645,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onDestroy() {
         NativeDiagnostics.log("INFO", "LIFECYCLE", "Activity onDestroy")
+        if (!isChangingConfigurations) PlaybackService.stop(applicationContext)
         UsbMonitor.setStateChangedListener(null)
         abandonAudioFocus()
         releaseMediaSession()

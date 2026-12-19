@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
+import '../../services/image_tools_service.dart';
 import '../../services/log_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
@@ -14,6 +15,7 @@ import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/file_prompts.dart';
 import '../../widgets/favorite_button.dart';
+import 'image_tools_screen.dart';
 
 class ImageViewerScreen extends StatefulWidget {
   final List<VfsNode> images;
@@ -488,6 +490,20 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
                         ),
                       ),
                       if (!currentImage.isRemote) FavoriteButton(node: currentImage, labeled: true),
+                      if (!currentImage.isRemote && ImageToolsService.canEdit(currentImage.path))
+                        CupertinoButton(
+                          key: const ValueKey('image_edit'),
+                          padding: EdgeInsets.zero,
+                          onPressed: () => ImageToolsScreen.open(context, currentImage.path),
+                          child: const Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(CupertinoIcons.slider_horizontal_3, color: Colors.white, size: 22),
+                              SizedBox(height: 4),
+                              Text('Edit', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                            ],
+                          ),
+                        ),
                       CupertinoButton(
                         padding: EdgeInsets.zero,
                         onPressed: () {
