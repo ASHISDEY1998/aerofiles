@@ -3,14 +3,17 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/vfs_node.dart';
+import '../screens/common/destination_picker_screen.dart';
+import '../services/vfs/local_vfs.dart';
 import '../services/zip_creator_service.dart';
 import '../theme/apple_theme.dart';
 import 'aero_dialog.dart';
 import 'aero_toast.dart';
 
-/// Asks for a ZIP name and an optional password, packs [nodes] into [folder] and returns the new
-/// ZIP's path. Null if cancelled or it failed; the user was told why.
+/// Asks for a ZIP name, an optional password and where to save it (starting in [folder]), packs
+/// [nodes] and returns the new ZIP's path. Null if cancelled or it failed; the user was told why.
 Future<String?> compressToZip(BuildContext context, List<VfsNode> nodes, String folder) async {
+  final startFolder = folder;
   if (nodes.isEmpty) return null;
   final suggested = nodes.length == 1
       ? (nodes.first.isDirectory ? nodes.first.name : p.basenameWithoutExtension(nodes.first.name))
@@ -22,6 +25,22 @@ Future<String?> compressToZip(BuildContext context, List<VfsNode> nodes, String 
     builder: (_) => _CompressDialog(suggested: suggested, count: nodes.length),
   );
   if (choice == null || !context.mounted) return null;
+
+  final picked = await Navigator.push<Map<String, dynamic>>(
+    context,
+    CupertinoPageRoute(
+      builder: (_) => DestinationPickerScreen(
+        actionTitle: 'Save ZIP',
+        itemsToTransfer: nodes,
+        localVfs: LocalVfs(),
+        initialPath: startFolder,
+        localOnly: true,
+      ),
+    ),
+  );
+  final target = (picked?['targetPath'] ?? picked?['path']) as String?;
+  if (target == null || !context.mounted) return null;
+  folder = target;
 
   final zipPath = ZipCreatorService.freeZipPath(folder, choice.name);
   final progress = ValueNotifier<double>(0);

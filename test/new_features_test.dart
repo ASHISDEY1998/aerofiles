@@ -2,7 +2,10 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:aerofiles/models/vfs_node.dart';
+import 'package:aerofiles/models/network_connection.dart';
 import 'package:aerofiles/screens/common/batch_rename_screen.dart';
+import 'package:aerofiles/screens/common/destination_picker_screen.dart';
+import 'package:aerofiles/screens/local/duplicate_finder_screen.dart';
 import 'package:aerofiles/screens/local/split_browser_screen.dart';
 import 'package:aerofiles/screens/viewer/text_viewer_screen.dart';
 import 'package:aerofiles/services/batch_rename.dart';
@@ -13,7 +16,9 @@ import 'package:aerofiles/services/vfs/local_vfs.dart';
 import 'package:aerofiles/services/zip_creator_service.dart';
 import 'package:aerofiles/widgets/aero_selection_bar.dart';
 import 'package:archive/archive_io.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -346,5 +351,76 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Copy to Other Side'), findsOneWidget);
     expect(find.text('Move to Other Side'), findsOneWidget);
+  });
+
+  testWidgets('duplicates show a preview, and Keep/Remove is its own button', (tester) async {
+    final a = File(p.join(temp.path, 'Notes', 'list.txt'))..createSync(recursive: true);
+    a.writeAsStringSync('milk eggs bread\n' * 400);
+    final b = File(p.join(temp.path, 'Backup', 'list copy.txt'))..createSync(recursive: true);
+    b.writeAsStringSync('milk eggs bread\n' * 400);
+    b.setLastModifiedSync(DateTime(2030));
+
+    await tester.pumpWidget(MaterialApp(home: DuplicateFinderScreen(rootPath: temp.path)));
+    for (var i = 0; i < 50 && find.text('Keep').evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
+      await tester.pump();
+    }
+    // The older one stays, the newer copy is marked
+    expect(find.text('Keep'), findsOneWidget);
+    expect(find.text('Remove'), findsOneWidget);
+
+    await tester.tap(find.byKey(ValueKey('dup_toggle_${b.path}')));
+    await tester.pump();
+    expect(find.text('Remove'), findsNothing); // Both kept now
+
+    // Tapping the file itself shows it, without changing the choice
+    await tester.tap(find.byKey(ValueKey('dup_preview_${a.path}')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(TextViewerScreen), findsOneWidget);
+    expect(QuickAccessService.instance.recents, isEmpty);
+  });
+
+  testWidgets('saving a ZIP asks where, on this phone only', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: DestinationPickerScreen(
+        actionTitle: 'Save ZIP',
+        itemsToTransfer: [_node(p.join(temp.path, 'a.txt'))],
+        localVfs: LocalVfs(),
+        initialPath: temp.path,
+        localOnly: true,
+      ),
+    ));
+    await tester.pump();
+    expect(find.byType(CupertinoSegmentedControl<int>), findsNothing);
+    expect(find.text('Save ZIP Here'), findsOneWidget);
+  });
+
+  test('the widgets get the saved servers, and only when something changed', () async {
+    const channel = MethodChannel('com.aerofiles.app/storage');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final sent = <Map>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'updateWidgets') sent.add(call.arguments as Map);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await QuickAccessService.instance.init();
+    final conn = NetworkConnection(
+      id: 'zima',
+      name: 'ZimaOS',
+      protocol: ProtocolType.smb,
+      host: '192.168.1.41',
+      port: 445,
+      lastConnected: DateTime(2026),
+    );
+    await SettingsService.instance.saveConnection(conn);
+    expect(sent.last['servers'], '[{"id":"zima","name":"ZimaOS"}]');
+    final count = sent.length;
+    await SettingsService.instance.setShowHiddenFiles(true); // not about servers
+    expect(sent.length, count);
+    await SettingsService.instance.removeConnection('zima');
+    expect(sent.last['servers'], '[]');
   });
 }

@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/vfs_node.dart';
 import 'log_service.dart';
+import 'settings_service.dart';
 
 enum FavoriteKind { folder, server }
 
@@ -72,8 +73,14 @@ class QuickAccessService extends ChangeNotifier {
         return path.isEmpty ? null : RecentFile(path, DateTime.fromMillisecondsSinceEpoch(at));
       }).whereType<RecentFile>());
     notifyListeners();
+    // Saved servers come and go in Settings: the Servers widget follows them
+    SettingsService.instance.removeListener(updateHomeScreenWidgets);
+    SettingsService.instance.addListener(updateHomeScreenWidgets);
+    _lastSent = null;
     updateHomeScreenWidgets();
   }
+
+  String? _lastSent;
 
   List<Map<String, dynamic>> _readList(String key) {
     try {
@@ -148,10 +155,19 @@ class QuickAccessService extends ChangeNotifier {
 
   /// Gives the home screen widgets the current favorites and redraws them.
   Future<void> updateHomeScreenWidgets() async {
+    List<Map<String, String>> servers;
     try {
-      await _channel.invokeMethod('updateWidgets', {
-        'favorites': jsonEncode(_favorites.map((f) => f.toJson()).toList()),
-      });
+      servers = [for (final c in SettingsService.instance.savedConnections) {'id': c.id, 'name': c.name}];
+    } catch (_) {
+      servers = const []; // Settings not loaded yet
+    }
+    final favorites = jsonEncode(_favorites.map((f) => f.toJson()).toList());
+    final serverJson = jsonEncode(servers);
+    // Settings tells about every change, also the theme: only redraw when these changed
+    if (_lastSent == '$favorites|$serverJson') return;
+    _lastSent = '$favorites|$serverJson';
+    try {
+      await _channel.invokeMethod('updateWidgets', {'favorites': favorites, 'servers': serverJson});
     } catch (_) {
       // No widgets on this platform, or none placed
     }

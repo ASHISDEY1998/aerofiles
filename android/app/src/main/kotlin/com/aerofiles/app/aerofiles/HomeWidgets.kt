@@ -18,16 +18,39 @@ object HomeWidgets {
     const val ACTION_SHORTCUT = "com.aerofiles.app.OPEN_SHORTCUT"
     private const val PREFS = "aerofiles_widgets"
     private const val FAVORITES = "favorites"
+    private const val SERVERS = "servers"
+    private val serverSlots = intArrayOf(R.id.server_0, R.id.server_1, R.id.server_2, R.id.server_3)
     private val slots = intArrayOf(R.id.slot_0, R.id.slot_1, R.id.slot_2, R.id.slot_3)
 
     /** Saves the favorites from the app and redraws every widget. */
-    fun update(context: Context, favoritesJson: String?) {
-        if (favoritesJson != null) {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(FAVORITES, favoritesJson).apply()
-        }
+    fun update(context: Context, favoritesJson: String?, serversJson: String? = null) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (favoritesJson != null) prefs.putString(FAVORITES, favoritesJson)
+        if (serversJson != null) prefs.putString(SERVERS, serversJson)
+        prefs.apply()
         val manager = AppWidgetManager.getInstance(context)
         StorageWidget.draw(context, manager, manager.getAppWidgetIds(ComponentName(context, StorageWidget::class.java)))
         ShortcutsWidget.draw(context, manager, manager.getAppWidgetIds(ComponentName(context, ShortcutsWidget::class.java)))
+        ServersWidget.draw(context, manager, manager.getAppWidgetIds(ComponentName(context, ServersWidget::class.java)))
+    }
+
+    fun serverViews(context: Context): RemoteViews {
+        val views = RemoteViews(context.packageName, R.layout.widget_servers)
+        val json = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(SERVERS, "[]") ?: "[]"
+        val servers = try { JSONArray(json) } catch (_: Exception) { JSONArray() }
+        val count = minOf(servers.length(), serverSlots.size)
+        for (i in serverSlots.indices) {
+            if (i < count) {
+                val server = servers.getJSONObject(i)
+                views.setViewVisibility(serverSlots[i], View.VISIBLE)
+                views.setTextViewText(serverSlots[i], "🗄\n${server.optString("name")}")
+                views.setOnClickPendingIntent(serverSlots[i], open(context, 20 + i, "server", server.optString("id")))
+            } else {
+                views.setViewVisibility(serverSlots[i], View.GONE)
+            }
+        }
+        views.setViewVisibility(R.id.servers_empty, if (count == 0) View.VISIBLE else View.GONE)
+        return views
     }
 
     private fun open(context: Context, request: Int, kind: String?, target: String?): PendingIntent {
@@ -107,6 +130,16 @@ class ShortcutsWidget : AppWidgetProvider() {
     companion object {
         fun draw(context: Context, manager: AppWidgetManager, ids: IntArray) {
             for (id in ids) manager.updateAppWidget(id, HomeWidgets.shortcutViews(context))
+        }
+    }
+}
+
+class ServersWidget : AppWidgetProvider() {
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = draw(context, manager, ids)
+
+    companion object {
+        fun draw(context: Context, manager: AppWidgetManager, ids: IntArray) {
+            for (id in ids) manager.updateAppWidget(id, HomeWidgets.serverViews(context))
         }
     }
 }

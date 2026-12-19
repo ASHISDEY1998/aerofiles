@@ -25,6 +25,9 @@ class DestinationPickerScreen extends StatefulWidget {
   final VfsProvider? initialVfs;
   final String? initialPath;
 
+  /// Only folders on this phone, without the Network tab (e.g. where to save a new ZIP).
+  final bool localOnly;
+
   const DestinationPickerScreen({
     super.key,
     required this.actionTitle,
@@ -32,6 +35,7 @@ class DestinationPickerScreen extends StatefulWidget {
     required this.localVfs,
     this.initialVfs,
     this.initialPath,
+    this.localOnly = false,
   });
 
   static String _normalize(String path) {
@@ -358,6 +362,7 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
       body: Column(
         children: [
           // Segmented Control: Local vs Network Storage
+          if (!widget.localOnly)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: SizedBox(
