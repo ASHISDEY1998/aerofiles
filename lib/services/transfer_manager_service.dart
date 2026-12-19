@@ -179,7 +179,16 @@ class TransferManagerService {
       for (final t in tasks.value)
         if (t.isActive) t.destPath.toLowerCase(): t.sourcePath,
     };
+    // The same file to the same folder again (a second tap, or a list that was not refreshed yet)
+    final queued = {
+      for (final t in tasks.value)
+        if (t.isActive) '${t.sourcePath}|${p.dirname(t.destPath)}',
+    };
     for (final node in items) {
+      if (!queued.add('${node.path}|$targetDirPath')) {
+        LogService.instance.warn('TRANSFER_MGR', 'Skipping "${node.name}": already on its way to $targetDirPath');
+        continue;
+      }
       final destName = await _targetName(node, targetDirPath, sourceVfs, targetVfs, isMove, claimed);
       if (destName == null) continue;
       claimed[p.join(targetDirPath, destName).toLowerCase()] = node.path;
@@ -478,9 +487,22 @@ class TransferManagerService {
             current._checkedBefore = true;
           }
 
+          // A move on this phone whose file is already at the new place (moved before): done
+          var gone = false;
+          if (current.isMove && source is LocalVfs && target is LocalVfs && !await File(current.sourcePath).exists()) {
+            final arrived = await _sizeAt(target, current.destPath);
+            if (arrived != null && arrived == current.totalBytes) {
+              LogService.instance.warn('TRANSFER_MGR', '"${current.name}" was already moved to ${current.destPath}');
+              current._allSent = true;
+            } else {
+              current.errorMessage = 'The file is no longer in its folder. It may have been moved or deleted';
+              gone = true;
+            }
+          }
+
           // After an interruption at the very end the file may already be there
           var success = current._allSent && await _hasArrived(current, target);
-          if (!success) {
+          if (!success && !gone) {
             current._allSent = false;
             success = await _executeTransfer(
               task: current,

@@ -21,7 +21,11 @@ class NativeVideoSurface extends StatefulWidget {
     required this.fit,
     required this.scale,
     required this.pan,
+    this.keepAttached,
   });
+
+  /// True when the video moves on to another surface widget (the mini player): no detach.
+  final bool Function()? keepAttached;
 
   final VideoController controller;
   final BoxFit fit;
@@ -173,7 +177,7 @@ class _NativeVideoSurfaceState extends State<NativeVideoSurface> with WidgetsBin
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _paramsSub?.cancel();
-    if (_handle != null) {
+    if (_handle != null && widget.keepAttached?.call() != true) {
       _channel.invokeMethod('NativeVideoLayer.Detach', {'handle': _handle.toString()});
       LogService.instance.info('PLAYER', 'Native video layer detached handle=$_handle');
     }
