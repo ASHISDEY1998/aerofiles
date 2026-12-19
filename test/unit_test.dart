@@ -32,22 +32,22 @@ import 'package:aerofiles/widgets/player_gesture_layer.dart';
 
 void main() {
   group('AppUpdateService Versioning Tests', () {
-    test('Detects newer remote version v2.12.0 > v2.11.0 and overrides v2.12.0-beta.1', () {
+    test('Detects newer remote version v2.13.0 > v2.12.0 and overrides v2.13.0-beta.7', () {
       final hasUpdateFromStable = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.12.0',
-        localVersion: '2.11.0',
-        localBuildNumber: '71',
+        remoteTag: 'v2.13.0',
+        localVersion: '2.12.0',
+        localBuildNumber: '74',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.12.0 (Build 74)',
+        releaseTitle: 'AeroFiles v2.13.0 (Build 84)',
       );
       expect(hasUpdateFromStable, isTrue);
 
       final betaOverridesCleanly = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.12.0',
-        localVersion: '2.12.0-beta.1',
-        localBuildNumber: '2073',
+        remoteTag: 'v2.13.0',
+        localVersion: '2.13.0-beta.7',
+        localBuildNumber: '2083',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.12.0 (Build 74)',
+        releaseTitle: 'AeroFiles v2.13.0 (Build 84)',
         betaEnrolled: false,
       );
       expect(betaOverridesCleanly, isTrue);
@@ -55,22 +55,22 @@ void main() {
 
     test('Detects identical versions with same build as no update', () {
       final hasUpdate = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.12.0',
-        localVersion: '2.12.0',
-        localBuildNumber: '74',
+        remoteTag: 'v2.13.0',
+        localVersion: '2.13.0',
+        localBuildNumber: '84',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.12.0 (Build 74)',
+        releaseTitle: 'AeroFiles v2.13.0 (Build 84)',
       );
       expect(hasUpdate, isFalse);
     });
 
-    test('Handles Flutter split-ABI build numbers (2074 == Build 74) without false downgrade', () {
+    test('Handles Flutter split-ABI build numbers (2084 == Build 84) without false downgrade', () {
       final sameArm64Build = AppUpdateService.isUpdateAvailable(
-        remoteTag: 'v2.12.0',
-        localVersion: '2.12.0',
-        localBuildNumber: '2074',
+        remoteTag: 'v2.13.0',
+        localVersion: '2.13.0',
+        localBuildNumber: '2084',
         remotePublishedAt: DateTime.now(),
-        releaseTitle: 'AeroFiles v2.12.0 (Build 74)',
+        releaseTitle: 'AeroFiles v2.13.0 (Build 84)',
       );
       expect(sameArm64Build, isFalse);
 
