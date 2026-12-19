@@ -44,7 +44,12 @@ List<AeroAction> fileActions({
   required VoidCallback onRename,
   required VoidCallback onVault,
   required VoidCallback onDelete,
+  VoidCallback? onBatchRename,
+  VoidCallback? onCompress,
+  VoidCallback? onFavorite,
+  bool isFavorite = false,
 }) {
+  final onPhone = nodes.isNotEmpty && nodes.every((n) => !n.isRemote);
   final any = nodes.isNotEmpty;
   final single = nodes.length == 1 ? nodes.first : null;
   return [
@@ -88,12 +93,28 @@ List<AeroAction> fileActions({
       onTap: onShare,
     ),
     if (single != null) AeroAction(icon: CupertinoIcons.pencil, label: 'Rename', onTap: onRename),
+    if (nodes.length >= 2 && onBatchRename != null)
+      AeroAction(icon: CupertinoIcons.pencil, label: 'Rename', menuLabel: 'Batch Rename...', onTap: onBatchRename),
     if (single != null && !single.isDirectory)
       AeroAction(
         icon: CupertinoIcons.arrow_up_right_square,
         label: 'Open with',
         menuLabel: 'Open with...',
         onTap: onOpenWith,
+      ),
+    if (onPhone && onCompress != null)
+      AeroAction(
+        icon: CupertinoIcons.archivebox_fill,
+        label: 'Compress',
+        menuLabel: 'Compress to ZIP...',
+        onTap: onCompress,
+      ),
+    if (single != null && single.isDirectory && onPhone && onFavorite != null)
+      AeroAction(
+        icon: isFavorite ? CupertinoIcons.star_slash : CupertinoIcons.star,
+        label: isFavorite ? 'Unfavorite' : 'Favorite',
+        menuLabel: isFavorite ? 'Remove from Favorites' : 'Add to Favorites',
+        onTap: onFavorite,
       ),
     if (vaultEnabled && nodes.any((n) => !n.isDirectory))
       AeroAction(

@@ -1,19 +1,28 @@
+import 'dart:io';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../models/storage_info.dart';
 import '../../models/usb_drive_info.dart';
+import '../../services/quick_access_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/security/safe_vault_service.dart';
 import '../../services/storage_analyzer_service.dart';
 import '../../services/usb_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_dialog.dart';
+import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
+import '../../widgets/file_tile.dart';
 import '../../widgets/settings_nav_button.dart';
 import '../../widgets/storage_donut_chart.dart';
 import '../security/safe_vault_screen.dart';
+import '../viewer/file_opener.dart';
 import 'directory_browser_screen.dart';
+import 'duplicate_finder_screen.dart';
+import 'recent_files_screen.dart';
 import 'recycle_bin_screen.dart';
 import 'storage_analysis_screen.dart';
 
@@ -21,10 +30,14 @@ class LocalTab extends StatefulWidget {
   final LocalVfs localVfs;
   final RecycleBinService recycleBinService;
 
+  /// Opens a saved server, from its favorite.
+  final void Function(String connectionId)? onOpenServer;
+
   const LocalTab({
     super.key,
     required this.localVfs,
     required this.recycleBinService,
+    this.onOpenServer,
   });
 
   @override
@@ -136,8 +149,168 @@ class _LocalTabState extends State<LocalTab> {
     );
   }
 
+  void _openFolder(String path, String title) {
+    Navigator.push(
+      context,
+      CupertinoPageRoute(
+        builder: (_) => DirectoryBrowserScreen(vfs: widget.localVfs, initialPath: path, title: title),
+      ),
+    );
+  }
+
+  Future<void> _openFavorite(Favorite favorite) async {
+    if (favorite.kind == FavoriteKind.server) {
+      widget.onOpenServer?.call(favorite.target);
+      return;
+    }
+    if (!Directory(favorite.target).existsSync()) {
+      AeroToast.show(
+        context,
+        message: '"${favorite.name}" was moved or deleted',
+        tone: AeroToastTone.warning,
+      );
+      return;
+    }
+    _openFolder(favorite.target, favorite.name);
+  }
+
+  Future<void> _favoriteOptions(Favorite favorite) {
+    return showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => AeroActionSheet(
+        title: Text(favorite.name),
+        message: Text(favorite.kind == FavoriteKind.server ? 'Server' : favorite.target),
+        actions: [
+          AeroSheetAction(
+            icon: CupertinoIcons.star_slash,
+            label: 'Remove from Favorites',
+            isDestructiveAction: true,
+            onPressed: () {
+              Navigator.pop(ctx);
+              QuickAccessService.instance.removeFavorite(favorite);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionTitle(String title, bool isDark, {Widget? trailing}) => Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                title,
+                style: TextStyle(
+                  color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: -0.2,
+                ),
+              ),
+            ),
+            ?trailing,
+          ],
+        ),
+      );
+
+  List<Widget> _quickSections(bool isDark) {
+    final quick = QuickAccessService.instance;
+    final favorites = quick.favorites;
+    final recents = recentNodes(quick.recents.take(4).toList());
+    return [
+      if (favorites.isNotEmpty) ...[
+        _sectionTitle('Favorites', isDark),
+        SizedBox(
+          height: 84,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: favorites.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 10),
+            itemBuilder: (_, i) {
+              final f = favorites[i];
+              final server = f.kind == FavoriteKind.server;
+              return SizedBox(
+                width: 112,
+                child: AppleCard(
+                  onTap: () => _openFavorite(f),
+                  onLongPress: () => _favoriteOptions(f),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        server ? CupertinoIcons.archivebox_fill : CupertinoIcons.folder_fill,
+                        color: server ? AppleColors.systemTeal : AppleColors.systemBlue,
+                        size: 24,
+                      ),
+                      const Spacer(),
+                      Text(
+                        f.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 24),
+      ],
+      if (recents.isNotEmpty) ...[
+        _sectionTitle(
+          'Recent Files',
+          isDark,
+          trailing: GestureDetector(
+            onTap: () => Navigator.push(
+              context,
+              CupertinoPageRoute(builder: (_) => RecentFilesScreen(localVfs: widget.localVfs)),
+            ),
+            child: Text(
+              'See All',
+              style: TextStyle(
+                color: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+        AppleCard(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            children: [
+              for (final node in recents)
+                FileTile(
+                  node: node,
+                  vfs: widget.localVfs,
+                  onTap: () => openSingleFile(context, node, widget.localVfs),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+      ],
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: QuickAccessService.instance,
+      builder: (context, _) => _build(context),
+    );
+  }
+
+  Widget _build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
@@ -263,6 +436,8 @@ class _LocalTabState extends State<LocalTab> {
 
                 const SizedBox(height: 24),
 
+                ..._quickSections(isDark),
+
                 Text(
                   'Storage Locations',
                   style: TextStyle(
@@ -374,6 +549,26 @@ class _LocalTabState extends State<LocalTab> {
                         builder: (_) => RecycleBinScreen(recycleBinService: widget.recycleBinService),
                       ),
                     ).then((_) => setState(() {}));
+                  },
+                ),
+
+                const SizedBox(height: 10),
+                _buildTile(
+                  icon: CupertinoIcons.doc_on_doc_fill,
+                  iconColor: AppleColors.systemPurple,
+                  title: 'Duplicate Files',
+                  subtitle: 'Find identical files and free space',
+                  isDark: isDark,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      CupertinoPageRoute(
+                        builder: (_) => DuplicateFinderScreen(rootPath: widget.localVfs.rootPath),
+                      ),
+                    ).then((_) {
+                      if (mounted) setState(() {});
+                      _fetchStorage();
+                    });
                   },
                 ),
 

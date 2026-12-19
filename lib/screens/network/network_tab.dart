@@ -8,6 +8,7 @@ import '../../services/network/aerolink_service.dart';
 import '../../services/network/lan_scanner_service.dart';
 import '../../services/network/server_route.dart';
 import '../../services/file_operation_service.dart';
+import '../../services/quick_access_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/sftp_vfs.dart';
@@ -22,6 +23,9 @@ import '../../widgets/aero_dialog.dart';
 import 'aerolink_mesh_view.dart';
 
 class NetworkTab extends StatefulWidget {
+  /// A saved server to open, by id: set by a favorite or a home screen widget.
+  static final ValueNotifier<String?> openRequest = ValueNotifier(null);
+
   final LocalVfs localVfs;
   final bool isActive;
   final Duration pingInterval;
@@ -88,6 +92,21 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
     if (widget.isActive) {
       _startLiveMonitoring();
     }
+    NetworkTab.openRequest.addListener(_openRequested);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _openRequested());
+  }
+
+  void _openRequested() {
+    final id = NetworkTab.openRequest.value;
+    if (id == null || !mounted) return;
+    NetworkTab.openRequest.value = null;
+    final conn = SettingsService.instance.savedConnections.where((c) => c.id == id).firstOrNull;
+    if (conn == null) {
+      AeroToast.show(context, message: 'That server was removed', tone: AeroToastTone.warning);
+      QuickAccessService.instance.syncServer(id);
+      return;
+    }
+    _openRemoteConnection(conn);
   }
 
   @override
@@ -116,6 +135,7 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    NetworkTab.openRequest.removeListener(_openRequested);
     _stopLiveMonitoring();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -220,12 +240,26 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
             },
           ),
           AeroSheetAction(
+            icon: QuickAccessService.instance.isFavorite(FavoriteKind.server, conn.id)
+                ? CupertinoIcons.star_slash
+                : CupertinoIcons.star,
+            label: QuickAccessService.instance.isFavorite(FavoriteKind.server, conn.id)
+                ? 'Remove from Favorites'
+                : 'Add to Favorites',
+            onPressed: () {
+              Navigator.pop(ctx);
+              QuickAccessService.instance
+                  .toggleFavorite(Favorite(kind: FavoriteKind.server, target: conn.id, name: conn.name));
+            },
+          ),
+          AeroSheetAction(
             icon: CupertinoIcons.trash,
             label: 'Remove Connection',
             isDestructiveAction: true,
             onPressed: () async {
               Navigator.pop(ctx);
               await SettingsService.instance.removeConnection(conn.id);
+              await QuickAccessService.instance.syncServer(conn.id);
               _connectionStatus.remove(conn.id);
               _pingLatencies.remove(conn.id);
               if (mounted) setState(() {});
@@ -523,6 +557,7 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
     ).then((conn) async {
       if (conn == null) return;
       await SettingsService.instance.saveConnection(conn);
+      await QuickAccessService.instance.syncServer(conn.id, name: conn.name);
       if (mounted) {
         setState(() {});
         _pingAllConnections();

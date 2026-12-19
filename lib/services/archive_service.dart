@@ -112,7 +112,7 @@ class ArchiveService {
     });
   }
 
-  static Future<int?> _freeBytes(String path) async {
+  static Future<int?> freeBytes(String path) async {
     try {
       final stats = await const MethodChannel('com.aerofiles.app/storage')
           .invokeMapMethod<String, Object?>('getStorageStats', {'path': path});
@@ -350,7 +350,7 @@ class ArchiveService {
 
     // A small archive can unpack to far more than fits: refuse before the phone is full
     final needed = await unpackedSize(archivePath);
-    final free = await _freeBytes(localExtractRoot);
+    final free = await freeBytes(localExtractRoot);
     if (needed != null && free != null && needed > free - _keepFree) {
       await tempStagingDir?.delete(recursive: true).catchError((_) => tempStagingDir!);
       if (targetIsLocal) await Directory(localExtractRoot).delete().catchError((_) => Directory(localExtractRoot));

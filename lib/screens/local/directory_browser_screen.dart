@@ -28,6 +28,11 @@ import '../security/vault_pin_dialog.dart';
 import '../../widgets/aero_dialog.dart';
 import '../../widgets/file_prompts.dart';
 import '../../widgets/aero_selection_bar.dart';
+import '../../widgets/compress_dialog.dart';
+import '../../services/quick_access_service.dart';
+import '../common/batch_rename_screen.dart';
+import '../viewer/file_opener.dart';
+import 'split_browser_screen.dart';
 
 enum SortBy { name, date, size, type }
 
@@ -44,11 +49,27 @@ class DirectoryBrowserScreen extends StatefulWidget {
   final String initialPath;
   final String title;
 
+  /// False inside the split view, which already shows two folders.
+  final bool showSplitButton;
+
+  /// Called when this pane is closed from its own back button at the top folder (split view).
+  final VoidCallback? onClose;
+
+  /// Gets this pane's folder whenever it changes (split view).
+  final ValueNotifier<String>? pathOut;
+
+  /// The other pane of the split view, for Copy and Move to Other Side.
+  final ({VfsProvider vfs, ValueNotifier<String> path})? otherSide;
+
   const DirectoryBrowserScreen({
     super.key,
     required this.vfs,
     required this.initialPath,
     this.title = 'Files',
+    this.showSplitButton = true,
+    this.onClose,
+    this.pathOut,
+    this.otherSide,
   });
 
   /// Applies hidden-file, category, and search query filters cleanly.
@@ -123,6 +144,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   Future<void> _loadDirectory() async {
+    widget.pathOut?.value = _currentPath;
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -307,6 +329,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   Future<void> _openNode(VfsNode node) async {
+    if (!node.isDirectory && widget.vfs is LocalVfs) QuickAccessService.instance.addRecent(node);
     if (node.isDirectory) {
       _navigateTo(node.path, recordHistory: true);
     } else if (node.isVideo) {
@@ -363,7 +386,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       }
     } else if (node.isArchive) {
       await _openArchiveUnpack(node);
-    } else {
+    } else if (!await openInBuiltInViewer(context, node) && mounted) {
       await FileOperationService.instance.openFile(context, node);
     }
   }
@@ -748,6 +771,16 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     if (result != null && mounted) {
       final targetPath = (result['targetPath'] ?? result['path']) as String;
       final targetVfs = (result['targetVfs'] ?? result['vfs']) as VfsProvider;
+      await _transferTo(selected, targetPath, targetVfs, isMove: isMove);
+    }
+  }
+
+  Future<void> _transferTo(List<VfsNode> selected, String targetPath, VfsProvider targetVfs, {required bool isMove}) async {
+    {
+      if (isMove && _isReadOnly) {
+        _showReadOnlyAlert();
+        return;
+      }
       if (_blockedBetweenNetworks(widget.vfs, targetVfs)) return;
 
       final resolvedItems = await FileOperationService.instance.resolveConflicts(
@@ -808,7 +841,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
           action();
         };
     final files = FileOperationService.instance;
-    return fileActions(
+    final actions = fileActions(
       nodes: nodes,
       vaultEnabled: SafeVaultService.instance.isVaultEnabled,
       onInfo: () => files.showInfo(context, nodes),
@@ -822,7 +855,88 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       onRename: () => _promptRename(nodes.first),
       onVault: () => _handleMoveToVault(nodes.where((n) => !n.isDirectory).toList()),
       onDelete: onSelection(_handleBatchDelete),
+      onBatchRename: _isReadOnly ? null : () => _batchRename(nodes),
+      onCompress: widget.vfs is LocalVfs ? () => _compress(nodes) : null,
+      onFavorite: widget.vfs is LocalVfs ? () => _toggleFavorite(nodes.first) : null,
+      isFavorite: nodes.length == 1 && QuickAccessService.instance.isFavoriteFolder(nodes.first.path),
     );
+    final other = widget.otherSide;
+    if (other != null && nodes.isNotEmpty) {
+      Future<void> send(bool isMove) => _transferTo(nodes, other.path.value, other.vfs, isMove: isMove);
+      // Before Delete, which stays last
+      actions.insertAll(actions.length - 1, [
+        AeroAction(
+          icon: CupertinoIcons.arrow_right_square,
+          label: 'Copy →',
+          menuLabel: 'Copy to Other Side',
+          onTap: onSelection(() => send(false)),
+        ),
+        AeroAction(
+          icon: CupertinoIcons.arrow_right_circle,
+          label: 'Move →',
+          menuLabel: 'Move to Other Side',
+          onTap: onSelection(() => send(true)),
+        ),
+      ]);
+    }
+    return actions;
+  }
+
+  void _leaveSelection() {
+    if (!mounted) return;
+    setState(() {
+      _selectedPaths.clear();
+      _isSelectionMode = false;
+    });
+  }
+
+  Future<void> _batchRename(List<VfsNode> nodes) async {
+    // In the order shown, so numbers follow the list
+    final chosen = nodes.map((n) => n.path).toSet();
+    final ordered = _filteredAndSortedItems.where((n) => chosen.contains(n.path)).toList();
+    final renamed = await BatchRenameScreen.open(
+      context,
+      nodes: ordered.length == nodes.length ? ordered : nodes,
+      otherNames: _items.map((n) => n.name).toList(),
+      rename: widget.vfs.rename,
+    );
+    if (!renamed) return;
+    _leaveSelection();
+    _loadDirectory();
+  }
+
+  Future<void> _compress(List<VfsNode> nodes) async {
+    final zip = await compressToZip(context, nodes, _currentPath);
+    if (zip == null) return;
+    _leaveSelection();
+    _loadDirectory();
+  }
+
+  Future<void> _toggleFavorite(VfsNode folder) async {
+    final quick = QuickAccessService.instance;
+    final adding = !quick.isFavoriteFolder(folder.path);
+    await quick.toggleFavorite(Favorite(kind: FavoriteKind.folder, target: folder.path, name: folder.name));
+    _leaveSelection();
+    if (mounted) {
+      AeroToast.show(
+        context,
+        message: adding ? 'Added "${folder.name}" to Favorites' : 'Removed "${folder.name}" from Favorites',
+        tone: AeroToastTone.success,
+      );
+    }
+  }
+
+  /// A folder of its own can be a favorite too, from the menu at the top.
+  Future<void> _toggleCurrentFolderFavorite() async {
+    final name = p.basename(_currentPath).isEmpty ? widget.title : p.basename(_currentPath);
+    await _toggleFavorite(VfsNode(
+      path: _currentPath,
+      name: name,
+      size: 0,
+      isDirectory: true,
+      modified: DateTime.now(),
+    ));
+    if (mounted) setState(() {});
   }
 
   void _showNodeOptions(VfsNode node) {
@@ -862,10 +976,13 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
             _currentPath == widget.vfs.rootPath ||
             _currentPath == '/');
 
+    // In the split view both panes share one page: the system back closes it, and each pane's own
+    // back arrow goes up in that pane
+    final inSplit = widget.onClose != null;
     return PopScope(
-      canPop: isAtRoot && !_isSelectionMode,
+      canPop: inSplit || (isAtRoot && !_isSelectionMode),
       onPopInvokedWithResult: (didPop, result) {
-        if (didPop) return;
+        if (didPop || inSplit) return;
         final canExit = _navigateUp();
         if (canExit && mounted) {
           Navigator.of(context).pop();
@@ -964,7 +1081,11 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                   onPressed: () {
                     final canExit = _navigateUp();
                     if (canExit) {
-                      Navigator.of(context).pop();
+                      if (widget.onClose != null) {
+                        widget.onClose!();
+                      } else {
+                        Navigator.of(context).pop();
+                      }
                     }
                   },
                 ),
@@ -1001,6 +1122,29 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                 icon: const Icon(CupertinoIcons.folder_badge_plus),
                 onPressed: _showCreateFolderDialog,
               ),
+              if (widget.vfs is LocalVfs)
+                IconButton(
+                  icon: Icon(
+                    QuickAccessService.instance.isFavoriteFolder(_currentPath)
+                        ? CupertinoIcons.star_fill
+                        : CupertinoIcons.star,
+                  ),
+                  tooltip: QuickAccessService.instance.isFavoriteFolder(_currentPath)
+                      ? 'Remove from Favorites'
+                      : 'Add to Favorites',
+                  onPressed: _toggleCurrentFolderFavorite,
+                ),
+              if (widget.showSplitButton && SplitBrowserScreen.fits(context))
+                IconButton(
+                  icon: const Icon(CupertinoIcons.rectangle_split_3x1),
+                  tooltip: 'Two folders side by side',
+                  onPressed: () => SplitBrowserScreen.open(
+                    context,
+                    vfs: widget.vfs,
+                    path: _currentPath,
+                    title: p.basename(_currentPath).isEmpty ? widget.title : p.basename(_currentPath),
+                  ),
+                ),
               IconButton(
                 icon: const Icon(CupertinoIcons.checkmark_circle),
                 tooltip: 'Select items',
