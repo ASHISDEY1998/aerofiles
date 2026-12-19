@@ -25,6 +25,7 @@ class SettingsService extends ChangeNotifier {
   bool _autoEmptyTrash = true;
   bool _isGridView = false;
   bool _betaEnrolled = false;
+  int _tailscaleOffMinutes = 15;
   final List<NetworkConnection> _savedConnections = [];
 
   ThemeMode get themeMode => _themeMode;
@@ -33,6 +34,16 @@ class SettingsService extends ChangeNotifier {
   bool get autoEmptyTrash => _autoEmptyTrash;
   bool get isGridView => _isGridView;
   bool get betaEnrolled => _betaEnrolled;
+
+  /// Minutes after leaving AeroFiles to switch off a Tailscale it switched on. 0: right away,
+  /// -1: never.
+  int get tailscaleOffMinutes => _tailscaleOffMinutes;
+
+  Future<void> setTailscaleOffMinutes(int minutes) async {
+    _tailscaleOffMinutes = minutes;
+    notifyListeners();
+    if (_initialized) await _prefs.setInt('tailscale_off_minutes', minutes);
+  }
   List<NetworkConnection> get savedConnections => List.unmodifiable(_savedConnections);
 
   Future<void> setGridView(bool value) async {
@@ -69,6 +80,7 @@ class SettingsService extends ChangeNotifier {
     _autoEmptyTrash = _prefs.getBool('auto_empty_trash') ?? true;
     _isGridView = _prefs.getBool('is_grid_view') ?? false;
     _betaEnrolled = _prefs.getBool('beta_enrolled') ?? false;
+    _tailscaleOffMinutes = _prefs.getInt('tailscale_off_minutes') ?? 15;
 
     // Load saved network connections (Dual persistence: SharedPreferences + Persistent File Backup)
     _savedConnections.clear();

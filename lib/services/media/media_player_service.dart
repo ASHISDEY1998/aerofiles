@@ -65,6 +65,16 @@ extension VideoDecoderModeInfo on VideoDecoderMode {
 
 class MediaPlayerService {
   static bool _initialized = false;
+
+  /// How many players are playing now, in any screen. Tailscale stays on while one plays.
+  static final ValueNotifier<int> playingNow = ValueNotifier(0);
+  bool _countedPlaying = false;
+
+  void _setCounted(bool playing) {
+    if (playing == _countedPlaying) return;
+    _countedPlaying = playing;
+    playingNow.value += playing ? 1 : -1;
+  }
   static const MethodChannel _audioChannel = MethodChannel('com.aerofiles.app/storage');
 
   static void ensureInitialized() {
@@ -213,6 +223,7 @@ class MediaPlayerService {
     });
 
     _subs.add(player.stream.playing.listen((isPlaying) {
+      _setCounted(isPlaying);
       if (Platform.isAndroid) {
         _audioChannel.invokeMethod('updatePlaybackState', {'isPlaying': isPlaying});
       }
@@ -613,6 +624,7 @@ class MediaPlayerService {
   void dispose() {
     if (!_isDisposed) {
       _isDisposed = true;
+      _setCounted(false);
       _recordTrace('Player session closed (${decoderMode.value.shortLabel})');
       for (final s in _subs) {
         s.cancel();

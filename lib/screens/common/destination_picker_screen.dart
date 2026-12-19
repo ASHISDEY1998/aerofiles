@@ -161,8 +161,6 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
     if (!returningOwned) {
       _disposeOwnedNetworkVfs();
     }
-    // Waits for transfers that still need it
-    ServerRoute.release();
     super.dispose();
   }
 

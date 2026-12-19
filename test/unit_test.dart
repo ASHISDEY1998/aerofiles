@@ -1286,7 +1286,8 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
       await tester.pump();
 
-      await tester.drag(find.byType(ListView), const Offset(0, -800));
+      await tester.scrollUntilVisible(find.text('Beta Program (Dev Builds)'), 200,
+          scrollable: find.byType(Scrollable).first);
       await tester.pump();
 
       expect(find.text('Beta Program (Dev Builds)'), findsOneWidget);
