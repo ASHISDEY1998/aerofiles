@@ -43,6 +43,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
 
+private const val TAILSCALE = "com.tailscale.ipn"
+
 class MainActivity : FlutterFragmentActivity() {
     private val CHANNEL = "com.aerofiles.app/storage"
     private var currentEngine: FlutterEngine? = null
@@ -656,6 +658,26 @@ class MainActivity : FlutterFragmentActivity() {
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "tailscaleInstalled" -> {
+                    result.success(
+                        try { packageManager.getPackageInfo(TAILSCALE, 0); true } catch (_: Exception) { false }
+                    )
+                }
+                "tailscaleConnect", "tailscaleDisconnect" -> {
+                    val connect = call.method == "tailscaleConnect"
+                    val action = if (connect) "com.tailscale.ipn.CONNECT_VPN" else "com.tailscale.ipn.DISCONNECT_VPN"
+                    fun viaActivity() = try {
+                        // Wakes Tailscale reliably, and opens it if it still needs a login or the VPN permission
+                        startActivity(Intent(action).setClassName(TAILSCALE, "$TAILSCALE.AutomationActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        true
+                    } catch (_: Exception) { false }
+                    fun viaBroadcast() = try {
+                        // Older versions; also works while AeroFiles is in the background
+                        sendBroadcast(Intent(action).setClassName(TAILSCALE, "$TAILSCALE.IPNReceiver"))
+                        true
+                    } catch (_: Exception) { false }
+                    result.success(if (connect) viaActivity() || viaBroadcast() else viaBroadcast() || viaActivity())
+                }
                 "clock" -> {
                     // Time since the phone started, which the user cannot change, and which start it is
                     val boot = android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)

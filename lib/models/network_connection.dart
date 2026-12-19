@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 enum ProtocolType {
   smb,
   webdav,
@@ -26,6 +28,23 @@ class NetworkConnection {
   /// SHA-256 of certificates the user accepted although Android cannot verify them.
   final List<String> trustedCertificates;
 
+  /// Where the server is away from home, e.g. its Tailscale address. Empty if it has none.
+  final String remoteHost;
+
+  /// The home address while [host] is [remoteHost]. Never saved: saving keeps the home address.
+  final String? homeHost;
+
+  bool get hasRemote => remoteHost.isNotEmpty && remoteHost != (homeHost ?? host);
+
+  /// True if this copy goes through the remote address.
+  bool get isRemoteRoute => homeHost != null;
+
+  @visibleForTesting
+  NetworkConnection get copyWithoutRemote => NetworkConnection.fromJson({...toJson(), 'remoteHost': host});
+
+  /// The same server, reached through [remoteHost].
+  NetworkConnection get viaRemote => isRemoteRoute ? this : _copy(host: remoteHost, homeHost: host);
+
   bool get usesHttps => https ?? port == 443;
 
   const NetworkConnection({
@@ -41,10 +60,28 @@ class NetworkConnection {
     required this.lastConnected,
     this.https,
     this.trustedCertificates = const [],
+    this.remoteHost = '',
+    this.homeHost,
   });
 
-  NetworkConnection trusting(List<String> certificates) =>
-      NetworkConnection.fromJson({...toJson(), 'trustedCertificates': certificates});
+  NetworkConnection trusting(List<String> certificates) => _copy(trustedCertificates: certificates);
+
+  NetworkConnection _copy({String? host, String? homeHost, List<String>? trustedCertificates}) => NetworkConnection(
+        id: id,
+        name: name,
+        protocol: protocol,
+        host: host ?? this.host,
+        port: port,
+        path: path,
+        username: username,
+        password: password,
+        isAnonymous: isAnonymous,
+        lastConnected: lastConnected,
+        https: https,
+        trustedCertificates: trustedCertificates ?? this.trustedCertificates,
+        remoteHost: remoteHost,
+        homeHost: homeHost ?? this.homeHost,
+      );
 
   String get protocolName {
     switch (protocol) {
@@ -96,7 +133,7 @@ class NetworkConnection {
       'id': id,
       'name': name,
       'protocol': protocol.index,
-      'host': host,
+      'host': homeHost ?? host,
       'port': port,
       'path': path,
       'username': username,
@@ -105,6 +142,7 @@ class NetworkConnection {
       'lastConnected': lastConnected.toIso8601String(),
       'https': ?https,
       if (trustedCertificates.isNotEmpty) 'trustedCertificates': trustedCertificates,
+      if (remoteHost.isNotEmpty) 'remoteHost': remoteHost,
     };
   }
 
@@ -122,6 +160,7 @@ class NetworkConnection {
       lastConnected: DateTime.parse(json['lastConnected'] as String),
       https: json['https'] as bool?,
       trustedCertificates: (json['trustedCertificates'] as List?)?.cast<String>() ?? const [],
+      remoteHost: json['remoteHost'] as String? ?? '',
     );
   }
 }

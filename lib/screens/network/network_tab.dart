@@ -6,6 +6,8 @@ import '../../models/network_connection.dart';
 import '../../services/network/trusted_certificates.dart';
 import '../../services/network/aerolink_service.dart';
 import '../../services/network/lan_scanner_service.dart';
+import '../../services/network/server_route.dart';
+import '../../services/file_operation_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/sftp_vfs.dart';
@@ -70,6 +72,9 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
   // Live Connection Status Tracking
   final Map<String, bool?> _connectionStatus = {};
   final Map<String, int?> _pingLatencies = {};
+
+  /// Servers that answer at their remote address, not at home.
+  final Map<String, bool> _viaRemote = {};
   bool _isPingingAll = false;
   bool _isResumed = true;
   Timer? _statusTimer;
@@ -146,9 +151,15 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
       // Probe all servers in parallel without clearing known state so status flips smoothly.
       await Future.wait(
         conns.map((conn) async {
-          final latency = await probe(conn.host, conn.port);
+          var latency = await probe(conn.host, conn.port);
+          var remote = false;
+          if (latency == null && conn.hasRemote) {
+            latency = await probe(conn.remoteHost, conn.port);
+            remote = latency != null;
+          }
           if (!mounted) return;
           final online = latency != null;
+          if (_viaRemote[conn.id] != remote) setState(() => _viaRemote[conn.id] = remote);
           final prevStatus = _connectionStatus[conn.id];
           final prevLatency = _pingLatencies[conn.id];
           if (prevStatus != online || prevLatency != latency) {
@@ -232,6 +243,12 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
       return;
     }
 
+    if (conn.hasRemote) {
+      final routed = await _findRoute(conn);
+      if (routed == null || !mounted) return;
+      conn = routed;
+    }
+
     if (conn.protocol == ProtocolType.smb) {
       showCupertinoDialog(
         context: context,
@@ -256,6 +273,7 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
             ),
           ),
         ).then((_) {
+          ServerRoute.release();
           if (mounted && widget.isActive) _pingAllConnections();
         });
       } catch (e) {
@@ -303,6 +321,7 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
           ),
         ),
       ).then((_) {
+        ServerRoute.release();
         if (mounted && widget.isActive) _pingAllConnections();
       });
     } else {
@@ -330,7 +349,92 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
         ),
       ),
     );
+    ServerRoute.release();
     if (mounted && widget.isActive) _pingAllConnections();
+  }
+
+  /// The way to [conn]: at home, or through Tailscale, which is switched on for it. Null if
+  /// neither works; the user was told why.
+  Future<NetworkConnection?> _findRoute(NetworkConnection conn) async {
+    final status = ValueNotifier('Looking for ${conn.name}…');
+    showCupertinoDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => Center(
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 20),
+          decoration: BoxDecoration(
+            color: AppleColors.darkElevated,
+            borderRadius: BorderRadius.circular(kAeroPopupRadius),
+          ),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CupertinoActivityIndicator(radius: 14),
+                const SizedBox(height: 14),
+                ValueListenableBuilder<String>(
+                  valueListenable: status,
+                  builder: (_, text, _) => Text(
+                    text,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: AppleColors.textPrimary, fontSize: 14.5),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final RouteResult result;
+    try {
+      result = await ServerRoute.reach(conn, onStatus: (text) => status.value = text);
+    } finally {
+      if (mounted) Navigator.pop(context);
+    }
+    if (!mounted) return null;
+    if (result.connection != null) {
+      if (result.connection!.isRemoteRoute) {
+        AeroToast.show(context, message: 'Connected through Tailscale', tone: AeroToastTone.success);
+      }
+      return result.connection;
+    }
+
+    final noTailscale = result.problem == RouteProblem.noTailscale;
+    await showCupertinoDialog<void>(
+      context: context,
+      builder: (ctx) => AeroDialog(
+        title: Text(noTailscale ? 'Tailscale Is Needed' : "Can't Reach ${conn.name}"),
+        content: Text(
+          noTailscale
+              ? '${conn.name} is not on this network. Install Tailscale and sign in once, then AeroFiles '
+                  'switches it on whenever you open the server away from home.'
+              : '${conn.host} did not answer here, and ${conn.remoteHost} did not answer through Tailscale. '
+                  'Check that Tailscale is signed in, and that the server is on.',
+        ),
+        actions: [
+          AeroDialogAction(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          AeroDialogAction(
+            isDefaultAction: true,
+            onPressed: () {
+              Navigator.pop(ctx);
+              FileOperationService.instance.openUrl(
+                context,
+                noTailscale
+                    ? 'https://play.google.com/store/apps/details?id=com.tailscale.ipn'
+                    : 'https://login.tailscale.com/admin/machines',
+              );
+            },
+            child: Text(noTailscale ? 'Get Tailscale' : 'Tailscale Devices'),
+          ),
+        ],
+      ),
+    );
+    ServerRoute.release();
+    return null;
   }
 
   /// Asks before a certificate is used that Android cannot verify. Null if the user declined.
@@ -622,9 +726,9 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
                                   children: [
                                     Text(
                                       status == true
-                                          ? 'Online • '
+                                          ? (_viaRemote[conn.id] == true ? 'Online via Tailscale • ' : 'Online • ')
                                           : status == false
-                                              ? 'Offline • '
+                                              ? (conn.hasRemote ? 'Away • tap to connect • ' : 'Offline • ')
                                               : 'Checking • ',
                                       style: TextStyle(
                                         color: status == true
@@ -636,7 +740,7 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
                                     ),
                                     Expanded(
                                       child: Text(
-                                        '${conn.protocolName} • ${conn.host}:${conn.port}${conn.cleanSharePath.isNotEmpty ? '/${conn.cleanSharePath}' : ''}',
+                                        '${conn.protocolName} • ${_viaRemote[conn.id] == true ? conn.remoteHost : conn.host}:${conn.port}${conn.cleanSharePath.isNotEmpty ? '/${conn.cleanSharePath}' : ''}',
                                         style: const TextStyle(color: AppleColors.textSecondary, fontSize: 12),
                                         overflow: TextOverflow.ellipsis,
                                       ),
@@ -824,6 +928,7 @@ class _NetworkConnectionSheet extends StatefulWidget {
 class _NetworkConnectionSheetState extends State<_NetworkConnectionSheet> {
   late final TextEditingController _nameController;
   late final TextEditingController _hostController;
+  late final TextEditingController _remoteController;
   late final TextEditingController _portController;
   late final TextEditingController _shareController;
   late final TextEditingController _userController;
@@ -844,6 +949,7 @@ class _NetworkConnectionSheetState extends State<_NetworkConnectionSheet> {
     _isAnonymous = widget.existing?.isAnonymous ?? false;
     _nameController = TextEditingController(text: widget.existing?.name ?? widget.prefilledName ?? '');
     _hostController = TextEditingController(text: widget.existing?.host ?? widget.prefilledHost ?? '');
+    _remoteController = TextEditingController(text: widget.existing?.remoteHost ?? '');
     _portController = TextEditingController(
       text: (widget.existing?.port ?? widget.prefilledPort ?? NetworkConnection.defaultPortFor(_selectedProtocol))
           .toString(),
@@ -860,6 +966,7 @@ class _NetworkConnectionSheetState extends State<_NetworkConnectionSheet> {
   void dispose() {
     _nameController.dispose();
     _hostController.dispose();
+    _remoteController.dispose();
     _portController.dispose();
     _shareController.dispose();
     _userController.dispose();
@@ -921,6 +1028,7 @@ class _NetworkConnectionSheetState extends State<_NetworkConnectionSheet> {
       lastConnected: DateTime.now(),
       https: _selectedProtocol == ProtocolType.webdav ? _useHttps : null,
       trustedCertificates: sameServer ? existing.trustedCertificates : const [],
+      remoteHost: _remoteController.text.trim(),
     );
     Navigator.pop(context, conn);
   }
@@ -1166,6 +1274,15 @@ class _NetworkConnectionSheetState extends State<_NetworkConnectionSheet> {
                                 ),
                               ],
                             ),
+                            const SizedBox(height: 10),
+                            _buildInputField(
+                              controller: _remoteController,
+                              placeholder: 'Away from home: Tailscale address (optional)',
+                              prefixIcon: CupertinoIcons.location,
+                              autocorrect: false,
+                              keyboardType: TextInputType.url,
+                              isDark: isDark,
+                            ),
                             if (_validationError != null) ...[
                               const SizedBox(height: 6),
                               Text(
@@ -1207,7 +1324,9 @@ class _NetworkConnectionSheetState extends State<_NetworkConnectionSheet> {
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         child: Text(
-                          'Tip: Leave Shared Folder blank to browse all drives/pools on ZimaOS, CasaOS, or NAS.',
+                          'Tip: Leave Shared Folder blank to browse all drives/pools on ZimaOS, CasaOS, or NAS. '
+                          'With a Tailscale address (100.x.x.x or name.ts.net), AeroFiles switches Tailscale on '
+                          'by itself when you are away from home, and off again afterwards.',
                           style: TextStyle(color: secondaryText, fontSize: 11.5),
                         ),
                       ),

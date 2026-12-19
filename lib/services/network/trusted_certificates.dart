@@ -14,7 +14,10 @@ class TrustedCertificates extends HttpOverrides {
   static bool _isTrusted(X509Certificate certificate, String host, int port) {
     final id = fingerprint(certificate);
     return SettingsService.instance.savedConnections.any(
-      (c) => c.host.toLowerCase() == host.toLowerCase() && c.port == port && c.trustedCertificates.contains(id),
+      (c) =>
+          (c.host.toLowerCase() == host.toLowerCase() || c.remoteHost.toLowerCase() == host.toLowerCase()) &&
+          c.port == port &&
+          c.trustedCertificates.contains(id),
     );
   }
 

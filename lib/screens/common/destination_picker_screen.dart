@@ -8,6 +8,7 @@ import '../../services/settings_service.dart';
 import '../../services/usb_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/sftp_vfs.dart';
+import '../../services/network/server_route.dart';
 import '../../services/vfs/smb_vfs.dart';
 import '../../services/vfs/webdav_vfs.dart';
 import '../../services/vfs/vfs_provider.dart';
@@ -156,6 +157,8 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
     if (!returningOwned) {
       _disposeOwnedNetworkVfs();
     }
+    // Waits for transfers that still need it
+    ServerRoute.release();
     super.dispose();
   }
 
@@ -222,6 +225,13 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
     _activeNetworkVfs = null;
 
     try {
+      if (conn.hasRemote) {
+        final route = await ServerRoute.reach(conn);
+        conn = route.connection ??
+            (throw Exception(route.problem == RouteProblem.noTailscale
+                ? 'it is not on this network. Install Tailscale to reach it away from home.'
+                : 'it did not answer at home or through Tailscale.'));
+      }
       if (conn.protocol == ProtocolType.smb) {
         final smb = SmbVfs(conn);
         await smb.connect();
