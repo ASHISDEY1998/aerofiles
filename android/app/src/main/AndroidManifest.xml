@@ -34,8 +34,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
-            android:taskAffinity=""
+            android:launchMode="singleTask"
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
@@ -108,6 +107,7 @@
         <!-- Home screen widgets -->
         <receiver
             android:name=".StorageWidget"
+            android:icon="@drawable/ic_widget_storage"
             android:exported="false"
             android:label="@string/widget_storage_label">
             <intent-filter>
@@ -119,6 +119,7 @@
         </receiver>
         <receiver
             android:name=".ShortcutsWidget"
+            android:icon="@drawable/ic_widget_shortcuts"
             android:exported="false"
             android:label="@string/widget_shortcuts_label">
             <intent-filter>
@@ -130,6 +131,7 @@
         </receiver>
         <receiver
             android:name=".ServersWidget"
+            android:icon="@drawable/ic_widget_servers"
             android:exported="false"
             android:label="@string/widget_servers_label">
             <intent-filter>
