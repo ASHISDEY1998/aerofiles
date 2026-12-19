@@ -205,6 +205,15 @@ void main() {
     });
   });
 
+  test('Offline Copies is off until turned on in Settings, and is remembered', () async {
+    expect(SettingsService.instance.offlineCopies, isFalse);
+    await SettingsService.instance.setOfflineCopies(true);
+    expect((await SharedPreferences.getInstance()).getBool('offline_copies'), isTrue);
+    await SettingsService.instance.init();
+    expect(SettingsService.instance.offlineCopies, isTrue);
+    await SettingsService.instance.setOfflineCopies(false);
+  });
+
   test('Background Play is off until turned on, and is remembered', () async {
     expect(SettingsService.instance.backgroundPlay, isFalse);
     await SettingsService.instance.setBackgroundPlay(true);

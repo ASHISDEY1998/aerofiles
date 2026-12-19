@@ -518,6 +518,18 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                         subtitle: _tailscaleOffLabel(_settings.tailscaleOffMinutes),
                         trailing: const Icon(CupertinoIcons.chevron_right, size: 14, color: AppleColors.textTertiary),
                         onTap: _showTailscaleOffPicker,
+                        isDark: isDark,
+                      ),
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.arrow_down_circle_fill, AppleColors.systemTeal),
+                        title: 'Offline Copies',
+                        subtitle: 'Keep server files on this phone with "Make Available Offline"',
+                        trailing: CupertinoSwitch(
+                          key: const ValueKey('offline_copies_switch'),
+                          value: _settings.offlineCopies,
+                          activeTrackColor: AppleColors.systemBlue,
+                          onChanged: (val) => _settings.setOfflineCopies(val),
+                        ),
                         showDivider: false,
                         isDark: isDark,
                       ),

@@ -7,6 +7,7 @@ import '../../models/storage_info.dart';
 import '../../models/usb_drive_info.dart';
 import '../../services/quick_access_service.dart';
 import '../../services/offline_service.dart';
+import '../../services/settings_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/security/safe_vault_service.dart';
 import '../../services/storage_analyzer_service.dart';
@@ -406,7 +407,18 @@ class _LocalTabState extends State<LocalTab> {
                 ),
 
                 // Copies of server files: only once there are some
-                if (Directory(OfflineService.rootPath(root: widget.localVfs.rootPath)).existsSync()) ...[
+                // Shown again when the setting changes on the Settings tab
+                ListenableBuilder(
+                  listenable: SettingsService.instance,
+                  builder: (context, _) {
+                    if (!SettingsService.instance.offlineCopies ||
+                        !Directory(OfflineService.rootPath(root: widget.localVfs.rootPath)).existsSync()) {
+                      return const SizedBox.shrink();
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+
                   const SizedBox(height: 10),
                   _buildTile(
                     icon: CupertinoIcons.arrow_down_circle_fill,
@@ -429,7 +441,10 @@ class _LocalTabState extends State<LocalTab> {
                       });
                     },
                   ),
-                ],
+                      ],
+                    );
+                  },
+                ),
 
                 const SizedBox(height: 10),
 

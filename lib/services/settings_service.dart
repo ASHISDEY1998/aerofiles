@@ -30,6 +30,7 @@ class SettingsService extends ChangeNotifier {
   bool _autoPlayNext = true;
   bool _miniPlayer = true;
   bool _backgroundPlay = false;
+  bool _offlineCopies = false;
   final List<NetworkConnection> _savedConnections = [];
 
   ThemeMode get themeMode => _themeMode;
@@ -50,6 +51,16 @@ class SettingsService extends ChangeNotifier {
     _autoPip = on;
     notifyListeners();
     if (_initialized) await _prefs.setBool('auto_pip', on);
+  }
+
+  /// "Make Available Offline" for server files, and the Offline Files tile. Off until turned on:
+  /// most people have no server.
+  bool get offlineCopies => _offlineCopies;
+
+  Future<void> setOfflineCopies(bool on) async {
+    _offlineCopies = on;
+    notifyListeners();
+    if (_initialized) await _prefs.setBool('offline_copies', on);
   }
 
   /// A video's sound keeps playing with the screen off or the app in the background.
@@ -125,6 +136,7 @@ class SettingsService extends ChangeNotifier {
     _autoPlayNext = _prefs.getBool('auto_play_next') ?? true;
     _miniPlayer = _prefs.getBool('mini_player') ?? true;
     _backgroundPlay = _prefs.getBool('background_play') ?? false;
+    _offlineCopies = _prefs.getBool('offline_copies') ?? false;
 
     // Load saved network connections (Dual persistence: SharedPreferences + Persistent File Backup)
     _savedConnections.clear();

@@ -870,8 +870,12 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
           nodes.first.isDirectory &&
           FolderToolsService.isHiddenFromGallery(nodes.first.path),
       onEditImage: widget.vfs is LocalVfs ? () => _editImage(nodes.first) : null,
-      onMakeOffline: widget.vfs is LocalVfs ? null : onSelection(() => _toggleOffline(nodes)),
-      isOffline: widget.vfs is! LocalVfs && nodes.every((n) => OfflineService.isOffline(n, widget.vfs.displayName)),
+      onMakeOffline: widget.vfs is LocalVfs || !SettingsService.instance.offlineCopies
+          ? null
+          : onSelection(() => _toggleOffline(nodes)),
+      isOffline: widget.vfs is! LocalVfs &&
+          SettingsService.instance.offlineCopies &&
+          nodes.every((n) => OfflineService.isOffline(n, widget.vfs.displayName)),
     );
     final other = widget.otherSide;
     if (other != null && nodes.isNotEmpty) {
