@@ -307,7 +307,6 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
             ),
           ),
         ).then((_) {
-          ServerRoute.release();
           if (mounted && widget.isActive) _pingAllConnections();
         });
       } catch (e) {
@@ -355,7 +354,6 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
           ),
         ),
       ).then((_) {
-        ServerRoute.release();
         if (mounted && widget.isActive) _pingAllConnections();
       });
     } else {
@@ -383,7 +381,6 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
         ),
       ),
     );
-    ServerRoute.release();
     if (mounted && widget.isActive) _pingAllConnections();
   }
 
@@ -467,7 +464,6 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
         ],
       ),
     );
-    ServerRoute.release();
     return null;
   }
 

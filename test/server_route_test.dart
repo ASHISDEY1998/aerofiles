@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:aerofiles/models/network_connection.dart';
 import 'package:aerofiles/screens/network/network_tab.dart';
 import 'package:aerofiles/services/network/aerolink_service.dart';
+import 'package:aerofiles/services/media/media_player_service.dart';
 import 'package:aerofiles/services/network/server_route.dart';
 import 'package:aerofiles/services/settings_service.dart';
 import 'package:aerofiles/services/vfs/local_vfs.dart';
@@ -38,6 +39,7 @@ void main() {
   late Set<String> reachable;
   late List<String> calls;
   late bool installed;
+  Duration? offAfter;
 
   setUp(() {
     reachable = {};
@@ -46,7 +48,8 @@ void main() {
     ServerRoute.probe = (host, port) async => reachable.contains(host) ? 5 : null;
     ServerRoute.tailscaleWait = const Duration(milliseconds: 300);
     ServerRoute.retryEvery = const Duration(milliseconds: 10);
-    ServerRoute.releaseDelay = const Duration(milliseconds: 20);
+    offAfter = const Duration(milliseconds: 20);
+    ServerRoute.offDelay = () => offAfter;
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
       if (call.method == 'tailscaleInstalled') return installed;
@@ -95,16 +98,41 @@ void main() {
       expect(status.first, 'Turning on Tailscale…');
       expect(ServerRoute.startedTailscale, isTrue);
 
-      // Opening it again before Tailscale went off keeps it on
-      ServerRoute.release();
-      await ServerRoute.reach(server);
+      // While the app is open it stays on, whatever time passes
       await Future<void>.delayed(const Duration(milliseconds: 60));
       expect(calls, isNot(contains('tailscaleDisconnect')));
 
-      ServerRoute.release();
+      // Leaving the app and coming back before the time is up keeps it on
+      ServerRoute.appLeft();
+      ServerRoute.appReturned();
       await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(calls, isNot(contains('tailscaleDisconnect')));
+
+      // Music from the server playing in the background keeps it on too
+      MediaPlayerService.playingNow.value = 1;
+      ServerRoute.appLeft();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(calls, isNot(contains('tailscaleDisconnect')));
+      MediaPlayerService.playingNow.value = 0; // It stopped
+      await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(calls, contains('tailscaleDisconnect'));
       expect(ServerRoute.startedTailscale, isFalse);
+    });
+
+    test('"Never" keeps Tailscale on, also when the app closes', () async {
+      offAfter = null;
+      await ServerRoute.reach(server);
+      expect(ServerRoute.startedTailscale, isTrue);
+      ServerRoute.appLeft();
+      ServerRoute.appClosing();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(calls, isNot(contains('tailscaleDisconnect')));
+
+      // With a time set, closing the app switches it off right away
+      offAfter = const Duration(hours: 1);
+      ServerRoute.appClosing();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(calls, contains('tailscaleDisconnect'));
     });
 
     test('says what is missing when it cannot be reached', () async {
@@ -113,8 +141,8 @@ void main() {
       installed = true;
       messenger.setMockMethodCallHandler(channel, (call) async => call.method == 'tailscaleInstalled' ? true : true);
       expect((await ServerRoute.reach(server)).problem, RouteProblem.unreachable);
-      ServerRoute.release();
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+      ServerRoute.appClosing();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
     });
   });
 

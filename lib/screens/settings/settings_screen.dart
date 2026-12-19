@@ -450,6 +450,24 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
 
                   const SizedBox(height: 22),
 
+                  _buildSectionHeader('NETWORK', isDark),
+                  _buildGroupCard(
+                    isDark: isDark,
+                    children: [
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.shield_lefthalf_fill, AppleColors.systemIndigo),
+                        title: 'Turn Off Tailscale',
+                        subtitle: _tailscaleOffLabel(_settings.tailscaleOffMinutes),
+                        trailing: const Icon(CupertinoIcons.chevron_right, size: 14, color: AppleColors.textTertiary),
+                        onTap: _showTailscaleOffPicker,
+                        showDivider: false,
+                        isDark: isDark,
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 22),
+
                   // Section 3: Security & Privacy
                   _buildSectionHeader('SECURITY & PRIVACY', isDark),
                   _buildGroupCard(
@@ -879,6 +897,42 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
       case DeleteBehavior.permanent:
         return 'Delete permanently by default';
     }
+  }
+
+  static String _tailscaleOffLabel(int minutes) => switch (minutes) {
+        < 0 => 'Never: keep it on after AeroFiles switched it on',
+        0 => 'As soon as you leave AeroFiles',
+        60 => '1 hour after you leave AeroFiles',
+        _ => '$minutes min after you leave AeroFiles',
+      };
+
+  void _showTailscaleOffPicker() {
+    AeroSheetAction option(int minutes, String label) => AeroSheetAction(
+          label: label,
+          selected: _settings.tailscaleOffMinutes == minutes,
+          onPressed: () {
+            _settings.setTailscaleOffMinutes(minutes);
+            Navigator.pop(context);
+          },
+        );
+    showCupertinoModalPopup(
+      context: context,
+      builder: (ctx) => AeroActionSheet(
+        title: const Text('Turn Off Tailscale'),
+        message: const Text(
+          'When AeroFiles switches Tailscale on to reach a server away from home, it stays on while '
+          'AeroFiles is open. Choose when it goes off after you leave the app. A running copy or move '
+          'always finishes first.',
+        ),
+        actions: [
+          option(0, 'As soon as I leave AeroFiles'),
+          option(5, 'After 5 minutes'),
+          option(15, 'After 15 minutes'),
+          option(60, 'After 1 hour'),
+          option(-1, 'Never'),
+        ],
+      ),
+    );
   }
 
   void _showDeleteBehaviorPicker() {
