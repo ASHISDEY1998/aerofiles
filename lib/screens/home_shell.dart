@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 import '../models/vfs_node.dart';
 import '../services/app_update_service.dart';
+import '../services/quick_access_service.dart';
 import '../services/recycle_bin_service.dart';
 import '../services/security/safe_vault_service.dart';
 import '../services/settings_service.dart';
@@ -18,6 +19,7 @@ import '../theme/apple_theme.dart';
 import 'library/library_tab.dart';
 import 'local/directory_browser_screen.dart';
 import 'local/local_tab.dart';
+import 'local/recent_files_screen.dart';
 import 'local/recycle_bin_screen.dart';
 import 'local/storage_analysis_screen.dart';
 import 'network/network_tab.dart';
@@ -46,10 +48,46 @@ class _HomeShellState extends State<HomeShell> {
     _initApp();
   }
 
+  /// Shows the Network tab and opens the saved server [id] there.
+  void _openServer(String id) {
+    setState(() {
+      _currentIndex = 2;
+      _tabletNavIndex = 4;
+    });
+    NetworkTab.openRequest.value = id;
+  }
+
+  /// A tap on a home screen widget: only favorites and saved servers open, nothing else.
+  Future<void> _openShortcut(HomeShortcut shortcut) async {
+    if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    if (BiometricService.instance.isAppLockEnabled) {
+      BiometricService.instance.lock();
+      if (!await BiometricService.instance.authenticate(reason: 'Authenticate to open AeroFiles')) return;
+    }
+    if (!mounted) return;
+    final quick = QuickAccessService.instance;
+    if (shortcut.kind == 'server' && quick.isFavorite(FavoriteKind.server, shortcut.target)) {
+      _openServer(shortcut.target);
+    } else if (shortcut.kind == 'folder' && quick.isFavoriteFolder(shortcut.target)) {
+      if (!Directory(shortcut.target).existsSync()) return;
+      final favorite = quick.favorites.firstWhere((f) => f.target == shortcut.target);
+      Navigator.of(context).push(
+        CupertinoPageRoute(
+          builder: (_) => DirectoryBrowserScreen(vfs: _localVfs, initialPath: shortcut.target, title: favorite.name),
+        ),
+      );
+    } else if (shortcut.kind == 'recent') {
+      Navigator.of(context).push(CupertinoPageRoute(builder: (_) => RecentFilesScreen(localVfs: _localVfs)));
+    }
+  }
+
   Future<void> _initApp() async {
     // The whole app must use the same bin, or the copies overwrite each other's list
     _recycleBinService = RecycleBinService.instance;
     _localVfs = LocalVfs(recycleBinService: _recycleBinService);
+
+    UsbService.instance.onShortcutRequested = _openShortcut;
 
     UsbService.instance.onUsbDriveOpenRequested = (drive) async {
       if (BiometricService.instance.isAppLockEnabled) {
@@ -413,7 +451,7 @@ class _HomeShellState extends State<HomeShell> {
 
     if (isTabletLandscape) {
       final tabletPages = [
-        LocalTab(localVfs: _localVfs, recycleBinService: _recycleBinService),
+        LocalTab(localVfs: _localVfs, recycleBinService: _recycleBinService, onOpenServer: _openServer),
         DirectoryBrowserScreen(
           vfs: _localVfs,
           initialPath: _localVfs.rootPath,
@@ -443,7 +481,7 @@ class _HomeShellState extends State<HomeShell> {
     }
 
     final pages = [
-      LocalTab(localVfs: _localVfs, recycleBinService: _recycleBinService),
+      LocalTab(localVfs: _localVfs, recycleBinService: _recycleBinService, onOpenServer: _openServer),
       LibraryTab(localVfs: _localVfs),
       NetworkTab(localVfs: _localVfs, isActive: _currentIndex == 2),
     ];

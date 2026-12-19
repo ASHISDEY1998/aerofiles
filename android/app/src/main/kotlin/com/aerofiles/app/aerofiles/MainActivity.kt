@@ -68,6 +68,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     private var initialUsbIntentData: Map<String, String>? = null
     private var initialViewIntentData: Map<String, String>? = null
+    private var initialShortcutData: Map<String, String>? = null
 
     // Transparent FlutterView: the video player's native SurfaceView (media_kit_video NativeVideoLayer)
     // sits behind Flutter and shows through the player's transparent video area, MX Player style.
@@ -218,6 +219,16 @@ class MainActivity : FlutterFragmentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         val action = intent.action
+        if (action == HomeWidgets.ACTION_SHORTCUT) {
+            // Anyone can send this: the app only opens it if it is one of its own favorites
+            val data = mapOf(
+                "kind" to (intent.getStringExtra("kind") ?: ""),
+                "target" to (intent.getStringExtra("target") ?: ""),
+            )
+            initialShortcutData = data
+            runOnUiThread { usbMethodChannel?.invokeMethod("onShortcut", data) }
+            return
+        }
         if (action == "com.aerofiles.app.OPEN_USB" || intent.getStringExtra("route") == "usb_drive") {
             var path = intent.getStringExtra("usb_path") ?: ""
             var name = intent.getStringExtra("usb_name") ?: "USB Drive"
@@ -658,6 +669,34 @@ class MainActivity : FlutterFragmentActivity() {
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "updateWidgets" -> {
+                    HomeWidgets.update(applicationContext, call.argument<String>("favorites"))
+                    result.success(true)
+                }
+                "pdfOpen" -> {
+                    val path = call.argument<String>("path") ?: ""
+                    PdfPages.run({ PdfPages.open(path) }) { r ->
+                        runOnUiThread {
+                            r.fold({ result.success(it) }, {
+                                // A password-protected PDF throws SecurityException
+                                val code = if (it is SecurityException) "PASSWORD" else "ERROR"
+                                result.error(code, it.message ?: "Could not open the PDF", null)
+                            })
+                        }
+                    }
+                }
+                "pdfRender" -> {
+                    val id = call.argument<Int>("id") ?: 0
+                    val page = call.argument<Int>("page") ?: 0
+                    val width = call.argument<Int>("width") ?: 1080
+                    PdfPages.run({ PdfPages.render(id, page, width) }) { r ->
+                        runOnUiThread { r.fold({ result.success(it) }, { result.error("ERROR", it.message, null) }) }
+                    }
+                }
+                "pdfClose" -> {
+                    val id = call.argument<Int>("id") ?: 0
+                    PdfPages.run({ PdfPages.close(id) }) { runOnUiThread { result.success(true) } }
+                }
                 "tailscaleInstalled" -> {
                     result.success(
                         try { packageManager.getPackageInfo(TAILSCALE, 0); true } catch (_: Exception) { false }
@@ -1433,6 +1472,10 @@ class MainActivity : FlutterFragmentActivity() {
                 "getInitialUsbIntent" -> {
                     result.success(initialUsbIntentData)
                     initialUsbIntentData = null
+                }
+                "getInitialShortcut" -> {
+                    result.success(initialShortcutData)
+                    initialShortcutData = null
                 }
                 "getInitialViewIntent" -> {
                     result.success(initialViewIntentData)

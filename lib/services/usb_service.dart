@@ -20,6 +20,32 @@ class UsbService {
   final ValueNotifier<List<UsbDriveInfo>> usbDrives = ValueNotifier<List<UsbDriveInfo>>([]);
 
   UsbDriveInfo? _pendingUsbDrive;
+  HomeShortcut? _pendingShortcut;
+  Function(HomeShortcut shortcut)? _onShortcutRequested;
+
+  /// Taps on home screen widgets. One that came before the app was ready waits for this.
+  set onShortcutRequested(Function(HomeShortcut shortcut)? callback) {
+    _onShortcutRequested = callback;
+    if (callback != null && _pendingShortcut != null) {
+      final shortcut = _pendingShortcut!;
+      _pendingShortcut = null;
+      Future.microtask(() => callback(shortcut));
+    }
+  }
+
+  void _dispatchShortcut(HomeShortcut shortcut) {
+    if (_onShortcutRequested != null) {
+      _onShortcutRequested!(shortcut);
+    } else {
+      _pendingShortcut = shortcut;
+    }
+  }
+
+  static HomeShortcut? _shortcutFrom(Map<dynamic, dynamic>? args) {
+    final kind = args?['kind'] as String? ?? '';
+    final target = args?['target'] as String? ?? '';
+    return kind.isEmpty ? null : HomeShortcut(kind, target);
+  }
   ExternalViewRequest? _pendingViewRequest;
 
   Function(UsbDriveInfo drive)? _onUsbDriveOpenRequested;
@@ -65,6 +91,9 @@ class UsbService {
             _dispatchUsbOpen(drive);
           }
         }
+
+        final initialShortcut = _shortcutFrom(await _channel.invokeMethod<Map<dynamic, dynamic>>('getInitialShortcut'));
+        if (initialShortcut != null) _dispatchShortcut(initialShortcut);
 
         final initialView = await _channel.invokeMethod<Map<dynamic, dynamic>>('getInitialViewIntent');
         if (initialView != null && initialView['path'] != null) {
@@ -124,6 +153,9 @@ class UsbService {
           _dispatchUsbOpen(_findOrCreateDrive(path, name));
         }
       }
+    } else if (call.method == 'onShortcut') {
+      final shortcut = _shortcutFrom(call.arguments as Map<dynamic, dynamic>?);
+      if (shortcut != null) _dispatchShortcut(shortcut);
     } else if (call.method == 'onViewIntent') {
       final args = call.arguments as Map<dynamic, dynamic>?;
       if (args != null && args['path'] != null) {
@@ -202,4 +234,13 @@ class UsbService {
       }
     } catch (_) {}
   }
+}
+
+/// A tap on a home screen widget: a favorite folder or server, or the recent files.
+class HomeShortcut {
+  /// folder, server or recent
+  final String kind;
+  final String target;
+
+  const HomeShortcut(this.kind, this.target);
 }

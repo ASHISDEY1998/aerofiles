@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name_widget">AeroFiles</string>
+    <string name="widget_storage_title">AeroFiles • Storage</string>
+    <string name="widget_storage_label">Storage</string>
+    <string name="widget_storage_description">Free space on this phone</string>
+    <string name="widget_shortcuts_label">Shortcuts</string>
+    <string name="widget_shortcuts_description">Your favorite folders and servers, and recent files</string>
+    <string name="widget_shortcuts_empty">Star folders or servers in AeroFiles to add them here</string>
+    <string name="widget_recent">🕘\nRecent</string>
+</resources>

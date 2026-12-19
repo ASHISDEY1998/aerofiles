@@ -328,6 +328,7 @@ class FileTile extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     CupertinoButton(
+                      key: ValueKey('file_menu_${node.path}'),
                       padding: const EdgeInsets.all(8),
                       minimumSize: const Size(36, 36),
                       onPressed: onMenuPressed,

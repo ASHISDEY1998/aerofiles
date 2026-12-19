@@ -1,0 +1,350 @@
+import 'dart:io';
+import 'dart:math';
+
+import 'package:aerofiles/models/vfs_node.dart';
+import 'package:aerofiles/screens/common/batch_rename_screen.dart';
+import 'package:aerofiles/screens/local/split_browser_screen.dart';
+import 'package:aerofiles/screens/viewer/text_viewer_screen.dart';
+import 'package:aerofiles/services/batch_rename.dart';
+import 'package:aerofiles/services/duplicate_finder_service.dart';
+import 'package:aerofiles/services/quick_access_service.dart';
+import 'package:aerofiles/services/settings_service.dart';
+import 'package:aerofiles/services/vfs/local_vfs.dart';
+import 'package:aerofiles/services/zip_creator_service.dart';
+import 'package:aerofiles/widgets/aero_selection_bar.dart';
+import 'package:archive/archive_io.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+
+VfsNode _node(String path, {bool dir = false, DateTime? modified, String? remote}) => VfsNode(
+      path: path,
+      name: p.basename(path),
+      size: 10,
+      isDirectory: dir,
+      modified: modified ?? DateTime(2026, 12, 19),
+      remoteStorageId: remote,
+    );
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory temp;
+
+  setUp(() async {
+    temp = Directory.systemTemp.createTempSync('new_features');
+    SharedPreferences.setMockInitialValues({});
+    await SettingsService.instance.init();
+  });
+  tearDown(() {
+    if (temp.existsSync()) temp.deleteSync(recursive: true);
+  });
+
+  group('batch rename', () {
+    test('numbers names, keeps extensions, and keeps folder names whole', () {
+      final steps = BatchRename.plan(
+        [_node('/x/IMG_1.jpg'), _node('/x/IMG_2.PNG'), _node('/x/My.Trip', dir: true)],
+        const BatchRenameRule(mode: BatchRenameMode.numbered, baseName: 'Goa', startAt: 9),
+        const [],
+      );
+      expect(steps.map((s) => s.newName), ['Goa_009.jpg', 'Goa_010.PNG', 'Goa_011']);
+      expect(steps.every((s) => s.problem == null), isTrue);
+    });
+
+    test('by date uses each file\'s date', () {
+      final steps = BatchRename.plan(
+        [_node('/x/a.mp4', modified: DateTime(2025, 1, 2)), _node('/x/b.mp4', modified: DateTime(2026, 3, 4))],
+        const BatchRenameRule(mode: BatchRenameMode.byDate),
+        const [],
+      );
+      expect(steps.map((s) => s.newName), ['2025-01-02_001.mp4', '2026-03-04_002.mp4']);
+    });
+
+    test('replace only touches the name, not the extension', () {
+      final steps = BatchRename.plan(
+        [_node('/x/WhatsApp Image jpg.jpg')],
+        const BatchRenameRule(mode: BatchRenameMode.replace, find: 'jpg', replaceWith: ''),
+        const [],
+      );
+      expect(steps.single.newName, 'WhatsApp Image .jpg');
+    });
+
+    test('refuses names that are taken, repeated, empty or have slashes', () {
+      List<String?> problems(BatchRenameRule rule, {List<String> others = const []}) =>
+          BatchRename.plan([_node('/x/a.txt'), _node('/x/b.txt')], rule, ['a.txt', 'b.txt', ...others])
+              .map((s) => s.problem)
+              .toList();
+      expect(problems(const BatchRenameRule(mode: BatchRenameMode.replace, find: 'a', replaceWith: 'c'),
+          others: ['C.txt']), ['Already exists', null]);
+      expect(problems(const BatchRenameRule(mode: BatchRenameMode.replace, find: 'a', replaceWith: 'b')),
+          ['Same name twice', 'Same name twice']);
+      expect(problems(const BatchRenameRule(mode: BatchRenameMode.replace, find: 'a', replaceWith: '')).first,
+          'Empty name');
+      expect(problems(const BatchRenameRule(mode: BatchRenameMode.replace, find: 'a', replaceWith: 'x/y')).first,
+          'Contains / or \\');
+      // Swapping names among the selected files is fine
+      expect(problems(const BatchRenameRule(mode: BatchRenameMode.numbered, baseName: 'a')), [null, null]);
+    });
+
+    test('renames on disk, including names the files swap', () async {
+      for (final n in ['a.txt', 'b.txt', 'c.txt']) {
+        File(p.join(temp.path, n)).writeAsStringSync(n);
+      }
+      final vfs = LocalVfs();
+      // a → b, b → c, c → a: each takes a name another gives up
+      final nodes = [for (final n in ['a.txt', 'b.txt', 'c.txt']) _node(p.join(temp.path, n))];
+      final steps = [
+        RenameStep(nodes[0], 'b.txt', null),
+        RenameStep(nodes[1], 'c.txt', null),
+        RenameStep(nodes[2], 'a.txt', null),
+      ];
+      expect(await BatchRename.apply(steps, vfs.rename), 0);
+      expect(File(p.join(temp.path, 'b.txt')).readAsStringSync(), 'a.txt');
+      expect(File(p.join(temp.path, 'c.txt')).readAsStringSync(), 'b.txt');
+      expect(File(p.join(temp.path, 'a.txt')).readAsStringSync(), 'c.txt');
+      expect(temp.listSync().map((e) => p.basename(e.path)).where((n) => n.startsWith('.')), isEmpty);
+    });
+
+    testWidgets('the screen shows every new name and blocks a clash', (tester) async {
+      await tester.pumpWidget(MaterialApp(
+        home: BatchRenameScreen(
+          nodes: [_node('/x/IMG_1.jpg'), _node('/x/IMG_2.jpg')],
+          otherNames: const ['IMG_1.jpg', 'IMG_2.jpg', 'Holiday_001.jpg'],
+          rename: (_, _) async => true,
+        ),
+      ));
+      expect(find.text('IMG_001.jpg'), findsOneWidget);
+      expect(find.text('IMG_002.jpg'), findsOneWidget);
+      await tester.enterText(find.byType(EditableText).first, 'Holiday');
+      await tester.pump();
+      expect(find.text('Already exists'), findsOneWidget);
+      final apply = tester.widget<TextButton>(find.byKey(const ValueKey('batch_rename_apply')));
+      expect(apply.onPressed, isNull);
+    });
+  });
+
+  group('ZIP', () {
+    test('packs files and folders, with and without a password', () async {
+      final photos = Directory(p.join(temp.path, 'Photos', 'Trip'))..createSync(recursive: true);
+      File(p.join(photos.path, 'a.txt')).writeAsStringSync('hello ' * 1000);
+      File(p.join(temp.path, 'Photos', 'b.jpg')).writeAsBytesSync(List.generate(5000, (i) => i % 256));
+      final notes = File(p.join(temp.path, 'notes.txt'))..writeAsStringSync('notes');
+
+      final zip = ZipCreatorService.freeZipPath(temp.path, 'Backup');
+      final progress = <double>[];
+      await ZipCreatorService.create(
+        paths: [p.join(temp.path, 'Photos'), notes.path],
+        zipPath: zip,
+        onProgress: progress.add,
+      );
+      final archive = ZipDecoder().decodeBytes(File(zip).readAsBytesSync());
+      final names = archive.files.where((f) => f.isFile).map((f) => f.name).toSet();
+      expect(names, {'Photos/Trip/a.txt', 'Photos/b.jpg', 'notes.txt'});
+      expect(progress.last, 1.0);
+      expect(p.basename(ZipCreatorService.freeZipPath(temp.path, 'Backup')), 'Backup (2).zip');
+
+      final locked = ZipCreatorService.freeZipPath(temp.path, 'Secret');
+      await ZipCreatorService.create(paths: [notes.path], zipPath: locked, password: 'pass1234');
+      final opened = ZipDecoder().decodeBytes(File(locked).readAsBytesSync(), password: 'pass1234');
+      expect(String.fromCharCodes(opened.files.single.content as List<int>), 'notes');
+      expect(File(locked).readAsBytesSync().length, greaterThan(0));
+      // A wrong password never gives the content
+      String? wrong;
+      try {
+        wrong = String.fromCharCodes(
+          ZipDecoder().decodeBytes(File(locked).readAsBytesSync(), password: 'wrong').files.single.content as List<int>,
+        );
+      } catch (_) {}
+      expect(wrong, isNot('notes'));
+      // Without a password the file name is visible but the content is not readable as plain bytes
+      expect(String.fromCharCodes(File(locked).readAsBytesSync()).contains('notes.txt'), isTrue);
+    });
+
+    test('refuses a file too large for a password, and leaves no half ZIP', () async {
+      final big = File(p.join(temp.path, 'big.mkv'))..createSync();
+      big.openSync(mode: FileMode.write)
+        ..truncateSync(ZipCreatorService.maxEncryptedFileBytes + 1)
+        ..closeSync();
+      final zip = p.join(temp.path, 'big.zip');
+      await expectLater(
+        ZipCreatorService.create(paths: [big.path], zipPath: zip, password: 'pass1234'),
+        throwsA(isA<ZipCreateException>()),
+      );
+      expect(File(zip).existsSync(), isFalse);
+      expect(ZipCreatorService.alreadyCompressed('/a/b.MP4'), isTrue);
+    });
+  });
+
+  test('duplicates are found by content, not by name', () async {
+    final rnd = Random(7);
+    List<int> bytes(int n) => List.generate(n, (_) => rnd.nextInt(256));
+    final photo = bytes(20 * 1024);
+    final movie = bytes(400 * 1024);
+    void write(String rel, List<int> data) =>
+        (File(p.join(temp.path, rel))..createSync(recursive: true)).writeAsBytesSync(data);
+
+    write('DCIM/IMG_1.jpg', photo);
+    write('WhatsApp/photo copy.jpg', photo); // same content, other name
+    write('Movies/film.mp4', movie);
+    write('Download/film (1).mp4', movie);
+    // Same size, start and end as the film, but a different middle
+    write('Download/other.mp4', [...movie.sublist(0, 200 * 1024), 1, ...movie.sublist(200 * 1024 + 1)]);
+    write('DCIM/tiny.txt', [1, 2, 3]);
+    write('Notes/tiny copy.txt', [1, 2, 3]); // under 4 KB: left out
+    write('.hidden/IMG_1.jpg', photo); // hidden folders are not searched
+    write('Android/data/app/IMG_1.jpg', photo);
+
+    final groups = DuplicateFinderService.findSync(temp.path)
+        .map((g) => g.map((path) => p.relative(path, from: temp.path)).toSet())
+        .toSet();
+    expect(groups, {
+      {'DCIM/IMG_1.jpg', 'WhatsApp/photo copy.jpg'},
+      {'Movies/film.mp4', 'Download/film (1).mp4'},
+    });
+
+    // The same in the background, biggest waste first
+    final stages = <String>[];
+    final found = await DuplicateFinderService.find(temp.path, onProgress: (stage, _) => stages.add(stage));
+    expect(found.map((g) => g.size), [400 * 1024, 20 * 1024]);
+    expect(found.first.wasted, 400 * 1024);
+    expect(stages, contains('Done'));
+  });
+
+  group('favorites and recent files', () {
+    test('are kept, named after their server, and skip missing files', () async {
+      final quick = QuickAccessService.instance;
+      await quick.init();
+      quick.resetForTest();
+      await quick.toggleFavorite(const Favorite(kind: FavoriteKind.folder, target: '/storage/x/Camera', name: 'Camera'));
+      await quick.toggleFavorite(const Favorite(kind: FavoriteKind.server, target: 'zima', name: 'Zima'));
+      await quick.syncServer('zima', name: 'ZimaOS');
+
+      final file = File(p.join(temp.path, 'song.mp3'))..writeAsStringSync('x');
+      for (var i = 0; i < 3; i++) {
+        await quick.addRecent(_node(file.path));
+      }
+      await quick.addRecent(_node(p.join(temp.path, 'gone.pdf')));
+      await quick.addRecent(_node('smb://x/y.mp4', remote: 'zima'));
+
+      await quick.init(); // as after a restart
+      expect(quick.favorites.map((f) => f.name), ['Camera', 'ZimaOS']);
+      expect(quick.isFavoriteFolder('/storage/x/Camera'), isTrue);
+      expect(quick.recents.map((r) => r.path), [file.path]);
+
+      await quick.syncServer('zima');
+      expect(quick.favorites.map((f) => f.name), ['Camera']);
+      quick.resetForTest();
+    });
+
+    test('the actions offer Compress, Favorite and batch Rename where they fit', () {
+      List<String> labels(List<VfsNode> nodes, {bool favorite = false}) => fileActions(
+            nodes: nodes,
+            vaultEnabled: false,
+            onInfo: () {},
+            onShare: () {},
+            onOpenWith: () {},
+            onUnpack: () {},
+            onTrim: () {},
+            onMerge: () {},
+            onCopy: () {},
+            onMove: () {},
+            onRename: () {},
+            onVault: () {},
+            onDelete: () {},
+            onBatchRename: () {},
+            onCompress: () {},
+            onFavorite: () {},
+            isFavorite: favorite,
+          ).map((a) => a.label).toList();
+      expect(labels([_node('/x/Trip', dir: true)]), [
+        'Info', 'Copy', 'Move', 'Share', 'Rename', 'Compress', 'Favorite', 'Delete', //
+      ]);
+      expect(labels([_node('/x/Trip', dir: true)], favorite: true), contains('Unfavorite'));
+      expect(labels([_node('/x/a.jpg'), _node('/x/b.jpg')]),
+          ['Info', 'Copy', 'Move', 'Share', 'Rename', 'Compress', 'Delete']);
+      // Nothing to pack or star on a network drive
+      expect(labels([_node('/x/Trip', dir: true, remote: 'zima')]), isNot(contains('Compress')));
+      expect(labels([_node('/x/Trip', dir: true, remote: 'zima')]), isNot(contains('Favorite')));
+    });
+  });
+
+  group('text viewer', () {
+    test('opens text files, and tells binary files apart', () async {
+      expect(TextViewerScreen.canShow(_node('/x/app.log')), isTrue);
+      expect(TextViewerScreen.canShow(_node('/x/movie.srt')), isTrue);
+      expect(TextViewerScreen.canShow(_node('/x/clip.ts')), isFalse); // a video
+      expect(TextViewerScreen.canShow(_node('/x/notes', dir: true)), isFalse);
+
+      final text = File(p.join(temp.path, 'a.txt'))..writeAsStringSync('﻿one\r\ntwo\nthree');
+      final content = await TextContent.read(text.path);
+      expect(content.lines, ['one', 'two', 'three']);
+      expect(content.cut, isFalse);
+
+      final bin = File(p.join(temp.path, 'a.bin'))..writeAsBytesSync([65, 0, 66]);
+      expect((await TextContent.read(bin.path)).binary, isTrue);
+
+      final long = File(p.join(temp.path, 'long.log'))..writeAsStringSync('line\n' * 1000);
+      final start = await TextContent.read(long.path, maxBytes: 100);
+      expect((start.cut, start.lines.length), (true, 20));
+    });
+
+    testWidgets('shows the lines and finds text', (tester) async {
+      final file = File(p.join(temp.path, 'app.log'))..writeAsStringSync('start\nERROR disk full\nok');
+      await tester.runAsync(() => TextContent.read(file.path)); // warm up the isolate
+      await tester.pumpWidget(MaterialApp(home: TextViewerScreen(node: _node(file.path))));
+      for (var i = 0; i < 20 && find.text('ok').evaluate().isEmpty; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump();
+      }
+      expect(find.text('ERROR disk full'), findsOneWidget);
+      await tester.tap(find.byTooltip('Find'));
+      await tester.pump();
+      await tester.enterText(find.byType(EditableText), 'error');
+      await tester.pump();
+      expect(find.text('ok'), findsNothing);
+      expect(find.text('ERROR disk full'), findsOneWidget);
+    });
+  });
+
+  testWidgets('side by side: two folders, and Copy to Other Side', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final left = Directory(p.join(temp.path, 'Left'))..createSync();
+    final right = Directory(p.join(temp.path, 'Right'))..createSync();
+    File(p.join(left.path, 'from-left.txt')).writeAsStringSync('x');
+    File(p.join(right.path, 'from-right.txt')).writeAsStringSync('y');
+
+    late BuildContext ctx;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (c) {
+      ctx = c;
+      return const SizedBox();
+    })));
+    expect(SplitBrowserScreen.fits(ctx), isTrue);
+
+    final vfs = LocalVfs();
+    await tester.pumpWidget(MaterialApp(
+      home: SplitBrowserScreen(
+        leftVfs: vfs,
+        leftPath: left.path,
+        leftTitle: 'Left',
+        rightVfs: vfs,
+        rightPath: right.path,
+        rightTitle: 'Right',
+      ),
+    ));
+    for (var i = 0; i < 20 && find.text('from-right.txt').evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    expect(find.text('from-left.txt'), findsOneWidget);
+    expect(find.text('from-right.txt'), findsOneWidget);
+    // No split button inside the split view
+    expect(find.byTooltip('Two folders side by side'), findsNothing);
+
+    await tester.tap(find.byKey(ValueKey('file_menu_${p.join(left.path, 'from-left.txt')}')));
+    await tester.pumpAndSettle();
+    expect(find.text('Copy to Other Side'), findsOneWidget);
+    expect(find.text('Move to Other Side'), findsOneWidget);
+  });
+}

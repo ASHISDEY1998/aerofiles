@@ -30,6 +30,10 @@ import '../security/vault_pin_dialog.dart';
 import '../../widgets/aero_dialog.dart';
 import '../../widgets/file_prompts.dart';
 import '../../widgets/aero_selection_bar.dart';
+import '../../widgets/compress_dialog.dart';
+import '../../services/quick_access_service.dart';
+import '../common/batch_rename_screen.dart';
+import '../viewer/file_opener.dart';
 
 enum CategorySort { newToOld, oldToNew, nameAsc, nameDesc, sizeDesc, sizeAsc }
 enum CategoryViewMode { folders, allFiles }
@@ -246,6 +250,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
   }
 
   Future<void> _openNode(VfsNode node) async {
+    QuickAccessService.instance.addRecent(node);
     if (node.isVideo) {
       final videoItems = _displayItems.where((e) => e.isVideo).toList();
       final index = videoItems.indexWhere((e) => e.path == node.path);
@@ -300,7 +305,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       }
     } else if (node.isArchive) {
       await _openArchiveUnpack(node);
-    } else {
+    } else if (!await openInBuiltInViewer(context, node) && mounted) {
       await FileOperationService.instance.openFile(context, node);
     }
   }
@@ -712,7 +717,55 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       onRename: () => _promptRename(nodes.first),
       onVault: () => _handleMoveToVault(nodes.where((n) => !n.isDirectory).toList()),
       onDelete: onSelection(_handleBatchDelete),
+      // The library mixes folders: these work on items from one folder
+      onBatchRename: _oneFolder(nodes) == null ? null : () => _batchRename(nodes),
+      onCompress: _oneFolder(nodes) == null ? null : () => _compress(nodes),
     );
+  }
+
+  /// The folder all of [nodes] are in, or null if they are in several.
+  String? _oneFolder(List<VfsNode> nodes) {
+    if (nodes.isEmpty) return null;
+    final folder = p.dirname(nodes.first.path);
+    return nodes.every((n) => p.dirname(n.path) == folder) ? folder : null;
+  }
+
+  void _leaveSelection() {
+    if (!mounted) return;
+    setState(() {
+      _selectedPaths.clear();
+      _isSelectionMode = false;
+    });
+  }
+
+  Future<void> _batchRename(List<VfsNode> nodes) async {
+    final folder = _oneFolder(nodes)!;
+    final chosen = nodes.map((n) => n.path).toSet();
+    final ordered = _displayItems.where((n) => chosen.contains(n.path)).toList();
+    List<String> others;
+    try {
+      others = Directory(folder).listSync().map((e) => p.basename(e.path)).toList();
+    } catch (_) {
+      others = const [];
+    }
+    if (!mounted) return;
+    final renamed = await BatchRenameScreen.open(
+      context,
+      nodes: ordered.length == nodes.length ? ordered : nodes,
+      otherNames: others,
+      rename: widget.localVfs.rename,
+    );
+    if (!renamed) return;
+    _leaveSelection();
+    _refreshCategory(folderHint: folder);
+  }
+
+  Future<void> _compress(List<VfsNode> nodes) async {
+    final folder = _oneFolder(nodes)!;
+    final zip = await compressToZip(context, nodes, folder);
+    if (zip == null) return;
+    _leaveSelection();
+    _refreshCategory(folderHint: folder);
   }
 
   void _showSingleNodeOptions(VfsNode node) {

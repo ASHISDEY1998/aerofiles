@@ -7,6 +7,7 @@ import 'screens/home_shell.dart';
 import 'screens/transfer/transfer_progress_screen.dart';
 import 'services/background_transfer_service.dart';
 import 'services/log_service.dart';
+import 'services/quick_access_service.dart';
 import 'services/security/biometric_service.dart';
 import 'services/network/trusted_certificates.dart';
 import 'services/security/safe_vault_service.dart';
@@ -46,6 +47,8 @@ void main() async {
 
   // Initialize persistent user settings
   await SettingsService.instance.init();
+
+  await QuickAccessService.instance.init();
 
   // Initialize USB & external storage service
   await UsbService.instance.init();
