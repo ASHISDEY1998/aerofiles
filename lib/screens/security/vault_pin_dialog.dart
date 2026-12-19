@@ -122,15 +122,21 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
     }
   }
 
+  /// The current PIN may still have 4 digits; a new one has 6.
+  int get _digits {
+    final current = widget.mode == VaultPinMode.unlock || (widget.mode == VaultPinMode.change && _stage == 0);
+    return current ? _vaultService.pinLength : SafeVaultService.newPinLength;
+  }
+
   void _onDigitPressed(String digit) {
-    if (_currentInput.length >= 4) return;
+    if (_currentInput.length >= _digits) return;
     HapticFeedback.lightImpact();
     setState(() {
       _currentInput += digit;
       _errorMessage = null;
     });
 
-    if (_currentInput.length == 4) {
+    if (_currentInput.length == _digits) {
       _processInput(_currentInput);
     }
   }
@@ -249,12 +255,12 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
       return 'Enter your Safe Vault PIN to decrypt and access hidden files';
     } else if (widget.mode == VaultPinMode.setup) {
       return _stage == 0
-          ? 'Set a custom 4-digit PIN separate from your device lock'
-          : 'Repeat your 4-digit PIN to confirm';
+          ? 'Set a $_digits-digit PIN separate from your device lock'
+          : 'Repeat your $_digits-digit PIN to confirm';
     } else {
       if (_stage == 0) return 'Verify your current Vault PIN first';
-      if (_stage == 1) return 'Choose a new 4-digit PIN';
-      return 'Repeat your new 4-digit PIN to confirm';
+      if (_stage == 1) return 'Choose a new $_digits-digit PIN';
+      return 'Repeat your new $_digits-digit PIN to confirm';
     }
   }
 
@@ -352,10 +358,10 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
                     },
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
-                      children: List.generate(4, (index) {
+                      children: List.generate(_digits, (index) {
                         final isFilled = index < _currentInput.length;
                         return Container(
-                          margin: const EdgeInsets.symmetric(horizontal: 10),
+                          margin: EdgeInsets.symmetric(horizontal: _digits > 4 ? 7 : 10),
                           width: 16,
                           height: 16,
                           decoration: BoxDecoration(

@@ -231,8 +231,15 @@ class LogService extends ChangeNotifier {
     return buffer.toString();
   }
 
+  /// For a log anyone with the link can read: IP addresses only keep their first part, enough to
+  /// tell a home network from another.
+  static String hideAddresses(String text) => text.replaceAllMapped(
+        RegExp(r'\b(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}\b'),
+        (m) => '${m[1]}.${m[2]}.x.x',
+      );
+
   Future<String?> uploadLogCloud() async {
-    final content = await getLogContent();
+    final content = hideAddresses(await getLogContent());
     if (content.trim().isEmpty) return null;
 
     HttpClient? client;

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:dartssh2/dartssh2.dart';
@@ -7,8 +8,11 @@ import 'package:path/path.dart' as p;
 import '../../models/network_connection.dart';
 import '../../models/vfs_node.dart';
 import '../log_service.dart';
+import '../settings_service.dart';
 import 'transfer_cursor.dart';
 import 'folder_error.dart';
+import 'byte_range.dart';
+import 'loopback_secret.dart';
 import 'vfs_provider.dart';
 
 class SftpVfs with NetworkTransfers implements VfsProvider {
@@ -17,6 +21,7 @@ class SftpVfs with NetworkTransfers implements VfsProvider {
   SftpClient? _sftp;
   HttpServer? _streamServer;
   int _streamPort = 0;
+  final _streamSecret = LoopbackSecret();
 
   SftpVfs(this.connection);
 
@@ -38,14 +43,69 @@ class SftpVfs with NetworkTransfers implements VfsProvider {
       timeout: const Duration(seconds: 10),
     );
 
+    _hostKeyRefused = false;
     _client = SSHClient(
       socket,
       username: connection.username,
       onPasswordRequest: () => connection.password,
+      onVerifyHostKey: (_, fingerprint) => _acceptHostKey(hostKeyId(fingerprint)),
     );
 
-    _sftp = await _client!.sftp();
+    try {
+      _sftp = await _client!.sftp();
+    } catch (e) {
+      _client?.close();
+      _client = null;
+      if (_hostKeyRefused) throw FolderException(hostKeyChangedMessage(connection.name));
+      rethrow;
+    }
     return _sftp!;
+  }
+
+  bool _hostKeyRefused = false;
+
+  /// The server must show the key it showed the first time. A connection saved before keys were
+  /// stored keeps the first key it sees.
+  Future<bool> _acceptHostKey(String id) async {
+    final saved = SettingsService.instance.savedConnections.where((c) => c.id == connection.id).firstOrNull;
+    final known = saved?.trustedCertificates ?? connection.trustedCertificates;
+    if (known.contains(id)) return true;
+    if (known.isEmpty) {
+      if (saved != null) await SettingsService.instance.saveConnection(saved.trusting([id]));
+      LogService.instance.info('SFTP_VFS', 'Remembered the host key of ${connection.host}');
+      return true;
+    }
+    _hostKeyRefused = true;
+    LogService.instance.warn('SFTP_VFS', 'Refused ${connection.host}: its host key has changed');
+    return false;
+  }
+
+  static String hostKeyChangedMessage(String server) =>
+      'The identity of $server has changed, so it may not be your server. Open it from the Network tab '
+      'to check it.';
+
+  /// The SHA-256 fingerprint as OpenSSH shows it, e.g. by `ssh-keygen -lf`.
+  static String hostKeyId(List<int> fingerprint) => 'SHA256:${base64Encode(fingerprint).replaceAll('=', '')}';
+
+  /// The fingerprint of the key [host] identifies itself with. Nothing is logged in.
+  static Future<String> hostKeyOf(String host, int port) async {
+    final socket = await SSHSocket.connect(host, port, timeout: const Duration(seconds: 6));
+    final found = Completer<String>();
+    final client = SSHClient(
+      socket,
+      username: 'aerofiles',
+      onVerifyHostKey: (_, fingerprint) {
+        if (!found.isCompleted) found.complete(hostKeyId(fingerprint));
+        return false; // Stops here: only the key is needed
+      },
+    );
+    client.authenticated.ignore();
+    client.done.ignore();
+    try {
+      return await found.future.timeout(const Duration(seconds: 10));
+    } finally {
+      client.close();
+    }
   }
 
   /// Connects again and retries once if an existing connection turns out to be dead.
@@ -316,6 +376,7 @@ class SftpVfs with NetworkTransfers implements VfsProvider {
   }
 
   Future<void> _handleStreamRequest(HttpRequest request) async {
+    if (!await _streamSecret.admit(request)) return;
     final remotePath = request.uri.queryParameters['path'];
     if (remotePath == null || remotePath.isEmpty) {
       request.response.statusCode = HttpStatus.notFound;
@@ -330,22 +391,16 @@ class SftpVfs with NetworkTransfers implements VfsProvider {
       final totalSize = stat.size ?? 0;
 
       final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
-      final isRange = rangeHeader != null && rangeHeader.startsWith('bytes=');
-
-      int start = 0;
-      int end = totalSize > 0 ? totalSize - 1 : 0;
-
-      if (isRange && totalSize > 0) {
-        final rParts = rangeHeader.substring(6).split('-');
-        if (rParts.isNotEmpty && rParts[0].isNotEmpty) {
-          start = int.tryParse(rParts[0]) ?? 0;
-        }
-        if (rParts.length > 1 && rParts[1].isNotEmpty) {
-          end = int.tryParse(rParts[1]) ?? (totalSize - 1);
-        }
-        start = start.clamp(0, totalSize - 1);
-        end = end.clamp(start, totalSize - 1);
+      final range = ByteRange.parse(rangeHeader, totalSize);
+      if (range != null && range.isUnsatisfiable) {
+        request.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        request.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$totalSize');
+        await request.response.close();
+        return;
       }
+      final isRange = range != null;
+      final start = range?.start ?? 0;
+      final end = range?.end ?? (totalSize > 0 ? totalSize - 1 : 0);
 
       final contentLength = totalSize > 0 ? (end - start) + 1 : 0;
       final response = request.response;
@@ -462,7 +517,7 @@ class SftpVfs with NetworkTransfers implements VfsProvider {
     // Route SFTP media through a local HTTP byte-range proxy because bundled libmpv lacks libssh
     await _startStreamingBridge();
     if (_streamPort > 0) {
-      return 'http://127.0.0.1:$_streamPort/stream?path=${Uri.encodeComponent(path)}';
+      return 'http://127.0.0.1:$_streamPort/${_streamSecret.value}/stream?path=${Uri.encodeComponent(path)}';
     }
     if (connection.username.isNotEmpty) {
       return 'sftp://${Uri.encodeComponent(connection.username)}:${Uri.encodeComponent(connection.password)}@${connection.host}:${connection.port}$path';

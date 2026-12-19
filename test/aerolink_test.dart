@@ -120,17 +120,17 @@ void main() {
       expect(vfs.displayName, "Home Server");
       expect(vfs.rootPath, '/');
 
-      final mediaUri = await vfs.getPlaybackUri('/Movies/Inception.mp4');
-      expect(
-        mediaUri,
-        'http://192.168.1.50:52831/aerolink/stream?shareId=Movies&path=Inception.mp4&auth=test_token_abc123',
-      );
+      addTearDown(vfs.closeBridge);
+      final mediaUri = Uri.parse(await vfs.getPlaybackUri('/Movies/Inception.mp4'));
+      // An address on this phone: the player can't check the device's certificate
+      expect(mediaUri.host, '127.0.0.1');
+      expect(mediaUri.path, endsWith('/aerolink/stream'));
+      expect(mediaUri.queryParameters, {'shareId': 'Movies', 'path': 'Inception.mp4'});
+      expect(mediaUri.toString(), isNot(contains('test_token_abc123')));
 
-      final imageUri = await vfs.getPlaybackUri('/Photos/Summer.jpg');
-      expect(
-        imageUri,
-        'http://192.168.1.50:52831/aerolink/stream?shareId=Photos&path=Summer.jpg&auth=test_token_abc123',
-      );
+      final imageUri = Uri.parse(await vfs.getPlaybackUri('/Photos/Summer.jpg'));
+      expect(imageUri.queryParameters, {'shareId': 'Photos', 'path': 'Summer.jpg'});
+      expect(imageUri.port, mediaUri.port);
     });
   });
 }

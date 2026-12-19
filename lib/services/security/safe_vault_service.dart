@@ -31,6 +31,10 @@ class VaultItem {
   /// shared storage, where other apps can read it.
   final String? sealedNames;
 
+  /// HMAC of the encrypted file, inside [sealedNames], so a changed file is noticed. Null for
+  /// files added before it was stored.
+  final String? mac;
+
   VaultItem({
     required this.id,
     required this.fileName,
@@ -39,6 +43,7 @@ class VaultItem {
     required this.dateAdded,
     this.keyId,
     this.sealedNames,
+    this.mac,
   });
 
   /// True while the vault is locked, and for files of an earlier vault.
@@ -48,7 +53,7 @@ class VaultItem {
 
   static Uint8List _namesKey(Uint8List vaultKey) => deriveKeyFor(vaultKey, 'names');
 
-  VaultItem _withNames(String fileName, String originalPath, String? sealedNames) => VaultItem(
+  VaultItem _withNames(String fileName, String originalPath, String? sealedNames, {String? mac}) => VaultItem(
         id: id,
         fileName: fileName,
         originalPath: originalPath,
@@ -56,6 +61,7 @@ class VaultItem {
         dateAdded: dateAdded,
         keyId: keyId,
         sealedNames: sealedNames,
+        mac: mac,
       );
 
   VaultItem sealed(Uint8List vaultKey) => sealedNames != null
@@ -63,7 +69,8 @@ class VaultItem {
       : _withNames(
           fileName,
           originalPath,
-          sealBytes(_namesKey(vaultKey), utf8.encode(jsonEncode([fileName, originalPath]))),
+          sealBytes(_namesKey(vaultKey), utf8.encode(jsonEncode([fileName, originalPath, ?mac]))),
+          mac: mac,
         );
 
   VaultItem locked() => sealedNames == null ? this : _withNames('', '', sealedNames);
@@ -73,8 +80,8 @@ class VaultItem {
     if (!isLocked || sealedNames == null) return this;
     final names = openSealed(_namesKey(vaultKey), sealedNames!);
     if (names == null) return this;
-    final [fileName, originalPath] = (jsonDecode(utf8.decode(names)) as List).cast<String>();
-    return _withNames(fileName, originalPath, sealedNames);
+    final list = (jsonDecode(utf8.decode(names)) as List).cast<String>();
+    return _withNames(list[0], list[1], sealedNames, mac: list.length > 2 ? list[2] : null);
   }
 
   Map<String, dynamic> toJson() => {
@@ -178,8 +185,19 @@ class SafeVaultService {
   static const String _keyVaultKeySecret = 'vault_key_secret';
   static const String _keyVaultRecoveryId = 'vault_recovery_key_id';
   static const String _keyVaultRecoveryOffered = 'vault_recovery_offered';
+  /// The key, encrypted with a key made from the PIN: opens the vault even if the Keystore loses
+  /// its key, and is worthless without the PIN.
+  static const String _keyVaultKeyPin = 'vault_key_pin';
+  static const String _keyVaultPinLength = 'vault_pin_length';
+
+  /// In [_keyVaultPinHash] once the PIN is checked by opening [_keyVaultKeyPin]
+  static const String _pinCheckedByKey = 'argon2id';
   static const String _keyVaultWrongPins = 'vault_wrong_pins';
   static const String _keyVaultPinLockedUntil = 'vault_pin_locked_until';
+
+  /// The same moment as [_keyVaultPinLockedUntil], on the clock the user cannot set, with the
+  /// start of the phone it belongs to.
+  static const String _keyVaultPinLockedUntilUptime = 'vault_pin_locked_until_uptime';
 
   static const MethodChannel _storageChannel = MethodChannel('com.aerofiles.app/storage');
 
@@ -194,12 +212,21 @@ class SafeVaultService {
   bool get isUnlocked => _unlockedKey != null;
   bool get isVaultEnabled => _prefs?.getBool(_keyVaultEnabled) ?? false;
   bool get hasPin => (_prefs?.getString(_keyVaultPinHash) ?? '').isNotEmpty;
+
+  /// Digits of the current PIN. PINs set before 6 digits were asked for have 4.
+  int get pinLength => _prefs?.getInt(_keyVaultPinLength) ?? 4;
+
+  /// Digits of a new PIN.
+  static const int newPinLength = 6;
+
+  bool get _hasPinKey => (_prefs?.getString(_keyVaultKeyPin) ?? '').isNotEmpty;
   bool get isBiometricsEnabled => _prefs?.getBool(_keyVaultBiometrics) ?? true;
   List<VaultItem> get items => List.unmodifiable(_items);
 
   /// [directory] replaces the usual vault folder in tests.
   Future<void> init({@visibleForTesting Directory? directory}) async {
     _prefs ??= await SharedPreferences.getInstance();
+    await _readUptime();
     _vaultDir = directory ?? _vaultDir;
     await _ensureVaultDir();
     await _loadMetadata();
@@ -274,9 +301,38 @@ class SafeVaultService {
   }
 
   /// How long no PIN is accepted, after too many wrong ones. Also counts while the app is closed.
+  ({int boot, int elapsed})? _uptimeAtStart;
+  final _sinceStart = Stopwatch();
+
+  Future<void> _readUptime() async {
+    if (_uptimeAtStart != null) return;
+    try {
+      final clock = await _storageChannel.invokeMapMethod<String, Object?>('clock');
+      final boot = clock?['boot'] as int?;
+      final elapsed = clock?['elapsed'] as int?;
+      if (boot == null || boot < 0 || elapsed == null) return;
+      _uptimeAtStart = (boot: boot, elapsed: elapsed);
+      _sinceStart.start();
+    } catch (_) {} // Not on Android: only the wall clock
+  }
+
+  /// Milliseconds since the phone started, with which start. Null if not known.
+  ({int boot, int elapsed})? get _uptime {
+    final start = _uptimeAtStart;
+    return start == null ? null : (boot: start.boot, elapsed: start.elapsed + _sinceStart.elapsedMilliseconds);
+  }
+
   Duration get pinWait {
     final until = _prefs?.getInt(_keyVaultPinLockedUntil);
     if (until == null) return Duration.zero;
+    final uptime = _uptime;
+    final saved = _prefs?.getString(_keyVaultPinLockedUntilUptime)?.split(':');
+    if (uptime != null && saved != null && saved.length == 2 && int.tryParse(saved[0]) == uptime.boot) {
+      // Since the same start of the phone: setting the clock changes nothing
+      final left = Duration(milliseconds: (int.tryParse(saved[1]) ?? 0) - uptime.elapsed);
+      if (left.isNegative) return Duration.zero;
+      return left > _longestPinLock ? _longestPinLock : left;
+    }
     final left = DateTime.fromMillisecondsSinceEpoch(until).difference(DateTime.now());
     if (left.isNegative) return Duration.zero;
     return left > _longestPinLock ? _longestPinLock : left; // The clock was set back
@@ -297,6 +353,10 @@ class SafeVaultService {
     final lock = pinLock(wrong);
     if (lock > Duration.zero) {
       await _prefs?.setInt(_keyVaultPinLockedUntil, DateTime.now().add(lock).millisecondsSinceEpoch);
+      final uptime = _uptime;
+      if (uptime != null) {
+        await _prefs?.setString(_keyVaultPinLockedUntilUptime, '${uptime.boot}:${uptime.elapsed + lock.inMilliseconds}');
+      }
     }
   }
 
@@ -304,6 +364,7 @@ class SafeVaultService {
     _unlockedKey = key;
     await _prefs?.remove(_keyVaultWrongPins);
     await _prefs?.remove(_keyVaultPinLockedUntil);
+    await _prefs?.remove(_keyVaultPinLockedUntilUptime);
     _openNames(key);
     // Names saved by versions that did not encrypt them
     if (_items.any((i) => i.sealedNames == null)) {
@@ -354,7 +415,7 @@ class SafeVaultService {
   /// True if only the recovery code can open the vault: after a reinstall, or if the Keystore lost the key.
   Future<bool> needsRecovery() async {
     if (_recoveryFiles.isEmpty) return false;
-    return !hasPin || (_hasKeySecret && await _storedKey() == null);
+    return !hasPin || (!_hasPinKey && _hasKeySecret && await _storedKey() == null);
   }
 
   /// Makes [code] the recovery code of the unlocked vault, instead of any earlier one.
@@ -393,7 +454,9 @@ class SafeVaultService {
       if (hasPin) {
         // Taking over the key of another vault would lock out the files of this one
         final current = await _storedKey();
-        if (current == null ? !_hasKeySecret : !listEquals(current, key)) return VaultRecovery.otherVault;
+        final knownId = _prefs!.getString(_keyVaultRecoveryId) ?? '';
+        if (current == null ? !(_hasKeySecret || _hasPinKey) : !listEquals(current, key)) return VaultRecovery.otherVault;
+        if (current == null && knownId.isNotEmpty && knownId != _keyIdOf(key)) return VaultRecovery.otherVault;
       }
       await _prefs!.setString(_keyVaultRecoveryId, _keyIdOf(key));
       await _storeKey(key);
@@ -413,6 +476,8 @@ class SafeVaultService {
       _keyVaultKeySecret,
       _keyVaultPinHash,
       _keyVaultSalt,
+      _keyVaultKeyPin,
+      _keyVaultPinLength,
       _keyVaultRecoveryId,
     ]) {
       await _prefs?.remove(name);
@@ -445,9 +510,22 @@ class SafeVaultService {
 
   bool get _hasKeySecret => (_prefs?.getString(_keyVaultKeySecret) ?? '').isNotEmpty;
 
-  /// Stores the key, protected by the Keystore if there is a recovery code in case that fails one day.
-  Future<bool> _storeKey(Uint8List key) async {
+  /// Stores the key. With [pin], also encrypted with it, and then never in plain text: the Keystore
+  /// copy is only needed to unlock with a fingerprint.
+  Future<bool> _storeKey(Uint8List key, {String? pin}) async {
     final text = base64UrlEncode(key);
+    if (pin != null) {
+      final salt = _generateSalt();
+      final sealed = sealBytes(await _pinKeyOf(pin, salt), key);
+      if (!await _prefs!.setString(_keyVaultKeyPin, jsonEncode({'salt': salt, 'key': sealed}))) return false;
+    }
+    if (_hasPinKey) {
+      final secret = await SecretStore.protect(text);
+      if (secret != null) await _prefs!.setString(_keyVaultKeySecret, secret);
+      await _prefs!.remove(_keyVaultKeyBackup);
+      return true;
+    }
+    // Without a PIN copy the Keystore may only hold it if a recovery code can replace it
     final secret = hasRecoveryCode ? await SecretStore.protect(text) : null;
     if (secret != null && await _prefs!.setString(_keyVaultKeySecret, secret)) {
       await _prefs!.remove(_keyVaultKeyBackup);
@@ -456,22 +534,47 @@ class SafeVaultService {
     return _prefs!.setString(_keyVaultKeyBackup, text);
   }
 
+  /// Slow on purpose, and needs much memory, so that guessing the PIN takes long even with special
+  /// hardware.
+  static Future<Uint8List> _pinKeyOf(String pin, String salt) => Isolate.run(() {
+        final out = Uint8List(32);
+        Argon2BytesGenerator()
+          ..init(Argon2Parameters(
+            Argon2Parameters.ARGON2_id,
+            Uint8List.fromList(utf8.encode('aerofiles_vault_pin::$salt')),
+            desiredKeyLength: 32,
+            iterations: 3,
+            memory: 1 << 15, // 32 MB
+            lanes: 1,
+          ))
+          ..deriveKey(Uint8List.fromList(utf8.encode(pin)), 0, out, 0);
+        return out;
+      });
+
+  /// The key, if [pin] is right.
+  Future<Uint8List?> _openWithPin(String pin) async {
+    try {
+      final json = jsonDecode(_prefs!.getString(_keyVaultKeyPin)!) as Map<String, dynamic>;
+      return openSealed(await _pinKeyOf(pin, json['salt'] as String), json['key'] as String);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Sets the PIN that unlocks the vault. Changing it keeps the key, so files stay readable.
   Future<bool> setVaultPin(String pin) async {
     try {
       _prefs ??= await SharedPreferences.getInstance();
-      final salt = _generateSalt();
-      final hash = sha256.convert(utf8.encode('$pin::$salt::hash_verifier')).toString();
-
-      var key = await _storedKey() ?? _unlockedKey;
+      var key = _unlockedKey ?? await _storedKey();
       // There is a key, it just cannot be read. A new one would lock out all files
-      if (key == null && _hasKeySecret) return false;
+      if (key == null && (_hasKeySecret || _hasPinKey)) return false;
       key ??= randomBytes(32);
 
-      // The key first: if the app stops here, the old PIN still opens the same files
-      if (!await _storeKey(key)) return false;
-      await _prefs!.setString(_keyVaultSalt, salt);
-      await _prefs!.setString(_keyVaultPinHash, hash);
+      // The key first: if the app stops here, the vault still opens with this PIN
+      if (!await _storeKey(key, pin: pin)) return false;
+      await _prefs!.setString(_keyVaultPinHash, _pinCheckedByKey);
+      await _prefs!.remove(_keyVaultSalt);
+      await _prefs!.setInt(_keyVaultPinLength, pin.length);
       await _prefs!.setBool(_keyVaultEnabled, true);
 
       await _unlock(key);
@@ -486,6 +589,17 @@ class SafeVaultService {
   /// Unlocks the vault if [pin] is right. Always fails during [pinWait].
   Future<bool> verifyPin(String pin) async {
     if (pinWait > Duration.zero) return false;
+    if (_hasPinKey) {
+      final key = await _openWithPin(pin);
+      if (key == null) {
+        await _countWrongPin();
+        return false;
+      }
+      await _unlock(key);
+      return true;
+    }
+
+    // PINs set by older versions: checked by a quick hash, which is now replaced
     final salt = _prefs?.getString(_keyVaultSalt) ?? '';
     final storedHash = _prefs?.getString(_keyVaultPinHash) ?? '';
     if (salt.isEmpty || storedHash.isEmpty) return false;
@@ -495,6 +609,15 @@ class SafeVaultService {
       final key = await _storedKey() ?? (_hasKeySecret ? null : _deriveKey(pin, salt));
       if (key == null) return false;
       await _unlock(key);
+      try {
+        if (await _storeKey(key, pin: pin)) {
+          await _prefs!.setString(_keyVaultPinHash, _pinCheckedByKey);
+          await _prefs!.remove(_keyVaultSalt);
+          await _prefs!.setInt(_keyVaultPinLength, pin.length);
+        }
+      } catch (e) {
+        LogService.instance.warn('VAULT', 'Could not protect the key with the PIN yet: $e');
+      }
       return true;
     }
     await _countWrongPin();
@@ -536,17 +659,23 @@ class SafeVaultService {
   // --- Encryption / Decryption ---
 
   // In the background and in small parts: these can be videos of several GB
-  static Future<void> _encryptFile(File source, File dest, Uint8List key) =>
+  /// Returns the HMAC of the encrypted file.
+  static Future<String> _encryptFile(File source, File dest, Uint8List key) =>
       _crypt(source.path, dest.path, key, encrypt: true);
 
-  static Future<void> _decryptFile(File source, File dest, Uint8List key) =>
-      _crypt(source.path, dest.path, key, encrypt: false);
+  /// Throws if the file is not the one that was encrypted, as far as [mac] tells.
+  static Future<void> _decryptFile(File source, File dest, Uint8List key, {String? mac}) async {
+    final actual = await _crypt(source.path, dest.path, key, encrypt: false);
+    if (mac != null && actual != mac) throw const FileSystemException('The vault file was changed or is damaged');
+  }
 
-  static Future<void> _crypt(String from, String to, Uint8List key, {required bool encrypt}) =>
-      Isolate.run(() => _cryptSync(from, to, key, encrypt));
+  static Future<String> _crypt(String from, String to, Uint8List key, {required bool encrypt}) {
+    final macKey = deriveKeyFor(key, 'files');
+    return Isolate.run(() => _cryptSync(from, to, key, macKey, encrypt));
+  }
 
   /// The encrypted file starts with its random 16-byte IV.
-  static void _cryptSync(String from, String to, Uint8List key, bool encrypt) {
+  static String _cryptSync(String from, String to, Uint8List key, Uint8List macKey, bool encrypt) {
     final input = File(from).openSync();
     try {
       final output = File(to).openSync(mode: FileMode.write);
@@ -554,13 +683,21 @@ class SafeVaultService {
         final iv = encrypt ? randomBytes(16) : input.readSync(16);
         if (iv.length < 16) throw const FileSystemException('The encrypted file is damaged');
         if (encrypt) output.writeFromSync(iv);
+        final mac = HMac(SHA256Digest(), 64)..init(KeyParameter(macKey));
+        mac.update(iv, 0, iv.length);
         final cipher = StreamCipher('AES/CTR')..init(encrypt, ParametersWithIV(KeyParameter(key), iv));
         while (true) {
           final data = input.readSync(1024 * 1024);
           if (data.isEmpty) break;
-          output.writeFromSync(cipher.process(data));
+          final out = cipher.process(data);
+          final encrypted = encrypt ? out : data;
+          mac.update(encrypted, 0, encrypted.length);
+          output.writeFromSync(out);
         }
         output.flushSync();
+        final digest = Uint8List(mac.macSize);
+        mac.doFinal(digest, 0);
+        return digest.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
       } finally {
         output.closeSync();
       }
@@ -588,7 +725,7 @@ class SafeVaultService {
       final id = '${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(1 << 32)}';
       final encFile = File(p.join(_vaultDir!.path, '$id.aef'));
       try {
-        await _encryptFile(srcFile, encFile, key);
+        final mac = await _encryptFile(srcFile, encFile, key);
         final size = await srcFile.length();
         if (await encFile.length() != size + 16) throw Exception('The encrypted copy is incomplete');
 
@@ -601,6 +738,7 @@ class SafeVaultService {
             size: size,
             dateAdded: DateTime.now(),
             keyId: _keyIdOf(key),
+            mac: mac,
           ).sealed(key),
         );
         // The original may only go once the vault can find its copy again
@@ -660,7 +798,7 @@ class SafeVaultService {
         await Directory(p.dirname(item.originalPath)).create(recursive: true);
         final destFile = File(await freePath(item.originalPath));
         partial = destFile;
-        await _decryptFile(encFile, destFile, key);
+        await _decryptFile(encFile, destFile, key, mac: item.mac);
         if (await destFile.length() != await encFile.length() - 16) {
           throw Exception('The restored file is incomplete');
         }
@@ -799,7 +937,7 @@ class SafeVaultService {
       if (!await destFile.exists()) {
         // Under another name until it is complete, so a half one is never opened later
         final partial = File('${destFile.path}.part');
-        await _decryptFile(encFile, partial, _unlockedKey!);
+        await _decryptFile(encFile, partial, _unlockedKey!, mac: item.mac);
         await partial.rename(destFile.path);
       }
       return destFile;

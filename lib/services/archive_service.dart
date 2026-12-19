@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:archive/archive_io.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'log_service.dart';
 import 'recycle_bin_service.dart';
@@ -86,6 +88,39 @@ class ArchiveService {
     '.cbz',
     '.jar',
   };
+
+  static const _keepFree = 200 * 1024 * 1024;
+
+  static String _mb(int bytes) =>
+      bytes >= 1 << 30 ? '${(bytes / (1 << 30)).toStringAsFixed(1)} GB' : '${(bytes / (1 << 20)).toStringAsFixed(0)} MB';
+
+  /// What the files of a ZIP or TAR archive add up to unpacked. Null if that is not known before.
+  @visibleForTesting
+  static Future<int?> unpackedSize(String archivePath) {
+    final ext = getArchiveExtension(archivePath);
+    if (ext != '.zip' && ext != '.tar') return Future.value(null);
+    return Isolate.run(() {
+      final input = InputFileStream(archivePath);
+      try {
+        final archive = ext == '.zip' ? ZipDecoder().decodeStream(input) : TarDecoder().decodeStream(input);
+        return archive.files.fold<int>(0, (sum, f) => sum + (f.isFile ? f.size : 0));
+      } catch (_) {
+        return null; // Unpacking will say what is wrong
+      } finally {
+        input.closeSync();
+      }
+    });
+  }
+
+  static Future<int?> _freeBytes(String path) async {
+    try {
+      final stats = await const MethodChannel('com.aerofiles.app/storage')
+          .invokeMapMethod<String, Object?>('getStorageStats', {'path': path});
+      return (stats?['freeBytes'] as num?)?.toInt();
+    } catch (_) {
+      return null;
+    }
+  }
 
   static String getArchiveExtension(String filePath) {
     final lower = filePath.toLowerCase();
@@ -310,6 +345,19 @@ class ArchiveService {
         success: false,
         outputPath: finalTargetPath,
         errorMessage: 'Cannot create destination folder "$localExtractRoot": $e',
+      );
+    }
+
+    // A small archive can unpack to far more than fits: refuse before the phone is full
+    final needed = await unpackedSize(archivePath);
+    final free = await _freeBytes(localExtractRoot);
+    if (needed != null && free != null && needed > free - _keepFree) {
+      await tempStagingDir?.delete(recursive: true).catchError((_) => tempStagingDir!);
+      if (targetIsLocal) await Directory(localExtractRoot).delete().catchError((_) => Directory(localExtractRoot));
+      return ArchiveExtractResult(
+        success: false,
+        outputPath: finalTargetPath,
+        errorMessage: 'Not enough space: "$archiveName" unpacks to ${_mb(needed)}, but only ${_mb(free)} is free.',
       );
     }
 

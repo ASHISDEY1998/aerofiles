@@ -757,7 +757,7 @@ class TransferManagerService {
           SmbVfs() => (vfs.connection.host, vfs.connection.port),
           SftpVfs() => (vfs.connection.host, vfs.connection.port),
           WebDavVfs() => (vfs.connection.host, vfs.connection.port),
-          AeroLinkVfs() => (vfs.device.ip, vfs.device.port),
+          AeroLinkVfs() => (vfs.device.ip, vfs.device.securePort ?? vfs.device.port),
           _ => null,
         };
         if (server == null) continue;

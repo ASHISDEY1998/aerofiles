@@ -7,6 +7,8 @@ import '../../models/network_connection.dart';
 import '../../models/vfs_node.dart';
 import '../log_service.dart';
 import 'folder_error.dart';
+import 'byte_range.dart';
+import 'loopback_secret.dart';
 import 'transfer_cursor.dart';
 import 'vfs_provider.dart';
 
@@ -15,6 +17,7 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
   final Map<String, Smb2Pool> _activePools = {};
   HttpServer? _streamServer;
   int _streamPort = 8999;
+  final _streamSecret = LoopbackSecret();
   String _defaultShare = '';
 
   SmbVfs(this.connection) {
@@ -75,6 +78,7 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
   }
 
   Future<void> _handleStreamRequest(HttpRequest request) async {
+    if (!await _streamSecret.admit(request)) return;
     final rawPath = request.uri.queryParameters['path'];
     if (rawPath == null) {
       request.response.statusCode = HttpStatus.notFound;
@@ -97,22 +101,16 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
       final pool = await _getPoolForShare(shareName);
       final totalSize = await pool.fileSize(filePath);
       final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
-      final isRange = rangeHeader != null && rangeHeader.startsWith('bytes=');
-
-      int start = 0;
-      int end = totalSize > 0 ? totalSize - 1 : 0;
-
-      if (isRange && totalSize > 0) {
-        final rParts = rangeHeader.substring(6).split('-');
-        if (rParts.isNotEmpty && rParts[0].isNotEmpty) {
-          start = int.tryParse(rParts[0]) ?? 0;
-        }
-        if (rParts.length > 1 && rParts[1].isNotEmpty) {
-          end = int.tryParse(rParts[1]) ?? (totalSize - 1);
-        }
-        start = start.clamp(0, totalSize - 1);
-        end = end.clamp(start, totalSize - 1);
+      final range = ByteRange.parse(rangeHeader, totalSize);
+      if (range != null && range.isUnsatisfiable) {
+        request.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        request.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$totalSize');
+        await request.response.close();
+        return;
       }
+      final isRange = range != null;
+      final start = range?.start ?? 0;
+      final end = range?.end ?? (totalSize > 0 ? totalSize - 1 : 0);
 
       final contentLength = totalSize > 0 ? (end - start) + 1 : 0;
       final response = request.response;
@@ -546,7 +544,7 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
   @override
   Future<String> getPlaybackUri(String path) async {
     await _startStreamingBridge();
-    return 'http://127.0.0.1:$_streamPort/stream?path=${Uri.encodeComponent(path)}';
+    return 'http://127.0.0.1:$_streamPort/${_streamSecret.value}/stream?path=${Uri.encodeComponent(path)}';
   }
 
   void dispose() {

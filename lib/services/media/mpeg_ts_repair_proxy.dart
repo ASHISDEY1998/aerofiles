@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import '../vfs/loopback_secret.dart';
 import '../vfs/transfer_cursor.dart';
 
 /// Standard MPEG-TS stream_type constants (ISO/IEC 13818-1).
@@ -808,6 +809,7 @@ class MpegTsRepairProxy {
   static const int _prefixBytes = 376; // 1 PAT + 1 PMT packet
 
   HttpServer? _server;
+  final _secret = LoopbackSecret();
   String? _filePath;
   int _fileLength = 0;
   late MpegTsInspectionResult _inspection;
@@ -817,7 +819,7 @@ class MpegTsRepairProxy {
   int _virtualLength = 0;
 
   String? get url =>
-      _server == null ? null : 'http://127.0.0.1:${_server!.port}/stream.ts';
+      _server == null ? null : 'http://127.0.0.1:${_server!.port}/${_secret.value}/stream.ts';
 
   int get virtualLength => _virtualLength;
 
@@ -932,6 +934,7 @@ class MpegTsRepairProxy {
   }
 
   Future<void> _handleRequest(HttpRequest request) async {
+    if (!await _secret.admit(request)) return;
     final res = request.response;
     try {
       if (_filePath == null || _virtualLength <= 0) {

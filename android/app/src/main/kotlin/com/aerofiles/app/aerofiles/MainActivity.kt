@@ -103,10 +103,34 @@ class MainActivity : FlutterFragmentActivity() {
         handleIncomingIntent(intent)
     }
 
+    /** Files of this app itself, which other apps must not get it to open (and so maybe share). */
+    private fun isPrivatePath(path: String): Boolean {
+        val real = try { File(path).canonicalPath } catch (_: Exception) { return true }
+        val roots = listOfNotNull(
+            applicationInfo.dataDir,
+            dataDir.path,
+            "/data/data/$packageName",
+            "/data/user/",
+            "/data/user_de/",
+            getExternalFilesDir(null)?.parentFile?.path,
+            externalCacheDir?.parentFile?.path,
+        )
+        return roots.any { root ->
+            val canonical = try { File(root).canonicalPath } catch (_: Exception) { root }
+            if (root.endsWith("/")) real.startsWith(root) && real.contains("/$packageName")
+            else real == canonical || real.startsWith("$canonical/")
+        }
+    }
+
     private fun resolveUriToLocalPath(uri: android.net.Uri): String? {
         try {
             if ("file".equals(uri.scheme, ignoreCase = true)) {
-                return uri.path
+                val path = uri.path ?: return null
+                if (isPrivatePath(path)) {
+                    Log.w("AeroFiles", "Refused to open a private file for another app")
+                    return null
+                }
+                return path
             }
             if ("content".equals(uri.scheme, ignoreCase = true)) {
                 // 1. Try ExternalStorageProvider document ID (e.g. primary:... or 1234-ABCD:...)
@@ -128,7 +152,7 @@ class MainActivity : FlutterFragmentActivity() {
                                 "/storage/$vol/$rel"
                             }
                             val f = File(directPath)
-                            if (f.exists() && f.canRead()) {
+                            if (f.exists() && f.canRead() && !isPrivatePath(f.path)) {
                                 return f.absolutePath
                             }
                         }
@@ -143,7 +167,8 @@ class MainActivity : FlutterFragmentActivity() {
                             val dataIdx = cursor.getColumnIndex("_data")
                             if (dataIdx != -1) {
                                 val dataPath = cursor.getString(dataIdx)
-                                if (!dataPath.isNullOrEmpty() && File(dataPath).canRead()) {
+                                // Any app can claim any path here, also one of this app's own files
+                                if (!dataPath.isNullOrEmpty() && File(dataPath).canRead() && !isPrivatePath(dataPath)) {
                                     return dataPath
                                 }
                             }
@@ -158,15 +183,21 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                 } catch (_: Exception) {}
 
-                // 3. Fallback: stream safely to cache directory so in-app viewers/players render identically
+                // 3. Fallback: stream safely to cache directory so in-app viewers/players render identically.
+                // Each copy gets its own folder: two files with the same name must not replace each other.
+                if (displayName == "." || displayName == "..") displayName = "shared_media_${System.currentTimeMillis()}"
                 val viewCacheDir = File(cacheDir, "external_view").apply {
                     if (!exists()) mkdirs()
-                    // Keep cache bounded to recent files
-                    listFiles()?.sortedBy { it.lastModified() }?.dropLast(10)?.forEach {
-                        try { it.delete() } catch (_: Exception) {}
-                    }
+                    // Keep the 10 most recent; one opened in the last hour may still be playing
+                    val hourAgo = System.currentTimeMillis() - 60 * 60 * 1000
+                    listFiles()?.sortedBy { it.lastModified() }?.dropLast(10)
+                        ?.filter { it.lastModified() < hourAgo }
+                        ?.forEach {
+                            try { it.deleteRecursively() } catch (_: Exception) {}
+                        }
                 }
-                val outFile = File(viewCacheDir, displayName)
+                val copyDir = File(viewCacheDir, "${System.currentTimeMillis()}_${System.nanoTime() % 100000}").apply { mkdirs() }
+                val outFile = File(copyDir, displayName)
                 contentResolver.openInputStream(uri)?.use { input ->
                     outFile.outputStream().use { output ->
                         input.copyTo(output, bufferSize = 64 * 1024)
@@ -188,6 +219,11 @@ class MainActivity : FlutterFragmentActivity() {
         if (action == "com.aerofiles.app.OPEN_USB" || intent.getStringExtra("route") == "usb_drive") {
             var path = intent.getStringExtra("usb_path") ?: ""
             var name = intent.getStringExtra("usb_name") ?: "USB Drive"
+            // Anyone can send this: only open a drive, never another folder
+            val real = try { File(path).canonicalPath } catch (_: Exception) { "" }
+            if (path.isNotEmpty() && (isPrivatePath(path) || !(real.startsWith("/storage/") || real.startsWith("/mnt/")))) {
+                path = ""
+            }
             if (path.isEmpty()) {
                 val volumes = UsbMonitor.getExternalStorageVolumes(applicationContext)
                 if (volumes.isNotEmpty()) {
@@ -620,6 +656,11 @@ class MainActivity : FlutterFragmentActivity() {
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "clock" -> {
+                    // Time since the phone started, which the user cannot change, and which start it is
+                    val boot = android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+                    result.success(mapOf("boot" to boot, "elapsed" to android.os.SystemClock.elapsedRealtime()))
+                }
                 "protectSecret", "revealSecret" -> {
                     val value = call.argument<String>("value").orEmpty()
                     try {
