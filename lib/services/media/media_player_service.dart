@@ -66,6 +66,9 @@ extension VideoDecoderModeInfo on VideoDecoderMode {
 class MediaPlayerService {
   static bool _initialized = false;
 
+  /// True while the app is shown as a small Picture-in-Picture window.
+  static final ValueNotifier<bool> inPip = ValueNotifier(false);
+
   /// How many players are playing now, in any screen. Tailscale stays on while one plays.
   static final ValueNotifier<int> playingNow = ValueNotifier(0);
   bool _countedPlaying = false;
@@ -199,6 +202,10 @@ class MediaPlayerService {
     _configFuture = _configureEngineProperties();
 
     _audioChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onPipChanged') {
+        inPip.value = (call.arguments as Map?)?['inPip'] == true;
+        return;
+      }
       if (call.method == 'onAudioFocusLost' || call.method == 'onAudioBecomingNoisy') {
         LogService.instance.info('PLAYER', 'Audio focus lost or becoming noisy (${call.method}) -> Pausing video');
         await pause();
