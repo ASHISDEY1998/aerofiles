@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+
 import 'package:aerofiles/models/network_connection.dart';
 import 'package:aerofiles/models/vfs_node.dart';
 import 'package:aerofiles/screens/security/vault_pin_dialog.dart';
@@ -138,26 +140,48 @@ void main() {
       expect(secret.readAsStringSync(), 'private');
     });
 
-    test('the key is only handed to the Keystore once there is a recovery code', () async {
-      await vault.setVaultPin('1111');
-      expect(prefs.getString('vault_key_backup'), isNotNull);
-      final code = RecoveryCode.generate();
-      await vault.saveRecoveryCode(code);
+    test('the key is kept encrypted with the PIN, never in plain text, and survives losing the Keystore', () async {
+      await vault.setVaultPin('111111');
       expect(prefs.getString('vault_key_backup'), isNull);
+      expect(prefs.getString('vault_key_pin'), isNotNull);
+      expect(prefs.getString('vault_key_secret'), isNotNull); // For the fingerprint
+      expect(prefs.getString('vault_pin_hash'), 'argon2id');
+      expect(vault.pinLength, 6);
       vault.lock();
-      expect(await vault.verifyPin('1111'), isTrue);
+      expect(await vault.verifyPin('111112'), isFalse);
+      expect(await vault.verifyPin('111111'), isTrue);
       await hide(secret);
 
-      // The Keystore loses its key: no new or wrong key may take its place
+      // The Keystore loses its key: the PIN still opens the same files
       vault.lock();
       works = false;
-      expect(await vault.verifyPin('1111'), isFalse);
-      expect(await vault.setVaultPin('3333'), isFalse);
-      expect(await vault.needsRecovery(), isTrue);
-      expect(await vault.recoverWithCode(code), VaultRecovery.opened);
+      expect(await vault.needsRecovery(), isFalse);
+      expect(await vault.verifyPin('111111'), isTrue);
       expect(vault.items.single.fileName, 'My Tax Return.pdf');
+      expect(await vault.setVaultPin('222222'), isTrue);
       vault.lock();
-      expect(await vault.verifyPin('1111'), isTrue);
+      expect(await vault.verifyPin('111111'), isFalse);
+      expect(await vault.verifyPin('222222'), isTrue);
+      expect((await vault.restoreFromVault(vault.items)).restored, hasLength(1));
+    });
+
+    test('a PIN of an older version still opens the vault, which then stops keeping the key in plain text', () async {
+      const salt = 'old-salt';
+      await prefs.setString('vault_salt', salt);
+      await prefs.setString('vault_pin_hash', sha256.convert(utf8.encode('1234::$salt::hash_verifier')).toString());
+      await prefs.setString('vault_key_backup', base64UrlEncode(List.filled(32, 7)));
+      await prefs.setBool('vault_is_enabled', true);
+      expect(vault.pinLength, 4);
+      expect(await vault.verifyPin('9999'), isFalse);
+      expect(await vault.verifyPin('1234'), isTrue);
+      expect(prefs.getString('vault_key_backup'), isNull);
+      expect(prefs.getString('vault_salt'), isNull);
+      expect(prefs.getString('vault_pin_hash'), 'argon2id');
+      await hide(secret);
+      vault.lock();
+      expect(await vault.verifyPin('1234'), isTrue);
+      expect(vault.pinLength, 4);
+      expect((await vault.restoreFromVault(vault.items)).restored, hasLength(1));
     });
 
     test('only the newest code works, and codes of an earlier vault cannot replace the key', () async {
@@ -176,6 +200,23 @@ void main() {
       vault.lock();
       expect(await vault.verifyPin('2222'), isTrue);
       expect((await vault.restoreFromVault(vault.items)).restored, hasLength(1));
+    });
+
+    test('a vault file that was changed is not restored or shown', () async {
+      await vault.setVaultPin('111111');
+      await hide(secret);
+      final stored = File(at('vault/${vault.items.single.id}.aef'));
+      final bytes = stored.readAsBytesSync();
+      bytes[bytes.length - 1] ^= 1;
+      stored.writeAsBytesSync(bytes);
+      vault.lock();
+      await vault.verifyPin('111111');
+      expect(await vault.getDecryptedPreviewFile(vault.items.single), isNull);
+      final result = await vault.restoreFromVault(vault.items);
+      expect(result.restored, isEmpty);
+      expect(result.failed, hasLength(1));
+      expect(secret.existsSync(), isFalse);
+      expect(stored.existsSync(), isTrue); // Kept: it may still be worth something
     });
 
     test('a deleted recovery file is noticed', () async {
@@ -220,12 +261,16 @@ void main() {
       }
 
       Future<void> pin() async {
-        for (var i = 0; i < 8; i++) {
+        for (var i = 0; i < 12; i++) {
           await tester.tap(find.text('5'));
           await tester.pump();
-          if (i == 3) await settle();
+          if (i == 5) await settle();
         }
-        await settle();
+        // The PIN is made into a key on purpose slowly
+        for (var i = 0; i < 4; i++) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+          await settle();
+        }
       }
 
       await tap('GO');
@@ -260,11 +305,12 @@ void main() {
     final link = AeroLinkService.instance;
     late HttpServer server;
 
-    Future<(int, String)> send(String path, {Map<String, Object?>? body}) async {
+    Future<(int, String)> send(String path, {Map<String, Object?>? body, String? auth, HttpServer? to}) async {
       final client = HttpClient();
       try {
-        final uri = Uri.parse('http://127.0.0.1:${server.port}$path');
+        final uri = Uri.parse('http://127.0.0.1:${(to ?? server).port}$path');
         final request = body == null ? await client.getUrl(uri) : await client.postUrl(uri);
+        if (auth != null) request.headers.set('X-Aero-Auth', auth);
         if (body != null) request.write(jsonEncode(body));
         final response = await request.close();
         return (response.statusCode, await utf8.decodeStream(response));
@@ -273,8 +319,10 @@ void main() {
       }
     }
 
-    Future<(int, String)> pair(String pin, {String id = 'tablet'}) =>
-        send('/aerolink/pair', body: {'pin': pin, 'clientDeviceId': id});
+    Future<(int, String)> pair(String pin, {String id = 'tablet'}) => send(
+          '/aerolink/pair',
+          body: {'proof': AeroLinkService.pairProof(pin, link.certificateFingerprint, id), 'clientDeviceId': id},
+        );
 
     Future<String> token() async {
       final (status, body) = await pair(link.pairingPin);
@@ -305,7 +353,7 @@ void main() {
 
       for (final endpoint in ['stream', 'download']) {
         Future<(int, String)> open(String path) =>
-            send('/aerolink/$endpoint?shareId=Movies&path=${Uri.encodeComponent(path)}&auth=$auth');
+            send('/aerolink/$endpoint?shareId=Movies&path=${Uri.encodeComponent(path)}', auth: auth);
         expect(await open('sub/ok.txt'), (200, 'shared'));
         for (final path in [
           '../secret.txt',
@@ -320,7 +368,7 @@ void main() {
         }
       }
       Future<(int, String)> browse(String path) =>
-          send('/aerolink/browse?shareId=Movies&subpath=${Uri.encodeComponent(path)}&auth=$auth');
+          send('/aerolink/browse?shareId=Movies&subpath=${Uri.encodeComponent(path)}', auth: auth);
       expect((await browse('')).$2, contains('sub'));
       expect((await browse('sub')).$2, contains('ok.txt'));
       expect((await browse('../Movies Private')).$1, 404);
@@ -331,8 +379,8 @@ void main() {
       file('one.txt', 'one');
       await link.addShare(name: 'one.txt', localPath: at('one.txt'));
       final auth = await token();
-      expect(await send('/aerolink/download?shareId=one.txt&path=&auth=$auth'), (200, 'one'));
-      expect(await send('/aerolink/stream?shareId=one.txt&path=&auth=$auth'), (200, 'one'));
+      expect(await send('/aerolink/download?shareId=one.txt&path=', auth: auth), (200, 'one'));
+      expect(await send('/aerolink/stream?shareId=one.txt&path=', auth: auth), (200, 'one'));
     });
 
     test('guessing the PIN is stopped', () async {
@@ -349,16 +397,76 @@ void main() {
       expect((await pair(link.pairingPin)).$1, 200);
     });
 
+    test('the PIN itself, or a token in the address, is not accepted', () async {
+      file('one.txt', 'one');
+      await link.addShare(name: 'one.txt', localPath: at('one.txt'));
+      expect((await send('/aerolink/pair', body: {'pin': link.pairingPin, 'clientDeviceId': 'x'})).$1, 401);
+      final auth = await token();
+      expect((await send('/aerolink/stream?shareId=one.txt&path=&auth=$auth')).$1, 403);
+      expect((await send('/aerolink/stream?shareId=one.txt&path=', auth: auth)).$1, 200);
+    });
+
+    test('a proof made for another certificate is refused, and the answer proves the PIN', () async {
+      final (refused, _) = await send(
+        '/aerolink/pair',
+        body: {'proof': AeroLinkService.pairProof(link.pairingPin, 'other', 'tablet'), 'clientDeviceId': 'tablet'},
+      );
+      expect(refused, 401);
+      final (status, body) = await pair(link.pairingPin);
+      expect(status, 200);
+      final json = jsonDecode(body) as Map;
+      expect(
+        json['confirm'],
+        AeroLinkService.pairConfirmation(link.pairingPin, link.certificateFingerprint, json['token'] as String),
+      );
+    });
+
+    test('parts of files and missing shares get the right answer', () async {
+      file('ten.txt', '0123456789');
+      await link.addShare(name: 'ten.txt', localPath: at('ten.txt'));
+      final auth = await token();
+      Future<(int, String, String?)> part(String range) async {
+        final client = HttpClient();
+        try {
+          final request = await client.getUrl(Uri.parse('http://127.0.0.1:${server.port}/aerolink/stream?shareId=ten.txt&path='));
+          request.headers.set('X-Aero-Auth', auth);
+          request.headers.set(HttpHeaders.rangeHeader, range);
+          final response = await request.close();
+          return (response.statusCode, await utf8.decodeStream(response), response.headers.value('content-range'));
+        } finally {
+          client.close(force: true);
+        }
+      }
+
+      expect(await part('bytes=-3'), (206, '789', 'bytes 7-9/10'));
+      expect(await part('bytes=8-100'), (206, '89', 'bytes 8-9/10'));
+      expect((await part('bytes=10-')).$1, 416);
+      for (final endpoint in ['stream', 'download', 'browse']) {
+        expect((await send('/aerolink/$endpoint?shareId=gone&path=&subpath=', auth: auth)).$1, 404, reason: endpoint);
+      }
+    });
+
+    test('the unencrypted port only answers pings', () async {
+      final plain = await HttpServer.bind('127.0.0.1', 0);
+      addTearDown(() => plain.close(force: true));
+      plain.listen(link.handlePlainRequest);
+      final (ping, info) = await send('/aerolink/ping', to: plain);
+      expect(ping, 200);
+      expect((jsonDecode(info) as Map)['securePort'], AeroLinkService.securePort);
+      expect((await send('/aerolink/pair', body: {'pin': link.pairingPin}, to: plain)).$1, 426);
+      expect((await send('/aerolink/shares', auth: await token(), to: plain)).$1, 426);
+    });
+
     test('a new PIN and unpairing end the access', () async {
       final first = await token();
-      expect((await send('/aerolink/shares?auth=$first')).$1, 200);
+      expect((await send('/aerolink/shares', auth: first)).$1, 200);
       await link.setPairingPin(link.pairingPin); // Unchanged
-      expect((await send('/aerolink/shares?auth=$first')).$1, 200);
+      expect((await send('/aerolink/shares', auth: first)).$1, 200);
       await link.setPairingPin('654321');
-      expect((await send('/aerolink/shares?auth=$first')).$1, 403);
+      expect((await send('/aerolink/shares', auth: first)).$1, 403);
       final second = await token();
       link.unpairDevice('tablet');
-      expect((await send('/aerolink/shares?auth=$second')).$1, 403);
+      expect((await send('/aerolink/shares', auth: second)).$1, 403);
     });
   });
 

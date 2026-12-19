@@ -41,6 +41,12 @@ class AeroLinkDevice {
   bool isOnline;
   String? authToken;
 
+  /// Port of the encrypted server. Null for versions before it existed.
+  int? securePort;
+
+  /// SHA-256 of the certificate the device showed when the two were paired.
+  String? certificate;
+
   AeroLinkDevice({
     required this.deviceId,
     required this.deviceName,
@@ -50,6 +56,8 @@ class AeroLinkDevice {
     required this.lastSeen,
     this.isOnline = true,
     this.authToken,
+    this.securePort,
+    this.certificate,
   });
 
   bool get isPaired => authToken != null && authToken!.isNotEmpty;
@@ -63,6 +71,8 @@ class AeroLinkDevice {
     DateTime? lastSeen,
     bool? isOnline,
     String? authToken,
+    int? securePort,
+    String? certificate,
   }) {
     return AeroLinkDevice(
       deviceId: deviceId ?? this.deviceId,
@@ -73,6 +83,8 @@ class AeroLinkDevice {
       lastSeen: lastSeen ?? this.lastSeen,
       isOnline: isOnline ?? this.isOnline,
       authToken: authToken ?? this.authToken,
+      securePort: securePort ?? this.securePort,
+      certificate: certificate ?? this.certificate,
     );
   }
 
@@ -97,6 +109,8 @@ class AeroLinkDevice {
         'lastSeen': lastSeen.toIso8601String(),
         'isOnline': isOnline,
         'authToken': authToken,
+        'securePort': ?securePort,
+        'certificate': ?certificate,
       };
 
   factory AeroLinkDevice.fromJson(Map<String, dynamic> json) => AeroLinkDevice(
@@ -108,5 +122,7 @@ class AeroLinkDevice {
         lastSeen: DateTime.tryParse(json['lastSeen'] as String? ?? '') ?? DateTime.now(),
         isOnline: (json['isOnline'] as bool?) ?? true,
         authToken: json['authToken'] as String?,
+        securePort: json['securePort'] as int?,
+        certificate: json['certificate'] as String?,
       );
 }

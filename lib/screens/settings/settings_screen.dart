@@ -1024,8 +1024,8 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
       builder: (ctx) => AeroDialog(
         title: const Text('Upload Log to a Public Page?'),
         content: const Text(
-          'The log contains names of your files and folders and addresses in your network. '
-          'It goes to dpaste.org for 30 days, where anyone with the link can read it.',
+          'The log contains names of your files and folders. Network addresses are shortened, and '
+          'passwords are left out. It goes to dpaste.org for 30 days, where anyone with the link can read it.',
         ),
         actions: [
           AeroDialogAction(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),

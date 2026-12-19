@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:mime/mime.dart';
@@ -11,6 +12,8 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/aerolink_models.dart';
 import '../log_service.dart';
+import '../vfs/byte_range.dart';
+import 'aerolink_identity.dart';
 
 class AeroLinkService {
   static final AeroLinkService instance = AeroLinkService._();
@@ -18,6 +21,10 @@ class AeroLinkService {
 
   static const int discoveryPort = 52830;
   static const int defaultServerPort = 52831;
+
+  /// The encrypted server. The one on [defaultServerPort] only answers pings, so that devices can
+  /// find each other and older versions are told to update.
+  static const int securePort = 52832;
 
   late SharedPreferences _prefs;
   bool _isInitialized = false;
@@ -28,6 +35,13 @@ class AeroLinkService {
   final List<AeroLinkShare> _sharedFolders = [];
   final Map<String, String> _pairedClients = {}; // clientDeviceId -> token
   final Map<String, String> _remoteAuthTokens = {}; // remoteDeviceId -> token
+  final Map<String, String> _remoteCertificates = {}; // remoteDeviceId -> certificate SHA-256
+
+  AeroLinkIdentity? _identity;
+  String _certificateFingerprint = '';
+
+  /// SHA-256 of the certificate this device's server shows.
+  String get certificateFingerprint => _certificateFingerprint;
 
   final ValueNotifier<bool> isSharingActive = ValueNotifier<bool>(false);
   final ValueNotifier<List<AeroLinkDevice>> nearbyDevices = ValueNotifier<List<AeroLinkDevice>>([]);
@@ -35,6 +49,7 @@ class AeroLinkService {
   final ValueNotifier<int> scanSecondsRemaining = ValueNotifier<int>(0);
 
   HttpServer? _server;
+  HttpServer? _plainServer;
   RawDatagramSocket? _discoverySocket;
   Timer? _beaconTimer;
   Timer? _watchdogTimer;
@@ -120,6 +135,16 @@ class AeroLinkService {
       } catch (_) {}
     }
 
+    final certsJson = _prefs.getString('aerolink_remote_certs_json') ?? '';
+    if (certsJson.isNotEmpty) {
+      try {
+        final map = (jsonDecode(certsJson) as Map<String, dynamic>?) ?? {};
+        _remoteCertificates.addAll(map.map((k, v) => MapEntry(k, v.toString())));
+      } catch (_) {}
+    }
+    await _loadIdentity();
+    await _dropUnencryptedPairings();
+
     // 6. Restore Known Devices (Persisted so they never disappear)
     final knownJson = _prefs.getString('aerolink_known_devices_json') ?? '';
     if (knownJson.isNotEmpty) {
@@ -129,6 +154,7 @@ class AeroLinkService {
           final dev = AeroLinkDevice.fromJson(item as Map<String, dynamic>);
           dev.isOnline = false; // Initially marked offline until ping/beacon verifies
           dev.authToken = _remoteAuthTokens[dev.deviceId];
+          dev.certificate = _remoteCertificates[dev.deviceId];
           return dev;
         }).toList();
         nearbyDevices.value = devices;
@@ -139,6 +165,51 @@ class AeroLinkService {
 
     // Start background receiver for peer discovery
     await _startDiscoveryListener();
+  }
+
+  Future<void> _loadIdentity() async {
+    try {
+      final saved = _prefs.getString('aerolink_identity_json') ?? '';
+      _identity = saved.isEmpty ? null : AeroLinkIdentity.fromJson(jsonDecode(saved) as Map<String, dynamic>);
+      if (_identity == null) {
+        _identity = await AeroLinkIdentity.create();
+        await _prefs.setString('aerolink_identity_json', jsonEncode(_identity!.toJson()));
+      }
+      _certificateFingerprint = _identity!.fingerprint;
+    } catch (e, st) {
+      LogService.instance.error('AEROLINK', 'Could not create the AeroLink certificate: $e', e, st);
+    }
+  }
+
+  /// Pairings made before AeroLink was encrypted: their tokens were sent openly, so they end.
+  Future<void> _dropUnencryptedPairings() async {
+    if (_prefs.getBool('aerolink_encrypted_pairings') == true) return;
+    _pairedClients.clear();
+    await _savePairedClients();
+    _remoteAuthTokens.removeWhere((id, _) => !_remoteCertificates.containsKey(id));
+    await _prefs.setString('aerolink_remote_tokens_json', jsonEncode(_remoteAuthTokens));
+    await _prefs.setBool('aerolink_encrypted_pairings', true);
+  }
+
+  /// What a device sends instead of the PIN. It also names the certificate the device saw, so a
+  /// device in between that shows its own certificate is noticed.
+  static String pairProof(String pin, String certificate, String clientDeviceId) =>
+      _hmac(pin, 'aerolink-pair|$certificate|$clientDeviceId');
+
+  /// The answer that shows the device that was paired with also knows the PIN.
+  static String pairConfirmation(String pin, String certificate, String token) =>
+      _hmac(pin, 'aerolink-confirm|$certificate|$token');
+
+  static String _hmac(String key, String message) =>
+      Hmac(sha256, utf8.encode(key)).convert(utf8.encode(message)).toString();
+
+  static bool _sameText(String a, String b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
   }
 
   // --- Configuration ---
@@ -222,7 +293,11 @@ class AeroLinkService {
     await init();
 
     try {
-      _server = await HttpServer.bind(InternetAddress.anyIPv4, defaultServerPort);
+      final identity = _identity;
+      if (identity == null) throw StateError('No AeroLink certificate');
+      _plainServer = await HttpServer.bind(InternetAddress.anyIPv4, defaultServerPort);
+      _plainServer!.listen(handlePlainRequest);
+      _server = await HttpServer.bindSecure(InternetAddress.anyIPv4, securePort, identity.context);
       _server!.listen(handleHttpRequest);
       isSharingActive.value = true;
 
@@ -232,6 +307,10 @@ class AeroLinkService {
       return true;
     } catch (e, st) {
       LogService.instance.error('AEROLINK', 'Failed to start AeroLink server: $e', e, st);
+      await _plainServer?.close(force: true);
+      _plainServer = null;
+      await _server?.close(force: true);
+      _server = null;
       isSharingActive.value = false;
       return false;
     }
@@ -244,6 +323,8 @@ class AeroLinkService {
     _beaconTimer?.cancel();
     _beaconTimer = null;
 
+    await _plainServer?.close(force: true);
+    _plainServer = null;
     if (_server != null) {
       await _server!.close(force: true);
       _server = null;
@@ -291,6 +372,34 @@ class AeroLinkService {
     }
   }
 
+  Map<String, Object> get _pingInfo => {
+        'status': 'ok',
+        'deviceId': _deviceId,
+        'deviceName': _deviceName,
+        'sharesCount': _sharedFolders.length,
+        'version': '3.0.0',
+        'securePort': securePort,
+      };
+
+  /// The unencrypted port: only for finding devices.
+  @visibleForTesting
+  Future<void> handlePlainRequest(HttpRequest request) async {
+    final res = request.response;
+    try {
+      res.headers.contentType = ContentType.json;
+      if (request.uri.path == '/aerolink/ping') {
+        res.write(jsonEncode(_pingInfo));
+      } else {
+        res.statusCode = HttpStatus.upgradeRequired;
+        res.write(jsonEncode({
+          'success': false,
+          'error': 'Update AeroFiles on this device. AeroLink now encrypts everything it sends.',
+        }));
+      }
+      await res.close();
+    } catch (_) {}
+  }
+
   @visibleForTesting
   Future<void> handleHttpRequest(HttpRequest request) async {
     final path = request.uri.path;
@@ -309,13 +418,7 @@ class AeroLinkService {
       // 1. Ping endpoint
       if (path == '/aerolink/ping') {
         res.headers.contentType = ContentType.json;
-        res.write(jsonEncode({
-          'status': 'ok',
-          'deviceId': _deviceId,
-          'deviceName': _deviceName,
-          'sharesCount': _sharedFolders.length,
-          'version': '2.0.0',
-        }));
+        res.write(jsonEncode(_pingInfo));
         await res.close();
         return;
       }
@@ -324,7 +427,7 @@ class AeroLinkService {
       if (path == '/aerolink/pair' && request.method == 'POST') {
         final bodyStr = await utf8.decodeStream(request);
         final data = jsonDecode(bodyStr) as Map<String, dynamic>;
-        final pin = (data['pin'] as String?)?.trim() ?? '';
+        final proof = (data['proof'] as String?) ?? '';
         final clientDeviceId = (data['clientDeviceId'] as String?) ?? '';
         final clientDeviceName = (data['clientDeviceName'] as String?) ?? 'Remote Device';
 
@@ -337,7 +440,9 @@ class AeroLinkService {
           return;
         }
 
-        if (pin == _pairingPin) {
+        if (clientDeviceId.isNotEmpty &&
+            _certificateFingerprint.isNotEmpty &&
+            _sameText(proof, pairProof(_pairingPin, _certificateFingerprint, clientDeviceId))) {
           _wrongPins = 0;
           final token = _generateUuid();
           _pairedClients[clientDeviceId] = token;
@@ -345,7 +450,11 @@ class AeroLinkService {
           LogService.instance.info('AEROLINK', 'Successfully paired client: $clientDeviceName ($clientDeviceId)');
 
           res.headers.contentType = ContentType.json;
-          res.write(jsonEncode({'success': true, 'token': token}));
+          res.write(jsonEncode({
+            'success': true,
+            'token': token,
+            'confirm': pairConfirmation(_pairingPin, _certificateFingerprint, token),
+          }));
           await res.close();
           return;
         } else {
@@ -364,7 +473,8 @@ class AeroLinkService {
       }
 
       // 3. Security / Auth Verification for all resource endpoints
-      final authHeader = request.headers.value('X-Aero-Auth') ?? request.uri.queryParameters['auth'] ?? '';
+      // Only in a header: addresses end up in logs and players
+      final authHeader = request.headers.value('X-Aero-Auth') ?? '';
       if (!_isAuthorizedToken(authHeader)) {
         res.statusCode = HttpStatus.forbidden;
         res.headers.contentType = ContentType.json;
@@ -411,10 +521,12 @@ class AeroLinkService {
         final shareId = request.uri.queryParameters['shareId'] ?? '';
         final subpath = request.uri.queryParameters['subpath'] ?? '';
 
-        final share = _sharedFolders.firstWhere(
-          (s) => s.id == shareId || s.name == shareId,
-          orElse: () => throw Exception('Share not found'),
-        );
+        final share = _shareCalled(shareId);
+        if (share == null) {
+          res.statusCode = HttpStatus.notFound;
+          await res.close();
+          return;
+        }
 
         final isFile = share.isFile || File(share.localPath).existsSync();
         if (isFile) {
@@ -457,10 +569,12 @@ class AeroLinkService {
         final shareId = request.uri.queryParameters['shareId'] ?? '';
         final relPath = request.uri.queryParameters['path'] ?? '';
 
-        final share = _sharedFolders.firstWhere(
-          (s) => s.id == shareId || s.name == shareId,
-          orElse: () => throw Exception('Share not found'),
-        );
+        final share = _shareCalled(shareId);
+        if (share == null) {
+          res.statusCode = HttpStatus.notFound;
+          await res.close();
+          return;
+        }
 
         final realPath = await _resolveInShare(share, relPath);
         final targetFile = File(realPath ?? '');
@@ -478,20 +592,19 @@ class AeroLinkService {
         res.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
         res.headers.set(HttpHeaders.contentTypeHeader, mimeType);
 
-        if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
-          // Parse Range: bytes=start-end
-          final parts = rangeHeader.substring(6).split('-');
-          final start = int.tryParse(parts[0]) ?? 0;
-          final end = (parts.length > 1 && parts[1].isNotEmpty)
-              ? (int.tryParse(parts[1]) ?? fileLength - 1)
-              : fileLength - 1;
-
-          final rangeLength = end - start + 1;
+        final range = ByteRange.parse(rangeHeader, fileLength);
+        if (range != null && range.isUnsatisfiable) {
+          res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+          res.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$fileLength');
+          await res.close();
+          return;
+        }
+        if (range != null) {
           res.statusCode = HttpStatus.partialContent;
-          res.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/$fileLength');
-          res.headers.contentLength = rangeLength;
+          res.headers.set(HttpHeaders.contentRangeHeader, 'bytes ${range.start}-${range.end}/$fileLength');
+          res.headers.contentLength = range.length;
 
-          final stream = targetFile.openRead(start, end + 1);
+          final stream = targetFile.openRead(range.start, range.end + 1);
           await res.addStream(stream);
           await res.close();
         } else {
@@ -509,7 +622,12 @@ class AeroLinkService {
         final shareId = request.uri.queryParameters['shareId'] ?? '';
         final relPath = request.uri.queryParameters['path'] ?? '';
 
-        final share = _sharedFolders.firstWhere((s) => s.id == shareId || s.name == shareId);
+        final share = _shareCalled(shareId);
+        if (share == null) {
+          res.statusCode = HttpStatus.notFound;
+          await res.close();
+          return;
+        }
         final realPath = await _resolveInShare(share, relPath);
         final targetFile = File(realPath ?? '');
         if (realPath == null || !targetFile.existsSync()) {
@@ -519,7 +637,7 @@ class AeroLinkService {
         }
 
         final name = p.basename(targetFile.path);
-        res.headers.set('Content-Disposition', 'attachment; filename="$name"');
+        res.headers.set('Content-Disposition', contentDisposition(name));
         res.headers.contentLength = await targetFile.length();
         await res.addStream(targetFile.openRead());
         await res.close();
@@ -537,9 +655,20 @@ class AeroLinkService {
     }
   }
 
+  AeroLinkShare? _shareCalled(String idOrName) =>
+      _sharedFolders.where((s) => s.id == idOrName).firstOrNull ??
+      _sharedFolders.where((s) => s.name == idOrName).firstOrNull;
+
+  /// Keeps names with quotes or letters outside of ASCII intact.
+  @visibleForTesting
+  static String contentDisposition(String name) {
+    final plain = name.replaceAll(RegExp(r'[^\x20-\x7E]|["\\]'), '_');
+    return 'attachment; filename="$plain"; filename*=UTF-8\'\'${Uri.encodeComponent(name)}';
+  }
+
   bool _isAuthorizedToken(String token) {
     if (token.isEmpty) return false;
-    return _pairedClients.values.contains(token);
+    return _pairedClients.values.any((t) => _sameText(t, token));
   }
 
   // --- UDP Discovery & Presence Engine ---
@@ -600,6 +729,7 @@ class AeroLinkService {
         'deviceName': _deviceName,
         'ip': ip,
         'port': defaultServerPort,
+        'securePort': securePort,
         'sharesCount': isBye ? 0 : _sharedFolders.length,
         'isOnline': !isBye,
         'timestamp': DateTime.now().millisecondsSinceEpoch,
@@ -716,6 +846,7 @@ class AeroLinkService {
         device.isOnline = true;
         device.lastSeen = DateTime.now();
         device.sharesCount = (json['sharesCount'] as int?) ?? device.sharesCount;
+        device.securePort = json['securePort'] as int?;
         final devName = json['deviceName'] as String? ?? '';
         if (devName.isNotEmpty) device.deviceName = devName;
         nearbyDevices.value = List<AeroLinkDevice>.from(nearbyDevices.value);
@@ -775,6 +906,7 @@ class AeroLinkService {
             deviceName: remoteName,
             ip: hostIp,
             port: defaultServerPort,
+            securePort: json['securePort'] as int?,
             sharesCount: count,
             isOnline: true,
           );
@@ -789,6 +921,7 @@ class AeroLinkService {
     required String deviceName,
     required String ip,
     required int port,
+    int? securePort,
     required int sharesCount,
     required bool isOnline,
   }) {
@@ -801,10 +934,12 @@ class AeroLinkService {
       existing.deviceName = deviceName;
       existing.ip = ip;
       existing.port = port;
+      existing.securePort = securePort ?? existing.securePort;
       existing.sharesCount = sharesCount;
       existing.lastSeen = DateTime.now();
       existing.isOnline = isOnline;
       existing.authToken = _remoteAuthTokens[deviceId];
+      existing.certificate = _remoteCertificates[deviceId];
     } else {
       currentList.add(
         AeroLinkDevice(
@@ -816,6 +951,8 @@ class AeroLinkService {
           lastSeen: DateTime.now(),
           isOnline: isOnline,
           authToken: _remoteAuthTokens[deviceId],
+          securePort: securePort,
+          certificate: _remoteCertificates[deviceId],
         ),
       );
     }
@@ -858,6 +995,7 @@ class AeroLinkService {
         'deviceName': _deviceName,
         'ip': ip,
         'port': defaultServerPort,
+        'securePort': securePort,
         'sharesCount': _sharedFolders.length,
         'isOnline': true,
         'timestamp': DateTime.now().millisecondsSinceEpoch,
@@ -891,6 +1029,7 @@ class AeroLinkService {
       final name = json['deviceName'] as String? ?? 'AeroFiles Device';
       final ip = (json['ip'] as String?)?.isNotEmpty == true ? json['ip'] : datagram.address.address;
       final port = (json['port'] as int?) ?? defaultServerPort;
+      final secure = json['securePort'] as int?;
       final sharesCount = (json['sharesCount'] as int?) ?? 0;
       final isOnline = (json['isOnline'] as bool?) ?? true;
 
@@ -899,6 +1038,7 @@ class AeroLinkService {
         deviceName: name,
         ip: ip,
         port: port,
+        securePort: secure,
         sharesCount: sharesCount,
         isOnline: isOnline,
       );
@@ -928,64 +1068,88 @@ class AeroLinkService {
 
   /// Returns null if it worked, otherwise what went wrong.
   Future<String?> pairWithDevice(AeroLinkDevice device, String pin) async {
+    if (device.securePort == null) await pingDevice(device);
+    final port = device.securePort;
+    if (port == null) {
+      return 'Update AeroFiles on ${device.deviceName}. AeroLink now encrypts everything it sends, and older '
+          'versions do not.';
+    }
+    String? seen;
+    final client = HttpClient(context: SecurityContext(withTrustedRoots: false))
+      ..connectionTimeout = const Duration(seconds: 4)
+      // Any certificate here: the PIN proves which one belongs to the device
+      ..badCertificateCallback = (certificate, _, _) {
+        seen = AeroLinkIdentity.fingerprintOf(certificate);
+        return true;
+      };
     try {
-      final client = HttpClient();
-      client.connectionTimeout = const Duration(seconds: 4);
-
-      final req = await client.postUrl(Uri.parse('http://${device.ip}:${device.port}/aerolink/pair'));
+      final req = await client.postUrl(Uri.parse('https://${device.ip}:$port/aerolink/pair'));
+      final certificate = seen;
+      if (certificate == null) throw const TlsException('No certificate');
       req.headers.contentType = ContentType.json;
       req.write(jsonEncode({
-        'pin': pin.trim(),
+        'proof': pairProof(pin.trim(), certificate, _deviceId),
         'clientDeviceId': _deviceId,
         'clientDeviceName': _deviceName,
       }));
 
       final res = await req.close();
+      final body = await utf8.decodeStream(res);
       if (res.statusCode == 200) {
-        final body = await utf8.decodeStream(res);
         final json = jsonDecode(body) as Map<String, dynamic>;
         final token = json['token'] as String? ?? '';
-        if (token.isNotEmpty) {
-          _remoteAuthTokens[device.deviceId] = token;
-          await _prefs.setString('aerolink_remote_tokens_json', jsonEncode(_remoteAuthTokens));
-          device.authToken = token;
-
-          final list = List<AeroLinkDevice>.from(nearbyDevices.value);
-          nearbyDevices.value = list;
-          _saveKnownDevices();
-          client.close();
-          return null;
+        final confirm = json['confirm'] as String? ?? '';
+        if (token.isEmpty || !_sameText(confirm, pairConfirmation(pin.trim(), certificate, token))) {
+          LogService.instance.warn('AEROLINK', 'Pairing refused: ${device.deviceName} could not prove it knows the PIN');
+          return 'This is not the device it claims to be. Pairing was stopped.';
         }
+        _remoteAuthTokens[device.deviceId] = token;
+        _remoteCertificates[device.deviceId] = certificate;
+        await _prefs.setString('aerolink_remote_tokens_json', jsonEncode(_remoteAuthTokens));
+        await _prefs.setString('aerolink_remote_certs_json', jsonEncode(_remoteCertificates));
+        device.authToken = token;
+        device.certificate = certificate;
+        nearbyDevices.value = List<AeroLinkDevice>.from(nearbyDevices.value);
+        _saveKnownDevices();
+        return null;
       }
       if (res.statusCode == HttpStatus.tooManyRequests) {
-        final json = jsonDecode(await utf8.decodeStream(res)) as Map<String, dynamic>;
+        final json = jsonDecode(body) as Map<String, dynamic>;
         final minutes = (((json['waitSeconds'] as num?) ?? 60) / 60).ceil();
-        client.close();
         return 'Too many wrong PINs. Try again in $minutes min.';
       }
-      client.close();
       return res.statusCode == HttpStatus.unauthorized ? 'Wrong PIN' : 'Pairing failed (error ${res.statusCode})';
     } catch (e) {
       LogService.instance.warn('AEROLINK', 'Pairing failed: $e');
       return 'Could not reach ${device.deviceName}. Check the Wi-Fi connection.';
+    } finally {
+      client.close(force: true);
     }
   }
 
-  void unpairDevice(String deviceId) {
+  void _forgetRemote(String deviceId) {
     _remoteAuthTokens.remove(deviceId);
+    _remoteCertificates.remove(deviceId);
     _prefs.setString('aerolink_remote_tokens_json', jsonEncode(_remoteAuthTokens));
+    _prefs.setString('aerolink_remote_certs_json', jsonEncode(_remoteCertificates));
+  }
+
+  void unpairDevice(String deviceId) {
+    _forgetRemote(deviceId);
     // And the other way round: it may no longer open what this phone shares
     if (_pairedClients.remove(deviceId) != null) _savePairedClients();
     final list = List<AeroLinkDevice>.from(nearbyDevices.value);
     final dev = list.where((d) => d.deviceId == deviceId).firstOrNull;
-    if (dev != null) dev.authToken = null;
+    if (dev != null) {
+      dev.authToken = null;
+      dev.certificate = null;
+    }
     nearbyDevices.value = list;
     _saveKnownDevices();
   }
 
   void forgetDevice(String deviceId) {
-    _remoteAuthTokens.remove(deviceId);
-    _prefs.setString('aerolink_remote_tokens_json', jsonEncode(_remoteAuthTokens));
+    _forgetRemote(deviceId);
     // And the other way round: it may no longer open what this phone shares
     if (_pairedClients.remove(deviceId) != null) _savePairedClients();
     final list = List<AeroLinkDevice>.from(nearbyDevices.value);
@@ -1033,5 +1197,6 @@ class AeroLinkService {
     _watchdogTimer?.cancel();
     _discoverySocket?.close();
     _server?.close(force: true);
+    _plainServer?.close(force: true);
   }
 }

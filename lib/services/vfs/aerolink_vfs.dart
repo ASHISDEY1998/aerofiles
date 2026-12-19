@@ -3,6 +3,8 @@ import 'dart:io';
 import '../../models/aerolink_models.dart';
 import '../../models/vfs_node.dart';
 import '../log_service.dart';
+import '../network/aerolink_identity.dart';
+import 'loopback_secret.dart';
 import 'transfer_cursor.dart';
 import 'folder_error.dart';
 import 'vfs_provider.dart';
@@ -18,6 +20,43 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
     required this.device,
     required this.authToken,
   });
+
+  HttpServer? _bridge;
+  final _bridgeSecret = LoopbackSecret();
+
+  /// A request to the device over its encrypted connection. Only the certificate it showed when
+  /// the two were paired is accepted.
+  Future<HttpClientResponse> _get(
+    HttpClient client,
+    String endpoint,
+    Map<String, String> query, {
+    String? range,
+  }) async {
+    final port = device.securePort;
+    final certificate = device.certificate;
+    if (port == null) {
+      throw FolderException('Update AeroFiles on ${device.deviceName}. AeroLink now encrypts everything it sends.');
+    }
+    if (certificate == null) {
+      throw FolderException('Pair with ${device.deviceName} again. AeroLink now encrypts everything it sends.');
+    }
+    client.badCertificateCallback = (c, _, _) => AeroLinkIdentity.fingerprintOf(c) == certificate;
+    final request = await client.getUrl(
+      Uri(scheme: 'https', host: device.ip, port: port, path: '/aerolink/$endpoint', queryParameters: query),
+    );
+    request.headers.set('X-Aero-Auth', authToken);
+    if (range != null) request.headers.set(HttpHeaders.rangeHeader, range);
+    return request.close();
+  }
+
+  static HttpClient _client(Duration timeout) =>
+      HttpClient(context: SecurityContext(withTrustedRoots: false))..connectionTimeout = timeout;
+
+  (String, String) _shareAndPath(String path) {
+    final segments = path.split('/').where((s) => s.isNotEmpty).toList();
+    final shareName = segments.first;
+    return (_shareNameToId[shareName] ?? shareName, segments.skip(1).join('/'));
+  }
 
   @override
   String get providerId => 'aerolink_${device.deviceId}';
@@ -35,12 +74,8 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
     // 1. Root Level: List all shared folders exposed by this device
     if (cleanPath == '/' || cleanPath.isEmpty) {
       try {
-        final client = HttpClient();
-        client.connectionTimeout = const Duration(seconds: 4);
-
-        final url = Uri.parse('http://${device.ip}:${device.port}/aerolink/shares?auth=$authToken');
-        final req = await client.getUrl(url);
-        final res = await req.close();
+        final client = _client(const Duration(seconds: 4));
+        final res = await _get(client, 'shares', const {});
 
         if (res.statusCode == 200) {
           final body = await utf8.decodeStream(res);
@@ -98,14 +133,8 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
 
       final subpath = segments.length > 1 ? segments.sublist(1).join('/') : '';
 
-      final client = HttpClient();
-      client.connectionTimeout = const Duration(seconds: 5);
-
-      final uri = Uri.parse(
-        'http://${device.ip}:${device.port}/aerolink/browse?shareId=${Uri.encodeComponent(shareId)}&subpath=${Uri.encodeComponent(subpath)}&auth=$authToken',
-      );
-      final req = await client.getUrl(uri);
-      final res = await req.close();
+      final client = _client(const Duration(seconds: 5));
+      final res = await _get(client, 'browse', {'shareId': shareId, 'subpath': subpath});
 
       if (res.statusCode == 200) {
         final body = await utf8.decodeStream(res);
@@ -148,21 +177,60 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
         _ => '${device.deviceName} answered with error $status.',
       });
 
+  /// The player gets an address on this phone: it cannot check the device's certificate, and the
+  /// token must not end up in an address.
   @override
   Future<String> getPlaybackUri(String path) async {
-    // Converts VfsNode path (e.g. /Movies/action/clip.mp4) into authenticated streaming HTTP URL
-    final segments = path.split('/').where((s) => s.isNotEmpty).toList();
-    if (segments.isEmpty) return '';
+    if (path.split('/').where((s) => s.isNotEmpty).isEmpty) return '';
+    final (shareId, relPath) = _shareAndPath(path);
+    _bridge ??= await HttpServer.bind(InternetAddress.loopbackIPv4, 0)
+      ..listen(_relay);
+    return Uri(
+      scheme: 'http',
+      host: '127.0.0.1',
+      port: _bridge!.port,
+      path: '/${_bridgeSecret.value}/aerolink/stream',
+      queryParameters: {'shareId': shareId, 'path': relPath},
+    ).toString();
+  }
 
-    final shareName = segments.first;
-    final shareId = _shareNameToId[shareName] ?? shareName;
-    final relPath = segments.length > 1 ? segments.sublist(1).join('/') : '';
+  Future<void> _relay(HttpRequest request) async {
+    if (!await _bridgeSecret.admit(request)) return;
+    final response = request.response;
+    final client = _client(const Duration(seconds: 5));
+    try {
+      final upstream = await _get(
+        client,
+        'stream',
+        {'shareId': request.uri.queryParameters['shareId'] ?? '', 'path': request.uri.queryParameters['path'] ?? ''},
+        range: request.headers.value(HttpHeaders.rangeHeader),
+      );
+      response.statusCode = upstream.statusCode;
+      for (final name in [
+        HttpHeaders.contentTypeHeader,
+        HttpHeaders.contentRangeHeader,
+        HttpHeaders.acceptRangesHeader,
+      ]) {
+        final value = upstream.headers.value(name);
+        if (value != null) response.headers.set(name, value);
+      }
+      if (upstream.contentLength >= 0) response.contentLength = upstream.contentLength;
+      await response.addStream(upstream);
+    } catch (e) {
+      LogService.instance.warn('AEROLINK_VFS', 'Streaming from ${device.deviceName} stopped: $e');
+      try {
+        response.statusCode = HttpStatus.badGateway;
+      } catch (_) {} // Headers were already sent
+    } finally {
+      client.close(force: true);
+      await response.close().catchError((_) => response);
+    }
+  }
 
-    final streamUrl =
-        'http://${device.ip}:${device.port}/aerolink/stream?shareId=${Uri.encodeComponent(shareId)}&path=${Uri.encodeComponent(relPath)}&auth=$authToken';
-
-    LogService.instance.info('AEROLINK_VFS', 'Generated zero-download stream URL: $streamUrl');
-    return streamUrl;
+  /// Stops the address the player was given.
+  void closeBridge() {
+    _bridge?.close(force: true);
+    _bridge = null;
   }
 
   /// Not needed: [readToLocalFile] already compares what arrived with the size the device reports.
@@ -177,11 +245,11 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
     bool Function()? isCanceled,
   }) async {
     lastTransferError = null;
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    final client = _client(const Duration(seconds: 5));
     RandomAccessFile? sink;
     try {
-      final request = await client.getUrl(Uri.parse(await getPlaybackUri(remotePath)));
-      final response = await request.close();
+      final (shareId, relPath) = _shareAndPath(remotePath);
+      final response = await _get(client, 'stream', {'shareId': shareId, 'path': relPath});
       if (response.statusCode != HttpStatus.ok) {
         throw HttpException('${device.deviceName} answered with HTTP ${response.statusCode}');
       }

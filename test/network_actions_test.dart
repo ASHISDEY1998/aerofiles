@@ -6,6 +6,7 @@ import 'package:aerofiles/models/network_connection.dart';
 import 'package:aerofiles/models/vfs_node.dart';
 import 'package:aerofiles/screens/local/directory_browser_screen.dart';
 import 'package:aerofiles/services/archive_service.dart';
+import 'package:aerofiles/services/network/aerolink_identity.dart';
 import 'package:aerofiles/services/settings_service.dart';
 import 'package:aerofiles/services/transfer_manager_service.dart';
 import 'package:aerofiles/services/vfs/aerolink_vfs.dart';
@@ -91,18 +92,24 @@ class _FakeNas extends SmbVfs {
   }
 }
 
-AeroLinkVfs _aeroLink(int port) => AeroLinkVfs(
+late AeroLinkIdentity _tablet;
+
+AeroLinkVfs _aeroLink(int port, {String? certificate}) => AeroLinkVfs(
       device: AeroLinkDevice(
         deviceId: 'd',
         deviceName: 'Tablet',
         ip: '127.0.0.1',
-        port: port,
+        port: 1,
+        securePort: port,
+        certificate: certificate ?? _tablet.fingerprint,
         lastSeen: DateTime(2026),
       ),
       authToken: 't',
     );
 
 void main() {
+  setUpAll(() async => _tablet = await AeroLinkIdentity.create());
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await SettingsService.instance.init();
@@ -217,6 +224,14 @@ void main() {
       return server;
     }
 
+    /// An AeroLink device: only reachable encrypted.
+    Future<HttpServer> serveTablet(void Function(HttpRequest request) handler) async {
+      final server = await HttpServer.bindSecure('127.0.0.1', 0, _tablet.context);
+      addTearDown(() => server.close(force: true));
+      server.listen(handler);
+      return server;
+    }
+
     test('a network folder is copied with its subfolders, never outside the target', () async {
       final nas = _FakeNas({
         'share/trip': [
@@ -241,9 +256,11 @@ void main() {
     });
 
     test('AeroLink files can be copied to the phone', () async {
-      final server = await serve((request) async {
+      final server = await serveTablet((request) async {
         expect(request.uri.path, '/aerolink/stream');
         expect(request.uri.queryParameters['path'], 'sub/clip 1.mp4');
+        expect(request.uri.queryParameters.containsKey('auth'), isFalse);
+        expect(request.headers.value('X-Aero-Auth'), 't');
         request.response.contentLength = 4;
         request.response.write('data');
         await request.response.close();
@@ -254,7 +271,7 @@ void main() {
     });
 
     test('an AeroLink copy that breaks off or is refused is not reported as done', () async {
-      final broken = await ServerSocket.bind('127.0.0.1', 0);
+      final broken = await SecureServerSocket.bind('127.0.0.1', 0, _tablet.context);
       addTearDown(broken.close);
       broken.listen((socket) {
         socket.listen((_) async {
@@ -263,7 +280,7 @@ void main() {
           socket.destroy();
         }, onError: (_) {});
       });
-      final refused = await serve((request) async {
+      final refused = await serveTablet((request) async {
         request.response.statusCode = HttpStatus.notFound;
         await request.response.close();
       });
@@ -272,6 +289,35 @@ void main() {
         expect(await vfs.readToLocalFile('/Movies/x.mp4', File(p.join(temp.path, 'x.mp4'))), isFalse);
         expect(vfs.lastTransferError, isNotNull);
       }
+    });
+
+    test('AeroLink only talks to the device it was paired with, and players get no token', () async {
+      final server = await serveTablet((request) async {
+        request.response.statusCode = request.headers.value(HttpHeaders.rangeHeader) == 'bytes=2-' ? 206 : 200;
+        request.response.write(request.headers.value(HttpHeaders.rangeHeader) == 'bytes=2-' ? 'ta' : 'data');
+        await request.response.close();
+      });
+      final impostor = _aeroLink(server.port, certificate: 'not the tablet');
+      expect(await impostor.readToLocalFile('/Movies/x.mp4', File(p.join(temp.path, 'x.mp4'))), isFalse);
+
+      final vfs = _aeroLink(server.port);
+      final address = await vfs.getPlaybackUri('/Movies/x.mp4');
+      addTearDown(vfs.closeBridge);
+      expect(address, startsWith('http://127.0.0.1:'));
+      expect(address, isNot(contains('auth')));
+      final client = HttpClient();
+      addTearDown(client.close);
+      Future<(int, String)> get(String url, {String? range}) async {
+        final request = await client.getUrl(Uri.parse(url));
+        if (range != null) request.headers.set(HttpHeaders.rangeHeader, range);
+        final response = await request.close();
+        return (response.statusCode, await utf8.decodeStream(response));
+      }
+
+      expect(await get(address), (200, 'data'));
+      expect(await get(address, range: 'bytes=2-'), (206, 'ta'));
+      final withoutSecret = Uri.parse(address).replace(path: '/aerolink/stream').toString();
+      expect((await get(withoutSecret)).$1, 403);
     });
 
     test('unpacking to a network drive uploads the files, and says so when that fails', () async {

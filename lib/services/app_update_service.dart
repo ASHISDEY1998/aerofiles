@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
@@ -19,6 +20,9 @@ class AppUpdateInfo {
   final String releaseNotes;
   final String apkUrl;
   final int apkSize;
+
+  /// SHA-256 GitHub reports for the APK, in hex. Empty if it reports none.
+  final String apkSha256;
   final bool hasUpdate;
   final DateTime? publishedAt;
   final bool isPrerelease;
@@ -32,6 +36,7 @@ class AppUpdateInfo {
     required this.releaseNotes,
     required this.apkUrl,
     required this.apkSize,
+    this.apkSha256 = '',
     required this.hasUpdate,
     this.publishedAt,
     this.isPrerelease = false,
@@ -306,6 +311,7 @@ class AppUpdateService {
     final targetAbi = _detectDeviceAbi();
     String apkUrl = '';
     int apkSize = 0;
+    String apkSha256 = '';
 
     // 1. Try matching target ABI (e.g. AeroFiles-arm64-v8a.apk)
     for (final asset in assets) {
@@ -313,6 +319,7 @@ class AppUpdateService {
       if (name.toLowerCase().endsWith('.apk') && name.toLowerCase().contains(targetAbi)) {
         apkUrl = (asset['browser_download_url'] as String?) ?? '';
         apkSize = (asset['size'] as int?) ?? 0;
+        apkSha256 = sha256Of(asset);
         break;
       }
     }
@@ -325,6 +332,7 @@ class AppUpdateService {
         if (lower.endsWith('.apk') && !lower.contains('armv7') && !lower.contains('x86')) {
           apkUrl = (asset['browser_download_url'] as String?) ?? '';
           apkSize = (asset['size'] as int?) ?? 0;
+          apkSha256 = sha256Of(asset);
           break;
         }
       }
@@ -337,6 +345,7 @@ class AppUpdateService {
         if (name.toLowerCase().endsWith('.apk')) {
           apkUrl = (asset['browser_download_url'] as String?) ?? '';
           apkSize = (asset['size'] as int?) ?? 0;
+          apkSha256 = sha256Of(asset);
           break;
         }
       }
@@ -365,12 +374,34 @@ class AppUpdateService {
       releaseNotes: releaseNotes,
       apkUrl: apkUrl,
       apkSize: apkSize,
+      apkSha256: apkSha256,
       hasUpdate: hasUpdate,
       publishedAt: publishedAt,
       isPrerelease: isPrerelease,
       remoteBuildNumber: remoteBuild,
       currentBuildNumber: normalizedCurrentBuild,
     );
+  }
+
+  /// The SHA-256 in a release asset's `digest` ("sha256:..."), or empty.
+  @visibleForTesting
+  static String sha256Of(dynamic asset) {
+    final digest = (asset is Map ? asset['digest'] as String? : null) ?? '';
+    return digest.startsWith('sha256:') ? digest.substring(7).toLowerCase() : '';
+  }
+
+  /// Null if [file] is the APK the release lists, otherwise what is wrong with it.
+  static Future<String?> checkDownload(File file, AppUpdateInfo info) async {
+    final size = await file.length();
+    if (info.apkSize > 0 && size != info.apkSize) {
+      return 'The download is incomplete (${(size / 1048576).toStringAsFixed(1)} of '
+          '${(info.apkSize / 1048576).toStringAsFixed(1)} MB). Try again.';
+    }
+    if (info.apkSha256.isNotEmpty) {
+      final actual = (await sha256.bind(file.openRead()).first).toString();
+      if (actual != info.apkSha256) return 'The download is damaged. Try again.';
+    }
+    return null;
   }
 
   Future<void> installApk(File apkFile) async {
@@ -717,6 +748,13 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
 
       if (_cancelled) {
         if (await file.exists()) await file.delete();
+        return;
+      }
+
+      final problem = await AppUpdateService.checkDownload(file, widget.info);
+      if (problem != null) {
+        await file.delete().catchError((_) => file);
+        if (mounted) setState(() => _errorMessage = problem);
         return;
       }
 

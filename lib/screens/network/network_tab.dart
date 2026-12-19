@@ -290,7 +290,9 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
     } else if (conn.protocol == ProtocolType.webdav) {
       await _openWebDav(conn);
     } else if (conn.protocol == ProtocolType.sftp) {
-      final vfs = SftpVfs(conn);
+      final checked = await _checkHostKey(conn);
+      if (checked == null || !mounted) return;
+      final vfs = SftpVfs(checked);
       Navigator.push(
         context,
         CupertinoPageRoute(
@@ -333,32 +335,56 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
 
   /// Asks before a certificate is used that Android cannot verify. Null if the user declined.
   Future<NetworkConnection?> _checkCertificate(NetworkConnection conn) async {
+    final unknown = await _whileWaiting(() => TrustedCertificates.untrusted(conn.host, conn.port));
+    if (!mounted) return null;
+    // Null: opening the folder fails as well, and shows the reason
+    if (unknown == null || unknown.every(conn.trustedCertificates.contains)) return conn;
+    final code = unknown.last.substring(0, 32).toUpperCase().replaceAllMapped(RegExp('.{4}'), (m) => '${m[0]} ').trim();
+    return _askToTrust(conn, unknown, code: 'SHA-256 starts with\n$code', ssh: false);
+  }
+
+  /// Asks before an SFTP server is used whose key is not the one accepted before. Null if the user
+  /// declined.
+  Future<NetworkConnection?> _checkHostKey(NetworkConnection conn) async {
+    final key = await _whileWaiting(() => SftpVfs.hostKeyOf(conn.host, conn.port));
+    if (!mounted) return null;
+    if (key == null || conn.trustedCertificates.contains(key)) return conn;
+    return _askToTrust(conn, [key], code: 'Key fingerprint\n$key', ssh: true);
+  }
+
+  Future<T?> _whileWaiting<T>(Future<T> Function() work) async {
     showCupertinoDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => const Center(child: CupertinoActivityIndicator(radius: 16)),
     );
-    var unknown = const <String>[];
     try {
-      unknown = await TrustedCertificates.untrusted(conn.host, conn.port);
+      return await work();
     } catch (_) {
-      // Opening the folder fails as well, and shows the reason
+      return null;
+    } finally {
+      if (mounted) Navigator.pop(context);
     }
-    if (!mounted) return null;
-    Navigator.pop(context);
-    if (unknown.every(conn.trustedCertificates.contains)) return conn;
+  }
 
+  Future<NetworkConnection?> _askToTrust(
+    NetworkConnection conn,
+    List<String> ids, {
+    required String code,
+    required bool ssh,
+  }) async {
     final changed = conn.trustedCertificates.isNotEmpty;
-    final code = unknown.last.substring(0, 32).toUpperCase().replaceAllMapped(RegExp('.{4}'), (m) => '${m[0]} ').trim();
+    final what = ssh ? 'key' : 'certificate';
     final trusted = await showCupertinoDialog<bool>(
       context: context,
       builder: (ctx) => AeroDialog(
-        title: Text(changed ? 'The Certificate Has Changed' : 'Trust This Server?'),
+        title: Text(changed ? 'The Server ${ssh ? 'Key' : 'Certificate'} Has Changed' : 'Trust This Server?'),
         content: Text(
-          '${changed ? '"${conn.name}" now shows a different certificate than the one you accepted. This happens when '
-                  'it is renewed, but also if another device pretends to be your server.' : 'This phone cannot verify the certificate of "${conn.name}". That is normal for a NAS at home. '
+          '${changed ? '"${conn.name}" now shows a different $what than the one you accepted. This happens when '
+                  'it is ${ssh ? 'reinstalled' : 'renewed'}, but also if another device pretends to be your server.' : ssh ? 'This is the first time this phone connects to "${conn.name}". Check that the key matches the one '
+                  'of your server, or only continue on a network you trust.' : 'This phone cannot verify the certificate of "${conn.name}". That is normal for a NAS at home. '
                   'Only continue on a network you trust.'}'
-          '\n\nSHA-256 starts with\n$code',
+          '\n\n$code',
         ),
         actions: [
           AeroDialogAction(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -371,7 +397,7 @@ class _NetworkTabState extends State<NetworkTab> with WidgetsBindingObserver {
       ),
     );
     if (trusted != true) return null;
-    final updated = conn.trusting(unknown);
+    final updated = conn.trusting(ids);
     await SettingsService.instance.saveConnection(updated);
     return updated;
   }
