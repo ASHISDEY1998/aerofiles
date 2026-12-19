@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -5,12 +7,15 @@ import 'package:path/path.dart' as p;
 
 import '../../models/vfs_node.dart';
 import '../../services/duplicate_finder_service.dart';
+import '../../services/media/thumbnail_service.dart';
 import '../../services/recycle_bin_service.dart';
+import '../../services/vfs/local_vfs.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_dialog.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
 import '../../widgets/file_info_sheet.dart';
+import '../viewer/file_opener.dart';
 
 String _size(int bytes) {
   if (bytes >= 1 << 30) return '${(bytes / (1 << 30)).toStringAsFixed(1)} GB';
@@ -86,6 +91,24 @@ class _DuplicateFinderScreenState extends State<DuplicateFinderScreen> {
       } else {
         AeroToast.show(context, message: 'One copy always stays', tone: AeroToastTone.warning);
       }
+    });
+  }
+
+  /// Opens the file to see what it is. If it was deleted there, it leaves the list.
+  Future<void> _preview(VfsNode node) async {
+    await openSingleFile(context, node, LocalVfs(), remember: false);
+    if (!mounted || File(node.path).existsSync()) return;
+    setState(() {
+      _remove.remove(node.path);
+      _groups = [
+        for (final g in _groups!)
+          if (g.paths.where((x) => x != node.path).length > 1)
+            DuplicateGroup(
+              paths: [for (final x in g.paths) if (x != node.path) x],
+              stats: [for (final (i, x) in g.paths.indexed) if (x != node.path) g.stats[i]],
+              size: g.size,
+            ),
+      ];
     });
   }
 
@@ -192,7 +215,7 @@ class _DuplicateFinderScreenState extends State<DuplicateFinderScreen> {
                         children: [
                           Expanded(
                             child: Text(
-                              '${groups.length} files have copies. The oldest copy of each is kept.',
+                              '${groups.length} files have copies. Tap one to see it. The oldest copy of each is kept.',
                               style: TextStyle(color: secondary, fontSize: 12.5),
                             ),
                           ),
@@ -212,6 +235,7 @@ class _DuplicateFinderScreenState extends State<DuplicateFinderScreen> {
                           remove: _remove,
                           isDark: isDark,
                           onToggle: (path) => _toggle(groups[i], path),
+                          onPreview: _preview,
                         ),
                       ),
                     ),
@@ -249,8 +273,15 @@ class _GroupCard extends StatelessWidget {
   final Set<String> remove;
   final bool isDark;
   final void Function(String path) onToggle;
+  final void Function(VfsNode node) onPreview;
 
-  const _GroupCard({required this.group, required this.remove, required this.isDark, required this.onToggle});
+  const _GroupCard({
+    required this.group,
+    required this.remove,
+    required this.isDark,
+    required this.onToggle,
+    required this.onPreview,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -272,53 +303,131 @@ class _GroupCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             for (final (i, path) in group.paths.indexed)
-              InkWell(
-                onTap: () => onToggle(path),
-                onLongPress: () => showNodeInfo(context, [
-                  VfsNode(
-                    path: path,
-                    name: p.basename(path),
-                    size: group.size,
-                    isDirectory: false,
-                    modified: group.stats[i].modified,
-                  ),
-                ]),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Row(
-                    children: [
-                      Icon(
-                        remove.contains(path) ? CupertinoIcons.trash_circle_fill : CupertinoIcons.checkmark_circle_fill,
-                        color: remove.contains(path) ? AppleColors.systemRed : AppleColors.systemGreen,
-                        size: 22,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              p.dirname(path).replaceFirst(RegExp(r'^/storage/emulated/0'), 'Main Storage'),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: primary, fontSize: 13),
-                            ),
-                            Text(
-                              '${remove.contains(path) ? 'Remove' : 'Keep'} • ${date.format(group.stats[i].modified)}'
-                              '${p.basename(path) != p.basename(group.paths.first) ? ' • ${p.basename(path)}' : ''}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: secondary, fontSize: 11.5),
-                            ),
-                          ],
+              Builder(builder: (context) {
+                final node = VfsNode(
+                  path: path,
+                  name: p.basename(path),
+                  size: group.size,
+                  isDirectory: false,
+                  modified: group.stats[i].modified,
+                );
+                final removing = remove.contains(path);
+                return InkWell(
+                  key: ValueKey('dup_preview_$path'),
+                  // Tap to see the file; the button on the right picks keep or remove
+                  onTap: () => onPreview(node),
+                  onLongPress: () => showNodeInfo(context, [node]),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      children: [
+                        _Thumb(node: node, isDark: isDark),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                p.dirname(path).replaceFirst(RegExp(r'^/storage/emulated/0'), 'Main Storage'),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: primary, fontSize: 13),
+                              ),
+                              Text(
+                                '${date.format(group.stats[i].modified)}'
+                                '${p.basename(path) != p.basename(group.paths.first) ? ' • ${p.basename(path)}' : ''}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: secondary, fontSize: 11.5),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 6),
+                        CupertinoButton(
+                          key: ValueKey('dup_toggle_$path'),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          minimumSize: const Size(0, 32),
+                          color: (removing ? AppleColors.systemRed : AppleColors.systemGreen).withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(10),
+                          onPressed: () => onToggle(path),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                removing ? CupertinoIcons.trash : CupertinoIcons.checkmark_alt,
+                                size: 14,
+                                color: removing ? AppleColors.systemRed : AppleColors.systemGreen,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                removing ? 'Remove' : 'Keep',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: removing ? AppleColors.systemRed : AppleColors.systemGreen,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ),
+                );
+              }),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// A small picture of the file: the photo itself, a video frame, or an icon.
+class _Thumb extends StatelessWidget {
+  final VfsNode node;
+  final bool isDark;
+
+  const _Thumb({required this.node, required this.isDark});
+
+  @override
+  Widget build(BuildContext context) {
+    const size = 48.0;
+    final dpr = MediaQuery.of(context).devicePixelRatio;
+    Widget icon(IconData data) => Icon(data, size: 24, color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight);
+    Widget child;
+    if (node.isImage) {
+      child = Image.file(
+        File(node.path),
+        fit: BoxFit.cover,
+        cacheWidth: (size * dpr).round(),
+        errorBuilder: (_, _, _) => icon(CupertinoIcons.photo),
+      );
+    } else if (node.isVideo) {
+      child = FutureBuilder(
+        future: ThumbnailService.instance.getVideoThumbnail(node.path),
+        builder: (_, snap) => snap.data == null
+            ? icon(CupertinoIcons.play_rectangle)
+            : Stack(fit: StackFit.expand, children: [
+                Image.memory(snap.data!, fit: BoxFit.cover),
+                const Center(child: Icon(CupertinoIcons.play_circle_fill, color: Colors.white70, size: 20)),
+              ]),
+      );
+    } else if (node.isAudio) {
+      child = icon(CupertinoIcons.music_note);
+    } else if (node.extension == '.pdf' || node.isDocument) {
+      child = icon(CupertinoIcons.doc_text);
+    } else {
+      child = icon(CupertinoIcons.doc);
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        width: size,
+        height: size,
+        color: isDark ? AppleColors.darkTertiary : AppleColors.lightBorderStroke,
+        alignment: Alignment.center,
+        child: child,
       ),
     );
   }

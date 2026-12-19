@@ -67,7 +67,9 @@ class _HomeShellState extends State<HomeShell> {
     }
     if (!mounted) return;
     final quick = QuickAccessService.instance;
-    if (shortcut.kind == 'server' && quick.isFavorite(FavoriteKind.server, shortcut.target)) {
+    // Only saved servers and favorites open: anyone could send this
+    if (shortcut.kind == 'server' &&
+        SettingsService.instance.savedConnections.any((c) => c.id == shortcut.target)) {
       _openServer(shortcut.target);
     } else if (shortcut.kind == 'folder' && quick.isFavoriteFolder(shortcut.target)) {
       if (!Directory(shortcut.target).existsSync()) return;

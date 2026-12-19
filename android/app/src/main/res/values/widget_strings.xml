@@ -8,4 +8,8 @@
     <string name="widget_shortcuts_description">Your favorite folders and servers, and recent files</string>
     <string name="widget_shortcuts_empty">Star folders or servers in AeroFiles to add them here</string>
     <string name="widget_recent">🕘\nRecent</string>
+    <string name="widget_servers_label">Servers</string>
+    <string name="widget_servers_title">AeroFiles • Servers</string>
+    <string name="widget_servers_description">Open a saved server with one tap, at home or through Tailscale</string>
+    <string name="widget_servers_empty">Add a server in AeroFiles to see it here</string>
 </resources>

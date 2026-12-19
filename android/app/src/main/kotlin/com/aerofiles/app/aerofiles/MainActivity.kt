@@ -670,7 +670,7 @@ class MainActivity : FlutterFragmentActivity() {
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "updateWidgets" -> {
-                    HomeWidgets.update(applicationContext, call.argument<String>("favorites"))
+                    HomeWidgets.update(applicationContext, call.argument<String>("favorites"), call.argument<String>("servers"))
                     result.success(true)
                 }
                 "pdfOpen" -> {
