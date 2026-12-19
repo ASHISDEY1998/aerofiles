@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:aerofiles/models/vfs_node.dart';
 import 'package:aerofiles/models/network_connection.dart';
 import 'package:aerofiles/screens/common/batch_rename_screen.dart';
+import 'package:aerofiles/screens/library/category_browser_screen.dart';
 import 'package:aerofiles/screens/common/destination_picker_screen.dart';
 import 'package:aerofiles/screens/local/duplicate_finder_screen.dart';
 import 'package:aerofiles/screens/local/split_browser_screen.dart';
@@ -15,6 +16,8 @@ import 'package:aerofiles/services/settings_service.dart';
 import 'package:aerofiles/services/vfs/local_vfs.dart';
 import 'package:aerofiles/services/zip_creator_service.dart';
 import 'package:aerofiles/widgets/aero_selection_bar.dart';
+import 'package:aerofiles/widgets/favorite_button.dart';
+import 'package:aerofiles/widgets/file_tile.dart';
 import 'package:archive/archive_io.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -265,11 +268,127 @@ void main() {
         'Info', 'Copy', 'Move', 'Share', 'Rename', 'Compress', 'Favorite', 'Delete', //
       ]);
       expect(labels([_node('/x/Trip', dir: true)], favorite: true), contains('Unfavorite'));
+      // Files and several items can be favorites too
       expect(labels([_node('/x/a.jpg'), _node('/x/b.jpg')]),
-          ['Info', 'Copy', 'Move', 'Share', 'Rename', 'Compress', 'Delete']);
+          ['Info', 'Copy', 'Move', 'Share', 'Rename', 'Compress', 'Favorite', 'Delete']);
       // Nothing to pack or star on a network drive
       expect(labels([_node('/x/Trip', dir: true, remote: 'zima')]), isNot(contains('Compress')));
       expect(labels([_node('/x/Trip', dir: true, remote: 'zima')]), isNot(contains('Favorite')));
+    });
+  });
+
+  group('file favorites and the Recent & Favorites screen', () {
+    test('files and folders become favorites together, and follow a rename', () async {
+      final quick = QuickAccessService.instance;
+      await quick.init();
+      quick.resetForTest();
+      final video = File(p.join(temp.path, 'trip.mp4'))..writeAsStringSync('v');
+      final folder = Directory(p.join(temp.path, 'Photos'))..createSync();
+      final nodes = [_node(video.path), _node(folder.path, dir: true)];
+
+      // The Shortcuts widget only gets folders and servers
+      final sent = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('com.aerofiles.app/storage'),
+        (call) async {
+          sent.add(call);
+          return null;
+        },
+      );
+      expect(await quick.toggleFavorites(nodes), isTrue);
+      final widgetFavorites = sent.lastWhere((c) => c.method == 'updateWidgets').arguments['favorites'] as String;
+      expect(quick.allFavorite(nodes), isTrue);
+      expect(quick.favorites.map((f) => f.kind), [FavoriteKind.file, FavoriteKind.folder]);
+      expect(quick.favoriteNodes().map((n) => n.name), ['Photos', 'trip.mp4']); // last added first
+
+      expect(widgetFavorites, contains('Photos'));
+      expect(widgetFavorites, isNot(contains('trip.mp4')));
+
+      await quick.addRecent(_node(video.path));
+      final renamed = p.join(temp.path, 'holiday.mp4');
+      video.renameSync(renamed);
+      await quick.pathChanged(video.path, renamed);
+      expect(quick.isFavoritePath(renamed), isTrue);
+      expect(quick.recents.single.path, renamed);
+      expect(quick.favorites.first.name, 'holiday.mp4');
+
+      // All favorites already: the same action removes them
+      expect(await quick.toggleFavorites([_node(renamed), _node(folder.path, dir: true)]), isFalse);
+      expect(quick.favorites, isEmpty);
+      quick.resetForTest();
+    });
+
+    testWidgets('two tabs, a working menu on each file, and the heart', (tester) async {
+      final quick = QuickAccessService.instance;
+      quick.resetForTest();
+      final song = File(p.join(temp.path, 'song.mp3'))..writeAsStringSync('a');
+      final notes = File(p.join(temp.path, 'notes.txt'))..writeAsStringSync('n');
+      await tester.runAsync(() async {
+        await quick.addRecent(_node(song.path));
+        await quick.addRecent(_node(notes.path));
+        await quick.toggleFavorite(const Favorite(kind: FavoriteKind.server, target: 'zima', name: 'ZimaOS'));
+      });
+
+      await tester.pumpWidget(MaterialApp(
+        home: CategoryBrowserScreen.quick(localVfs: LocalVfs(), onOpenServer: (_) {}),
+      ));
+      await tester.pump();
+
+      // Recent: newest opened first, whatever the file dates
+      expect(find.text('Recent (2)'), findsOneWidget);
+      final names = tester.widgetList<FileTile>(find.byType(FileTile)).map((t) => t.node.name).toList();
+      expect(names, ['notes.txt', 'song.mp3']);
+
+      // The 3 dots open the same actions as elsewhere, with Add to Favorites
+      await tester.tap(find.byKey(ValueKey('file_menu_${song.path}')));
+      await tester.pumpAndSettle();
+      expect(find.text('Show in Folder'), findsOneWidget);
+      expect(find.text('Rename'), findsOneWidget);
+      await tester.ensureVisible(find.text('Add to Favorites'));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Add to Favorites'));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pump(const Duration(seconds: 3));
+      expect(quick.isFavoritePath(song.path), isTrue);
+
+      // Favorites: the server and the song
+      await tester.tap(find.text('Favorites (2)'));
+      await tester.pump();
+      expect(find.text('ZimaOS'), findsOneWidget);
+      expect(tester.widgetList<FileTile>(find.byType(FileTile)).map((t) => t.node.name), ['song.mp3']);
+
+      // Unfavoriting takes it off the list straight away
+      await tester.runAsync(() => quick.toggleFavorites([_node(song.path)]));
+      await tester.pump();
+      expect(find.byType(FileTile), findsNothing);
+      expect(find.textContaining('Tap the heart'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      quick.resetForTest();
+    });
+
+    testWidgets('the heart in a viewer adds and removes the file', (tester) async {
+      final quick = QuickAccessService.instance;
+      quick.resetForTest();
+      final node = _node(p.join(temp.path, 'clip.mp4'));
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: FavoriteButton(node: node))));
+      expect(find.byIcon(CupertinoIcons.heart), findsOneWidget);
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const ValueKey('favorite_button')));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pump();
+      expect(find.byIcon(CupertinoIcons.heart_fill), findsOneWidget);
+      expect(quick.isFavoritePath(node.path), isTrue);
+      await tester.pump(const Duration(seconds: 3));
+
+      // Nothing on a network drive
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: FavoriteButton(node: _node('smb://zima/a.mp4', remote: 'zima'))),
+      ));
+      expect(find.byType(IconButton), findsNothing);
+      quick.resetForTest();
     });
   });
 

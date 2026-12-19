@@ -25,6 +25,7 @@ import '../../widgets/file_prompts.dart';
 import '../../widgets/aero_dialog.dart';
 import '../../widgets/aero_selection_bar.dart';
 import 'video_trim_screen.dart';
+import '../../widgets/favorite_button.dart';
 
 class UniversalVideoPlayerScreen extends StatefulWidget {
   final String title;
@@ -2171,6 +2172,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                               ),
                             ),
                           ),
+                          FavoriteButton(node: _playlist[_currentIndex]),
                           // Rotate Screen Toggle Button
                           IconButton(
                             icon: Icon(

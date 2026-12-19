@@ -19,7 +19,7 @@ import '../theme/apple_theme.dart';
 import 'library/library_tab.dart';
 import 'local/directory_browser_screen.dart';
 import 'local/local_tab.dart';
-import 'local/recent_files_screen.dart';
+import 'library/category_browser_screen.dart';
 import 'local/recycle_bin_screen.dart';
 import 'local/storage_analysis_screen.dart';
 import 'network/network_tab.dart';
@@ -80,7 +80,9 @@ class _HomeShellState extends State<HomeShell> {
         ),
       );
     } else if (shortcut.kind == 'recent') {
-      Navigator.of(context).push(CupertinoPageRoute(builder: (_) => RecentFilesScreen(localVfs: _localVfs)));
+      Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => CategoryBrowserScreen.quick(localVfs: _localVfs, onOpenServer: _openServer),
+      ));
     }
   }
 

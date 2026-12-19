@@ -857,8 +857,8 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       onDelete: onSelection(_handleBatchDelete),
       onBatchRename: _isReadOnly ? null : () => _batchRename(nodes),
       onCompress: widget.vfs is LocalVfs ? () => _compress(nodes) : null,
-      onFavorite: widget.vfs is LocalVfs ? () => _toggleFavorite(nodes.first) : null,
-      isFavorite: nodes.length == 1 && QuickAccessService.instance.isFavoriteFolder(nodes.first.path),
+      onFavorite: widget.vfs is LocalVfs ? () => _toggleFavorites(nodes) : null,
+      isFavorite: QuickAccessService.instance.allFavorite(nodes),
     );
     final other = widget.otherSide;
     if (other != null && nodes.isNotEmpty) {
@@ -912,15 +912,14 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     _loadDirectory();
   }
 
-  Future<void> _toggleFavorite(VfsNode folder) async {
-    final quick = QuickAccessService.instance;
-    final adding = !quick.isFavoriteFolder(folder.path);
-    await quick.toggleFavorite(Favorite(kind: FavoriteKind.folder, target: folder.path, name: folder.name));
+  Future<void> _toggleFavorites(List<VfsNode> nodes) async {
+    final added = await QuickAccessService.instance.toggleFavorites(nodes);
     _leaveSelection();
     if (mounted) {
+      final what = nodes.length == 1 ? '"${nodes.first.name}"' : '${nodes.length} items';
       AeroToast.show(
         context,
-        message: adding ? 'Added "${folder.name}" to Favorites' : 'Removed "${folder.name}" from Favorites',
+        message: added ? 'Added $what to Favorites' : 'Removed $what from Favorites',
         tone: AeroToastTone.success,
       );
     }
@@ -929,13 +928,13 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   /// A folder of its own can be a favorite too, from the menu at the top.
   Future<void> _toggleCurrentFolderFavorite() async {
     final name = p.basename(_currentPath).isEmpty ? widget.title : p.basename(_currentPath);
-    await _toggleFavorite(VfsNode(
+    await _toggleFavorites([VfsNode(
       path: _currentPath,
       name: name,
       size: 0,
       isDirectory: true,
       modified: DateTime.now(),
-    ));
+    )]);
     if (mounted) setState(() {});
   }
 
@@ -957,6 +956,8 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     if (newName == null) return;
     if (!await widget.vfs.rename(node.path, newName)) {
       _showNotice('Could not rename "${node.name}". "$newName" may already exist.');
+    } else if (widget.vfs is LocalVfs) {
+      await QuickAccessService.instance.pathChanged(node.path, p.join(p.dirname(node.path), newName));
     }
     if (!mounted) return;
     setState(() {
@@ -1126,8 +1127,9 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                 IconButton(
                   icon: Icon(
                     QuickAccessService.instance.isFavoriteFolder(_currentPath)
-                        ? CupertinoIcons.star_fill
-                        : CupertinoIcons.star,
+                        ? CupertinoIcons.heart_fill
+                        : CupertinoIcons.heart,
+                    color: QuickAccessService.instance.isFavoriteFolder(_currentPath) ? AppleColors.systemPink : null,
                   ),
                   tooltip: QuickAccessService.instance.isFavoriteFolder(_currentPath)
                       ? 'Remove from Favorites'

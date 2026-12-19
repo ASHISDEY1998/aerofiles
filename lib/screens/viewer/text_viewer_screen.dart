@@ -10,6 +10,7 @@ import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
+import '../../widgets/favorite_button.dart';
 
 /// A text file's lines, read in the background.
 class TextContent {
@@ -175,6 +176,7 @@ class _TextViewerScreenState extends State<TextViewerScreen> {
               )
             : Text(widget.node.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
+          FavoriteButton(node: widget.node, color: IconTheme.of(context).color ?? Colors.white),
           IconButton(
             icon: Icon(_searching ? CupertinoIcons.xmark : CupertinoIcons.search),
             tooltip: _searching ? 'Close search' : 'Find',

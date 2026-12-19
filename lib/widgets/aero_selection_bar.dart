@@ -47,6 +47,11 @@ List<AeroAction> fileActions({
   VoidCallback? onBatchRename,
   VoidCallback? onCompress,
   VoidCallback? onFavorite,
+
+  /// Opens the folder a file is in, for lists that mix folders (Recent, Favorites)
+  VoidCallback? onShowInFolder,
+
+  /// All of [nodes] are favorites already
   bool isFavorite = false,
 }) {
   final onPhone = nodes.isNotEmpty && nodes.every((n) => !n.isRemote);
@@ -102,6 +107,13 @@ List<AeroAction> fileActions({
         menuLabel: 'Open with...',
         onTap: onOpenWith,
       ),
+    if (single != null && onShowInFolder != null)
+      AeroAction(
+        icon: CupertinoIcons.folder,
+        label: 'Folder',
+        menuLabel: 'Show in Folder',
+        onTap: onShowInFolder,
+      ),
     if (onPhone && onCompress != null)
       AeroAction(
         icon: CupertinoIcons.archivebox_fill,
@@ -109,9 +121,9 @@ List<AeroAction> fileActions({
         menuLabel: 'Compress to ZIP...',
         onTap: onCompress,
       ),
-    if (single != null && single.isDirectory && onPhone && onFavorite != null)
+    if (onPhone && onFavorite != null)
       AeroAction(
-        icon: isFavorite ? CupertinoIcons.star_slash : CupertinoIcons.star,
+        icon: isFavorite ? CupertinoIcons.heart_slash : CupertinoIcons.heart,
         label: isFavorite ? 'Unfavorite' : 'Favorite',
         menuLabel: isFavorite ? 'Remove from Favorites' : 'Add to Favorites',
         onTap: onFavorite,

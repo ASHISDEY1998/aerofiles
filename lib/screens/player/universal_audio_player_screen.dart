@@ -17,6 +17,7 @@ import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/file_prompts.dart';
 import '../../widgets/aero_dialog.dart';
+import '../../widgets/favorite_button.dart';
 
 class UniversalAudioPlayerScreen extends StatefulWidget {
   final List<VfsNode> playlist;
@@ -642,6 +643,8 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
                           ],
                         ),
                       ),
+                      if (_playlist.isNotEmpty && _currentIndex < _playlist.length)
+                        FavoriteButton(node: _playlist[_currentIndex], size: 24),
                       CupertinoButton(
                         padding: EdgeInsets.zero,
                         onPressed: _showMoreMenu,

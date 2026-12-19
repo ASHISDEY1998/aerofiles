@@ -13,6 +13,7 @@ import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/file_prompts.dart';
+import '../../widgets/favorite_button.dart';
 
 class ImageViewerScreen extends StatefulWidget {
   final List<VfsNode> images;
@@ -486,6 +487,7 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
                           ],
                         ),
                       ),
+                      if (!currentImage.isRemote) FavoriteButton(node: currentImage, labeled: true),
                       CupertinoButton(
                         padding: EdgeInsets.zero,
                         onPressed: () {
