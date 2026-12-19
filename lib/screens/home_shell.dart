@@ -91,8 +91,6 @@ class _HomeShellState extends State<HomeShell> {
     _recycleBinService = RecycleBinService.instance;
     _localVfs = LocalVfs(recycleBinService: _recycleBinService);
 
-    UsbService.instance.onShortcutRequested = _openShortcut;
-
     UsbService.instance.onUsbDriveOpenRequested = (drive) async {
       if (BiometricService.instance.isAppLockEnabled) {
         BiometricService.instance.lock();
@@ -196,6 +194,11 @@ class _HomeShellState extends State<HomeShell> {
 
     if (mounted) {
       setState(() => _ready = true);
+
+      // A widget tap that started the app opens once the tabs are there
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) UsbService.instance.onShortcutRequested = _openShortcut;
+      });
 
       // Silent background update check after 3 seconds on app launch
       Future.delayed(const Duration(seconds: 3), () async {

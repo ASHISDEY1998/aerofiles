@@ -225,8 +225,12 @@ class MainActivity : FlutterFragmentActivity() {
                 "kind" to (intent.getStringExtra("kind") ?: ""),
                 "target" to (intent.getStringExtra("target") ?: ""),
             )
-            initialShortcutData = data
-            runOnUiThread { usbMethodChannel?.invokeMethod("onShortcut", data) }
+            // At start the app asks for it once it is ready; sending it as well would open it twice
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                runOnUiThread { usbMethodChannel?.invokeMethod("onShortcut", data) }
+            } else {
+                initialShortcutData = data
+            }
             return
         }
         if (action == "com.aerofiles.app.OPEN_USB" || intent.getStringExtra("route") == "usb_drive") {

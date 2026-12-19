@@ -13,6 +13,7 @@ import 'package:aerofiles/services/batch_rename.dart';
 import 'package:aerofiles/services/duplicate_finder_service.dart';
 import 'package:aerofiles/services/quick_access_service.dart';
 import 'package:aerofiles/services/settings_service.dart';
+import 'package:aerofiles/services/usb_service.dart';
 import 'package:aerofiles/services/vfs/local_vfs.dart';
 import 'package:aerofiles/services/zip_creator_service.dart';
 import 'package:aerofiles/widgets/aero_selection_bar.dart';
@@ -390,6 +391,33 @@ void main() {
       expect(find.byType(IconButton), findsNothing);
       quick.resetForTest();
     });
+  });
+
+  test('a widget tap that arrives twice while the app starts opens once', () async {
+    const usb = MethodChannel('com.aerofiles.app/usb');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var pending = <String, String>{'kind': 'server', 'target': 'zima'};
+    messenger.setMockMethodCallHandler(usb, (call) async {
+      if (call.method == 'getInitialShortcut') {
+        final p = pending;
+        pending = {};
+        return p.isEmpty ? null : p;
+      }
+      return null;
+    });
+    await UsbService.instance.init();
+    final opened = <String>[];
+    UsbService.instance.onShortcutRequested = (s) => opened.add('${s.kind}:${s.target}');
+    // The same tap also comes in as a message
+    await messenger.handlePlatformMessage(
+      'com.aerofiles.app/usb',
+      const StandardMethodCodec().encodeMethodCall(const MethodCall('onShortcut', {'kind': 'server', 'target': 'zima'})),
+      (_) {},
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(opened, ['server:zima']);
+    UsbService.instance.onShortcutRequested = null;
+    messenger.setMockMethodCallHandler(usb, null);
   });
 
   group('text viewer', () {

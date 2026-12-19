@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import '../models/usb_drive_info.dart';
 import 'log_service.dart';
@@ -33,7 +33,16 @@ class UsbService {
     }
   }
 
+  String? _lastShortcut;
+  DateTime _lastShortcutAt = DateTime(0);
+
   void _dispatchShortcut(HomeShortcut shortcut) {
+    // The same tap can arrive twice while the app starts: the second would undo the first
+    final key = '${shortcut.kind}|${shortcut.target}';
+    final now = DateTime.now();
+    if (key == _lastShortcut && now.difference(_lastShortcutAt) < const Duration(seconds: 3)) return;
+    _lastShortcut = key;
+    _lastShortcutAt = now;
     if (_onShortcutRequested != null) {
       _onShortcutRequested!(shortcut);
     } else {
@@ -75,8 +84,17 @@ class UsbService {
 
   Future<void> init() async {
     _channel.setMethodCallHandler(_handleMethodCall);
+    // A widget tap that started the screen again while the app kept running waits there
+    WidgetsBinding.instance.addObserver(_ResumeWatcher(_checkPendingShortcut));
     await refresh();
     await _checkInitialIntents();
+  }
+
+  Future<void> _checkPendingShortcut() async {
+    try {
+      final shortcut = _shortcutFrom(await _channel.invokeMethod<Map<dynamic, dynamic>>('getInitialShortcut'));
+      if (shortcut != null) _dispatchShortcut(shortcut);
+    } catch (_) {}
   }
 
   Future<void> _checkInitialIntents() async {
@@ -243,4 +261,14 @@ class HomeShortcut {
   final String target;
 
   const HomeShortcut(this.kind, this.target);
+}
+
+class _ResumeWatcher with WidgetsBindingObserver {
+  final VoidCallback onResumed;
+  _ResumeWatcher(this.onResumed);
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) onResumed();
+  }
 }
