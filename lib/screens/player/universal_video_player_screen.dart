@@ -9,6 +9,7 @@ import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/log_service.dart';
 import '../../services/media/media_player_service.dart';
+import '../../services/settings_service.dart';
 import '../../services/media/playback_history_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
@@ -206,13 +207,21 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     // Adapt orientation automatically based on actual video aspect ratio
     _videoParamsSubscription = _mediaService.player.stream.videoParams.listen((params) {
       if (!mounted) return;
-      if (params.w != null && params.h != null && params.w! > 0 && params.h! > 0) {
-        final isPortraitVideo = params.h! > params.w!;
-        setState(() {
-          _isLandscape = !isPortraitVideo;
-        });
-      }
+      final w = params.dw ?? params.w;
+      final h = params.dh ?? params.h;
+      if (w == null || h == null || w <= 0 || h <= 0) return;
+      _videoWidth = w;
+      _videoHeight = h;
+      _updateAutoPip();
+      // Each new video opens the way it was filmed, until the user turns the screen
+      if (_orientationSetFor == _currentIndex) return;
+      _orientationSetFor = _currentIndex;
+      if (w == h) return; // Square: whichever way the phone is held
+      _lockOrientation(landscape: w > h);
     });
+
+    MediaPlayerService.inPip.addListener(_pipChanged);
+    SettingsService.instance.addListener(_settingsChanged);
 
     // Support headphone & Bluetooth media next/prev buttons
     _mediaService.onMediaNext = () {
@@ -257,14 +266,14 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       if (completed) {
         PlaybackHistoryService.instance.clearPosition(_currentPlaybackUri);
       }
-      if (completed && mounted && _hasNext) {
-        _playVideoAtIndex(_currentIndex + 1);
-      }
+      if (completed && mounted) _videoEnded();
     });
 
     // Keep controls visible while paused; auto-hide only while actively playing
     _playingSubscription = _mediaService.player.stream.playing.listen((isPlaying) {
       if (!mounted) return;
+      _updateAutoPip();
+      if (isPlaying) _cancelUpNext();
       if (isPlaying) {
         _startHideTimer();
       } else {
@@ -365,10 +374,21 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     }
   }
 
+  /// The video's size, for the PiP window's shape.
+  int _videoWidth = 16;
+  int _videoHeight = 9;
+
+  /// The video the screen was last turned for automatically.
+  int _orientationSetFor = -1;
+
   void _toggleOrientation() {
-    setState(() {
-      _isLandscape = !_isLandscape;
-    });
+    // Go by how the screen is now, not by the video: the phone may be held either way
+    final nowLandscape = MediaQuery.orientationOf(context) == Orientation.landscape;
+    _lockOrientation(landscape: !nowLandscape);
+  }
+
+  void _lockOrientation({required bool landscape}) {
+    setState(() => _isLandscape = landscape);
     if (_isLandscape) {
       SystemChrome.setPreferredOrientations([
         DeviceOrientation.landscapeLeft,
@@ -380,6 +400,147 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         DeviceOrientation.portraitDown,
       ]);
     }
+  }
+
+  bool get _autoPlayNext => SettingsService.instance.autoPlayNext;
+
+  void _settingsChanged() {
+    if (!mounted) return;
+    _updateAutoPip();
+    setState(() {});
+  }
+
+  /// While a video plays and auto PiP is on, leaving the app shrinks it into PiP.
+  bool _autoPipSent = false;
+
+  void _updateAutoPip() {
+    final on = SettingsService.instance.autoPip && _mediaService.player.state.playing && _playbackError == null;
+    if (!on && !_autoPipSent) return;
+    _autoPipSent = on;
+    _storageChannel.invokeMethod('setAutoPip', {'enabled': on, 'width': _videoWidth, 'height': _videoHeight}).catchError((_) => null);
+  }
+
+  static const _storageChannel = MethodChannel('com.aerofiles.app/storage');
+
+  void _pipChanged() {
+    if (!mounted) return;
+    if (MediaPlayerService.inPip.value) {
+      _hideTimer?.cancel();
+      setState(() => _showControls = false);
+    } else {
+      setState(() {});
+    }
+  }
+
+  // --- Up next ---
+  Timer? _upNextTimer;
+  int _upNextSeconds = 0;
+  bool get _showUpNext => _upNextSeconds > 0;
+  static const _upNextCountdown = 5;
+
+  void _videoEnded() {
+    if (!_hasNext || !_autoPlayNext) return;
+    // In PiP nobody can tap Cancel: go straight on, as YouTube does
+    if (MediaPlayerService.inPip.value) {
+      _playVideoAtIndex(_currentIndex + 1);
+      return;
+    }
+    _upNextTimer?.cancel();
+    setState(() => _upNextSeconds = _upNextCountdown);
+    _upNextTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) return t.cancel();
+      if (_upNextSeconds <= 1) {
+        t.cancel();
+        setState(() => _upNextSeconds = 0);
+        _playVideoAtIndex(_currentIndex + 1);
+      } else {
+        setState(() => _upNextSeconds--);
+      }
+    });
+  }
+
+  void _cancelUpNext() {
+    _upNextTimer?.cancel();
+    if (_upNextSeconds != 0) setState(() => _upNextSeconds = 0);
+  }
+
+  void _toggleAutoPlayNext() {
+    final on = !_autoPlayNext;
+    SettingsService.instance.setAutoPlayNext(on);
+    if (!on) _cancelUpNext();
+    _showPlayerToast(on ? 'Autoplay is on: the next video plays after this one' : 'Autoplay is off');
+  }
+
+  Widget _buildUpNext() {
+    final next = _playlist[_currentIndex + 1];
+    return Positioned.fill(
+      child: Container(
+        color: const Color(0xB3000000),
+        alignment: Alignment.center,
+        child: Container(
+          key: const ValueKey('up_next'),
+          width: 300,
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: const Color(0xF21C1C1E),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Colors.white12, width: 0.5),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Up next in $_upNextSeconds',
+                style: const TextStyle(color: Colors.white70, fontSize: 13, decoration: TextDecoration.none),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                next.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  decoration: TextDecoration.none,
+                ),
+              ),
+              const SizedBox(height: 14),
+              LinearProgressIndicator(
+                value: 1 - (_upNextSeconds - 1) / _upNextCountdown,
+                minHeight: 3,
+                backgroundColor: Colors.white12,
+                color: AppleColors.systemBlue,
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextButton(
+                      onPressed: _cancelUpNext,
+                      child: const Text('Cancel', style: TextStyle(color: Colors.white70)),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(backgroundColor: AppleColors.systemBlue),
+                      onPressed: () {
+                        _cancelUpNext();
+                        _playVideoAtIndex(_currentIndex + 1);
+                      },
+                      icon: const Icon(CupertinoIcons.play_fill, size: 16),
+                      label: const Text('Play now'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   bool get _hasNext =>
@@ -399,6 +560,8 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     );
 
     _swipeSeek.cancel();
+    _upNextTimer?.cancel();
+    _upNextSeconds = 0;
     final node = _playlist[index];
     setState(() {
       _currentIndex = index;
@@ -759,6 +922,10 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _resumeBannerTimer?.cancel();
     _seekRippleTimer?.cancel();
     _decodeWatchdogTimer?.cancel();
+    _upNextTimer?.cancel();
+    MediaPlayerService.inPip.removeListener(_pipChanged);
+    SettingsService.instance.removeListener(_settingsChanged);
+    if (_autoPipSent) _storageChannel.invokeMethod('setAutoPip', {'enabled': false}).catchError((_) => null);
 
     _mediaService.onMediaNext = null;
     _mediaService.onMediaPrevious = null;
@@ -1093,8 +1260,10 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         _scale = 1.0;
         _panOffset = Offset.zero;
       });
-      const channel = MethodChannel('com.aerofiles.app/storage');
-      final entered = await channel.invokeMethod<bool>('enterPipMode');
+      final entered = await _storageChannel.invokeMethod<bool>(
+        'enterPipMode',
+        {'width': _videoWidth, 'height': _videoHeight},
+      );
       if (entered != true && mounted) {
         _showPlayerToast('PiP mode not supported on this device', tone: AeroToastTone.warning);
       }
@@ -1826,6 +1995,8 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 ),
               ),
 
+            if (_showUpNext && _hasNext && !MediaPlayerService.inPip.value) _buildUpNext(),
+
             // Aspect Ratio / Fit HUD Indicator
             if (_showFitHudIndicator)
               Center(
@@ -2172,14 +2343,28 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                               ),
                             ),
                           ),
+                          if (_playlist.length > 1)
+                            IconButton(
+                              key: const ValueKey('autoplay_toggle'),
+                              icon: Icon(
+                                _autoPlayNext ? Icons.playlist_play_rounded : Icons.playlist_remove_rounded,
+                                color: _autoPlayNext ? AppleColors.systemBlue : Colors.white70,
+                              ),
+                              tooltip: _autoPlayNext ? 'Autoplay is on' : 'Autoplay is off',
+                              onPressed: _toggleAutoPlayNext,
+                            ),
                           FavoriteButton(node: _playlist[_currentIndex]),
                           // Rotate Screen Toggle Button
                           IconButton(
                             icon: Icon(
-                              _isLandscape ? CupertinoIcons.device_phone_portrait : CupertinoIcons.device_phone_landscape,
+                              MediaQuery.orientationOf(context) == Orientation.landscape
+                                  ? CupertinoIcons.device_phone_portrait
+                                  : CupertinoIcons.device_phone_landscape,
                               color: Colors.white,
                             ),
-                            tooltip: _isLandscape ? 'Switch to Portrait' : 'Switch to Landscape',
+                            tooltip: MediaQuery.orientationOf(context) == Orientation.landscape
+                                ? 'Switch to Portrait'
+                                : 'Switch to Landscape',
                             onPressed: _toggleOrientation,
                           ),
                           // Aspect Ratio / Fit Mode Toggle Button

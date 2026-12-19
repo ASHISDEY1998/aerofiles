@@ -842,13 +842,24 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("ERROR", e.message ?: "Failed to open chooser", null)
                     }
                 }
+                "setAutoPip" -> {
+                    // A video plays and auto PiP is on: leaving the app shrinks it into PiP
+                    autoPip = call.argument<Boolean>("enabled") == true
+                    pipWidth = call.argument<Int>("width") ?: pipWidth
+                    pipHeight = call.argument<Int>("height") ?: pipHeight
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        try {
+                            setPictureInPictureParams(pipParams(autoEnter = autoPip))
+                        } catch (_: Exception) {}
+                    }
+                    result.success(true)
+                }
                 "enterPipMode" -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         try {
-                            val params = android.app.PictureInPictureParams.Builder()
-                                .setAspectRatio(android.util.Rational(16, 9))
-                                .build()
-                            val entered = enterPictureInPictureMode(params)
+                            call.argument<Int>("width")?.let { pipWidth = it }
+                            call.argument<Int>("height")?.let { pipHeight = it }
+                            val entered = enterPictureInPictureMode(pipParams(autoEnter = autoPip))
                             result.success(entered)
                         } catch (e: Exception) {
                             result.error("PIP_ERROR", e.message ?: "Failed to enter PiP mode", null)
@@ -1533,6 +1544,40 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onPause() {
         NativeDiagnostics.log("INFO", "LIFECYCLE", "Activity onPause")
         super.onPause()
+    }
+
+    private var autoPip = false
+    private var pipWidth = 16
+    private var pipHeight = 9
+
+    /** PiP in the video's own shape, within what Android allows (2.39:1 either way). */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+    private fun pipParams(autoEnter: Boolean): android.app.PictureInPictureParams {
+        var w = pipWidth.coerceAtLeast(1)
+        var h = pipHeight.coerceAtLeast(1)
+        if (w * 100 > h * 239) w = h * 239 / 100
+        if (h * 100 > w * 239) h = w * 239 / 100
+        val builder = android.app.PictureInPictureParams.Builder()
+            .setAspectRatio(android.util.Rational(w.coerceAtLeast(1), h.coerceAtLeast(1)))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter).setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Android 12+ enters by itself (setAutoEnterEnabled); older versions are asked here
+        if (autoPip && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            try {
+                enterPictureInPictureMode(pipParams(autoEnter = true))
+            } catch (_: Exception) {}
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        methodChannel?.invokeMethod("onPipChanged", mapOf("inPip" to isInPictureInPictureMode))
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

@@ -450,6 +450,40 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
 
                   const SizedBox(height: 22),
 
+                  _buildSectionHeader('VIDEO PLAYER', isDark),
+                  _buildGroupCard(
+                    isDark: isDark,
+                    children: [
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(Icons.picture_in_picture_alt_rounded, AppleColors.systemBlue),
+                        title: 'Auto Picture-in-Picture',
+                        subtitle: 'Leaving the app while a video plays keeps it playing in a small window',
+                        trailing: CupertinoSwitch(
+                          key: const ValueKey('auto_pip_switch'),
+                          value: _settings.autoPip,
+                          activeTrackColor: AppleColors.systemBlue,
+                          onChanged: (val) => _settings.setAutoPip(val),
+                        ),
+                        isDark: isDark,
+                      ),
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(Icons.playlist_play_rounded, AppleColors.systemRed),
+                        title: 'Autoplay Next Video',
+                        subtitle: 'When a video ends, the next one in the folder plays after 5 seconds',
+                        trailing: CupertinoSwitch(
+                          key: const ValueKey('autoplay_switch'),
+                          value: _settings.autoPlayNext,
+                          activeTrackColor: AppleColors.systemBlue,
+                          onChanged: (val) => _settings.setAutoPlayNext(val),
+                        ),
+                        showDivider: false,
+                        isDark: isDark,
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 22),
+
                   _buildSectionHeader('NETWORK', isDark),
                   _buildGroupCard(
                     isDark: isDark,

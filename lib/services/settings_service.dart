@@ -26,6 +26,8 @@ class SettingsService extends ChangeNotifier {
   bool _isGridView = false;
   bool _betaEnrolled = false;
   int _tailscaleOffMinutes = 15;
+  bool _autoPip = true;
+  bool _autoPlayNext = true;
   final List<NetworkConnection> _savedConnections = [];
 
   ThemeMode get themeMode => _themeMode;
@@ -38,6 +40,24 @@ class SettingsService extends ChangeNotifier {
   /// Minutes after leaving AeroFiles to switch off a Tailscale it switched on. 0: right away,
   /// -1: never.
   int get tailscaleOffMinutes => _tailscaleOffMinutes;
+
+  /// Leaving the app while a video plays shrinks it into Picture-in-Picture.
+  bool get autoPip => _autoPip;
+
+  Future<void> setAutoPip(bool on) async {
+    _autoPip = on;
+    notifyListeners();
+    if (_initialized) await _prefs.setBool('auto_pip', on);
+  }
+
+  /// At the end of a video the next one in the folder plays, after a short countdown.
+  bool get autoPlayNext => _autoPlayNext;
+
+  Future<void> setAutoPlayNext(bool on) async {
+    _autoPlayNext = on;
+    notifyListeners();
+    if (_initialized) await _prefs.setBool('auto_play_next', on);
+  }
 
   Future<void> setTailscaleOffMinutes(int minutes) async {
     _tailscaleOffMinutes = minutes;
@@ -81,6 +101,8 @@ class SettingsService extends ChangeNotifier {
     _isGridView = _prefs.getBool('is_grid_view') ?? false;
     _betaEnrolled = _prefs.getBool('beta_enrolled') ?? false;
     _tailscaleOffMinutes = _prefs.getInt('tailscale_off_minutes') ?? 15;
+    _autoPip = _prefs.getBool('auto_pip') ?? true;
+    _autoPlayNext = _prefs.getBool('auto_play_next') ?? true;
 
     // Load saved network connections (Dual persistence: SharedPreferences + Persistent File Backup)
     _savedConnections.clear();

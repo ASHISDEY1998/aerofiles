@@ -8,6 +8,7 @@ import 'package:aerofiles/screens/library/category_browser_screen.dart';
 import 'package:aerofiles/screens/common/destination_picker_screen.dart';
 import 'package:aerofiles/screens/local/duplicate_finder_screen.dart';
 import 'package:aerofiles/screens/local/split_browser_screen.dart';
+import 'package:aerofiles/screens/settings/settings_screen.dart';
 import 'package:aerofiles/screens/viewer/text_viewer_screen.dart';
 import 'package:aerofiles/services/batch_rename.dart';
 import 'package:aerofiles/services/duplicate_finder_service.dart';
@@ -24,6 +25,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -418,6 +420,40 @@ void main() {
     expect(opened, ['server:zima']);
     UsbService.instance.onShortcutRequested = null;
     messenger.setMockMethodCallHandler(usb, null);
+  });
+
+  testWidgets('Settings: Auto PiP and Autoplay Next are on by default, and the switches keep the choice', (tester) async {
+    PackageInfo.setMockInitialValues(
+      appName: 'AeroFiles',
+      packageName: 'com.aerofiles.app.aerofiles',
+      version: '2.13.0',
+      buildNumber: '82',
+      buildSignature: '',
+    );
+    final settings = SettingsService.instance;
+    expect(settings.autoPip, isTrue);
+    expect(settings.autoPlayNext, isTrue);
+    await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
+    await tester.pump();
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('autoplay_switch')), 200,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('Auto Picture-in-Picture'), findsOneWidget);
+    for (final key in ['auto_pip_switch', 'autoplay_switch']) {
+      await tester.ensureVisible(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(ValueKey(key)));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pump();
+    }
+    expect(settings.autoPip, isFalse);
+    expect(settings.autoPlayNext, isFalse);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('auto_pip'), isFalse);
+    expect(prefs.getBool('auto_play_next'), isFalse);
+    await settings.setAutoPip(true);
+    await settings.setAutoPlayNext(true);
   });
 
   group('text viewer', () {
