@@ -543,73 +543,77 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _showPlayerToast(on ? 'Autoplay is on: the next video plays after this one' : 'Autoplay is off');
   }
 
+  /// A small card in the bottom right corner, just above the progress bar, as on YouTube.
   Widget _buildUpNext() {
     final next = _playlist[_currentIndex + 1];
-    return Positioned.fill(
+    return Positioned(
+      right: 16,
+      bottom: MediaQuery.paddingOf(context).bottom + 104,
       child: Container(
-        color: const Color(0xB3000000),
-        alignment: Alignment.center,
-        child: Container(
-          key: const ValueKey('up_next'),
-          width: 300,
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: const Color(0xF21C1C1E),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white12, width: 0.5),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Up next in $_upNextSeconds',
-                style: const TextStyle(color: Colors.white70, fontSize: 13, decoration: TextDecoration.none),
+        key: const ValueKey('up_next'),
+        width: 248,
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+        decoration: BoxDecoration(
+          color: const Color(0xEB1C1C1E),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Colors.white12, width: 0.5),
+          boxShadow: const [BoxShadow(color: Color(0x66000000), blurRadius: 12)],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Up next in $_upNextSeconds',
+              style: const TextStyle(color: Colors.white60, fontSize: 12, decoration: TextDecoration.none),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              next.name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                decoration: TextDecoration.none,
               ),
-              const SizedBox(height: 6),
-              Text(
-                next.name,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  decoration: TextDecoration.none,
-                ),
-              ),
-              const SizedBox(height: 14),
-              LinearProgressIndicator(
+            ),
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: LinearProgressIndicator(
                 value: 1 - (_upNextSeconds - 1) / _upNextCountdown,
                 minHeight: 3,
                 backgroundColor: Colors.white12,
                 color: AppleColors.systemBlue,
               ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextButton(
-                      onPressed: _cancelUpNext,
-                      child: const Text('Cancel', style: TextStyle(color: Colors.white70)),
-                    ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                  onPressed: _cancelUpNext,
+                  child: const Text('Cancel', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                ),
+                const SizedBox(width: 4),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppleColors.systemBlue,
+                    visualDensity: VisualDensity.compact,
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton.icon(
-                      style: FilledButton.styleFrom(backgroundColor: AppleColors.systemBlue),
-                      onPressed: () {
-                        _cancelUpNext();
-                        _playVideoAtIndex(_currentIndex + 1);
-                      },
-                      icon: const Icon(CupertinoIcons.play_fill, size: 16),
-                      label: const Text('Play now'),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
+                  onPressed: () {
+                    _cancelUpNext();
+                    _playVideoAtIndex(_currentIndex + 1);
+                  },
+                  icon: const Icon(CupertinoIcons.play_fill, size: 14),
+                  label: const Text('Play now', style: TextStyle(fontSize: 13)),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -2103,8 +2107,6 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 ),
               ),
 
-            if (_showUpNext && _hasNext && !MediaPlayerService.inPip.value) _buildUpNext(),
-
             // Aspect Ratio / Fit HUD Indicator
             if (_showFitHudIndicator)
               Center(
@@ -2713,6 +2715,8 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
         ),
       ),
     ),
+          // Up next: on top of the controls, so they never cover it
+            if (_showUpNext && _hasNext && !MediaPlayerService.inPip.value) _buildUpNext(),
           ],
         ),
         ),

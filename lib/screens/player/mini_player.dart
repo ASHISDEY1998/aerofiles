@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
@@ -91,19 +93,13 @@ class MiniPlayerHost extends StatelessWidget {
           valueListenable: MiniPlayer.session,
           builder: (context, s, _) {
             if (s == null) return const SizedBox.shrink();
-            return Positioned(
-              left: 8,
-              right: 8,
-              // Above the tab bar
-              bottom: MediaQuery.paddingOf(context).bottom + 72,
-              child: _MiniPlayerCard(
-                key: ValueKey(s.service),
-                session: s,
-                onExpand: () {
-                  final navigator = navigatorKey.currentState;
-                  if (navigator != null) MiniPlayer.expand(navigator);
-                },
-              ),
+            return _MiniPlayerWindow(
+              key: ValueKey(s.service),
+              session: s,
+              onExpand: () {
+                final navigator = navigatorKey.currentState;
+                if (navigator != null) MiniPlayer.expand(navigator);
+              },
             );
           },
         ),
@@ -112,114 +108,152 @@ class MiniPlayerHost extends StatelessWidget {
   }
 }
 
-class _MiniPlayerCard extends StatelessWidget {
+/// A small video window in the bottom right corner, like Picture-in-Picture: tap for its
+/// controls, swipe it sideways to close it.
+class _MiniPlayerWindow extends StatefulWidget {
   final MiniPlayerSession session;
   final VoidCallback onExpand;
 
-  const _MiniPlayerCard({super.key, required this.session, required this.onExpand});
+  const _MiniPlayerWindow({super.key, required this.session, required this.onExpand});
 
-  static const _height = 64.0;
+  @override
+  State<_MiniPlayerWindow> createState() => _MiniPlayerWindowState();
+}
+
+class _MiniPlayerWindowState extends State<_MiniPlayerWindow> {
+  bool _controls = false;
+  Timer? _hide;
+
+  /// The window's long side.
+  static const _long = 208.0;
+
+  @override
+  void dispose() {
+    _hide?.cancel();
+    super.dispose();
+  }
+
+  void _showControls() {
+    setState(() => _controls = !_controls);
+    _hide?.cancel();
+    if (_controls) _hide = Timer(const Duration(seconds: 3), () => mounted ? setState(() => _controls = false) : null);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final player = session.service.player;
-    final name = session.playlist.isNotEmpty && session.index < session.playlist.length
-        ? session.playlist[session.index].name
-        : session.title;
-    return Dismissible(
-      key: const ValueKey('mini_player'),
-      direction: DismissDirection.horizontal,
-      onDismissed: (_) => MiniPlayer.close(),
-      child: Material(
-        color: const Color(0xF21C1C1E),
-        elevation: 8,
-        borderRadius: BorderRadius.circular(12),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: const ValueKey('mini_player_expand'),
-          onTap: onExpand,
-          child: SizedBox(
-            height: _height + 2,
-            child: Column(
+    final service = widget.session.service;
+    final player = service.player;
+    final params = player.state.videoParams;
+    final w = (params.dw ?? params.w ?? 16).toDouble();
+    final h = (params.dh ?? params.h ?? 9).toDouble();
+    // The video's own shape: wide videos lie, phone videos stand
+    final portrait = h > w;
+    final size = portrait ? const Size(_long * 9 / 16, _long) : const Size(_long, _long * 9 / 16);
+
+    return Positioned(
+      right: 12,
+      // Above the tab bar
+      bottom: MediaQuery.paddingOf(context).bottom + 76,
+      width: size.width,
+      height: size.height,
+      child: Dismissible(
+        key: const ValueKey('mini_player'),
+        direction: DismissDirection.horizontal,
+        onDismissed: (_) => MiniPlayer.close(),
+        child: Material(
+          color: Colors.black,
+          elevation: 10,
+          borderRadius: BorderRadius.circular(12),
+          clipBehavior: Clip.antiAlias,
+          child: GestureDetector(
+            key: const ValueKey('mini_player_window'),
+            behavior: HitTestBehavior.opaque,
+            onTap: _controls ? widget.onExpand : _showControls,
+            onDoubleTap: widget.onExpand,
+            child: Stack(
+              fit: StackFit.expand,
               children: [
-                Expanded(
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: _height * 16 / 9,
-                        height: _height,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            // A see-through window: the video is drawn behind the app
-                            const CustomPaint(painter: _ClearPainter()),
-                            NativeVideoSurface(
-                              controller: session.service.controller,
-                              fit: BoxFit.contain,
-                              scale: 1,
-                              pan: Offset.zero,
+                // A see-through window: the video is drawn behind the app
+                const CustomPaint(painter: _ClearPainter()),
+                NativeVideoSurface(
+                  controller: service.controller,
+                  fit: BoxFit.contain,
+                  scale: 1,
+                  pan: Offset.zero,
+                ),
+                IgnorePointer(
+                  ignoring: !_controls,
+                  child: AnimatedOpacity(
+                    opacity: _controls ? 1 : 0,
+                    duration: const Duration(milliseconds: 180),
+                    child: ColoredBox(
+                      color: const Color(0x66000000),
+                      child: Stack(
+                        children: [
+                          Positioned(
+                            top: 0,
+                            left: 0,
+                            child: IconButton(
+                              key: const ValueKey('mini_player_expand'),
+                              icon: const Icon(CupertinoIcons.fullscreen, color: Colors.white, size: 20),
+                              tooltip: 'Full screen',
+                              onPressed: widget.onExpand,
                             ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+                          ),
+                          Positioned(
+                            top: 0,
+                            right: 0,
+                            child: IconButton(
+                              key: const ValueKey('mini_player_close'),
+                              icon: const Icon(CupertinoIcons.xmark, color: Colors.white, size: 20),
+                              tooltip: 'Close',
+                              onPressed: MiniPlayer.close,
                             ),
-                            const SizedBox(height: 2),
-                            const Text(
-                              'Tap to open • swipe to close',
-                              maxLines: 1,
-                              style: TextStyle(color: Colors.white54, fontSize: 11.5),
+                          ),
+                          Center(
+                            child: StreamBuilder<bool>(
+                              stream: player.stream.playing,
+                              initialData: player.state.playing,
+                              builder: (context, snap) {
+                                final playing = snap.data ?? false;
+                                return IconButton(
+                                  key: const ValueKey('mini_player_play'),
+                                  iconSize: 34,
+                                  icon: Icon(
+                                    playing ? CupertinoIcons.pause_fill : CupertinoIcons.play_fill,
+                                    color: Colors.white,
+                                  ),
+                                  tooltip: playing ? 'Pause' : 'Play',
+                                  onPressed: () {
+                                    service.playOrPause();
+                                    _hide?.cancel();
+                                    _hide = Timer(const Duration(seconds: 3),
+                                        () => mounted ? setState(() => _controls = false) : null);
+                                  },
+                                );
+                              },
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                      StreamBuilder<bool>(
-                        stream: player.stream.playing,
-                        initialData: player.state.playing,
-                        builder: (context, snap) {
-                          final playing = snap.data ?? false;
-                          return IconButton(
-                            key: const ValueKey('mini_player_play'),
-                            icon: Icon(
-                              playing ? CupertinoIcons.pause_fill : CupertinoIcons.play_fill,
-                              color: Colors.white,
-                            ),
-                            tooltip: playing ? 'Pause' : 'Play',
-                            onPressed: () => session.service.playOrPause(),
-                          );
-                        },
-                      ),
-                      IconButton(
-                        key: const ValueKey('mini_player_close'),
-                        icon: const Icon(CupertinoIcons.xmark, color: Colors.white70, size: 20),
-                        tooltip: 'Close',
-                        onPressed: MiniPlayer.close,
-                      ),
-                    ],
+                    ),
                   ),
                 ),
-                StreamBuilder<Duration>(
-                  stream: player.stream.position,
-                  builder: (context, _) {
-                    final total = player.state.duration.inMilliseconds;
-                    final at = player.state.position.inMilliseconds;
-                    return LinearProgressIndicator(
-                      value: total > 0 ? (at / total).clamp(0.0, 1.0) : 0,
-                      minHeight: 2,
-                      backgroundColor: Colors.white12,
-                      color: AppleColors.systemRed,
-                    );
-                  },
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: StreamBuilder<Duration>(
+                    stream: player.stream.position,
+                    builder: (context, _) {
+                      final total = player.state.duration.inMilliseconds;
+                      final at = player.state.position.inMilliseconds;
+                      return LinearProgressIndicator(
+                        value: total > 0 ? (at / total).clamp(0.0, 1.0) : 0,
+                        minHeight: 2.5,
+                        backgroundColor: Colors.white24,
+                        color: AppleColors.systemRed,
+                      );
+                    },
+                  ),
                 ),
               ],
             ),
