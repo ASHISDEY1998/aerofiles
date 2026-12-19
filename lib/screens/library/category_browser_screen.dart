@@ -33,10 +33,11 @@ import '../../widgets/aero_selection_bar.dart';
 import '../../widgets/compress_dialog.dart';
 import '../../services/quick_access_service.dart';
 import '../common/batch_rename_screen.dart';
+import '../local/directory_browser_screen.dart';
 import '../viewer/file_opener.dart';
 
 enum CategorySort { newToOld, oldToNew, nameAsc, nameDesc, sizeDesc, sizeAsc }
-enum CategoryViewMode { folders, allFiles }
+enum CategoryViewMode { folders, allFiles, recent, favorites }
 
 class MediaFolderGroup {
   final String folderPath;
@@ -63,12 +64,40 @@ class CategoryBrowserScreen extends StatefulWidget {
   final List<VfsNode> items;
   final LocalVfs localVfs;
 
+  /// Recent | Favorites instead of a category: the lists come from [QuickAccessService].
+  final bool quickAccess;
+
+  /// Opens the saved server with this id, for favorite servers.
+  final void Function(String serverId)? onOpenServer;
+
   const CategoryBrowserScreen({
     super.key,
     required this.title,
     required this.items,
     required this.localVfs,
+    this.quickAccess = false,
+    this.onOpenServer,
+    this.startOnFavorites = false,
   });
+
+  /// Recent & Favorites with every list read now.
+  factory CategoryBrowserScreen.quick({
+    Key? key,
+    required LocalVfs localVfs,
+    void Function(String serverId)? onOpenServer,
+    bool favorites = false,
+  }) =>
+      CategoryBrowserScreen(
+        key: key,
+        title: 'Recent & Favorites',
+        items: const [],
+        localVfs: localVfs,
+        quickAccess: true,
+        onOpenServer: onOpenServer,
+        startOnFavorites: favorites,
+      );
+
+  final bool startOnFavorites;
 
   @override
   State<CategoryBrowserScreen> createState() => _CategoryBrowserScreenState();
@@ -93,7 +122,14 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
   void initState() {
     super.initState();
     _isGrid = SettingsService.instance.isGridView;
-    _currentItems = List.from(widget.items);
+    if (widget.quickAccess) {
+      _viewMode = widget.startOnFavorites ? CategoryViewMode.favorites : CategoryViewMode.recent;
+      _isGrid = false;
+      _currentItems = _quickItems();
+      QuickAccessService.instance.addListener(_quickChanged);
+    } else {
+      _currentItems = List.from(widget.items);
+    }
     _transferSub = TransferManagerService.instance.onTransferFinished.listen((_) {
       if (mounted) {
         setState(() {
@@ -105,6 +141,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
 
   @override
   void dispose() {
+    QuickAccessService.instance.removeListener(_quickChanged);
     _transferSub?.cancel();
     super.dispose();
   }
@@ -186,8 +223,42 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
     return result;
   }
 
+  bool get _isQuickMode =>
+      _viewMode == CategoryViewMode.recent || _viewMode == CategoryViewMode.favorites;
+
+  /// Recently opened, or favorites, as they are on the phone now.
+  List<VfsNode> _quickItems() => _viewMode == CategoryViewMode.favorites
+      ? QuickAccessService.instance.favoriteNodes()
+      : QuickAccessService.instance.recentNodes();
+
+  /// A favorite added or removed, or a file opened: the lists follow.
+  void _quickChanged() {
+    if (!mounted) return;
+    setState(() {
+      final fresh = _quickItems();
+      final paths = {for (final n in fresh) n.path};
+      _currentItems = fresh;
+      _selectedPaths.retainWhere(paths.contains);
+      if (_selectedPaths.isEmpty) _isSelectionMode = false;
+    });
+  }
+
+  void _switchQuickTab(CategoryViewMode mode) {
+    setState(() {
+      _viewMode = mode;
+      _currentItems = _quickItems();
+      _selectedPaths.clear();
+      _isSelectionMode = false;
+      _filterFolderChip = null;
+    });
+  }
+
+  /// Recents keep the order they were opened in, favorites the order they were added in,
+  /// until another order is picked.
+  bool _sortPicked = false;
+
   List<VfsNode> get _displayItems {
-    var list = _currentItems;
+    var list = List.of(_currentItems);
 
     if (_selectedFolderGroup != null) {
       list = list.where((e) => p.dirname(e.path) == _selectedFolderGroup!.folderPath).toList();
@@ -199,6 +270,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       list = list.where((e) => e.name.toLowerCase().contains(_searchQuery.toLowerCase())).toList();
     }
 
+    if (_isQuickMode && !_sortPicked) return list;
     list.sort((a, b) {
       switch (_sort) {
         case CategorySort.newToOld:
@@ -250,7 +322,18 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
   }
 
   Future<void> _openNode(VfsNode node) async {
-    QuickAccessService.instance.addRecent(node);
+    if (node.isDirectory) {
+      await Navigator.push(
+        context,
+        CupertinoPageRoute(
+          builder: (_) => DirectoryBrowserScreen(vfs: widget.localVfs, initialPath: node.path, title: node.name),
+        ),
+      );
+      if (mounted) _refreshCategory();
+      return;
+    }
+    // Opening from Recent keeps the list still while it is looked at
+    if (_viewMode != CategoryViewMode.recent) QuickAccessService.instance.addRecent(node);
     if (node.isVideo) {
       final videoItems = _displayItems.where((e) => e.isVideo).toList();
       final index = videoItems.indexWhere((e) => e.path == node.path);
@@ -378,7 +461,10 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
           label: label,
           selected: _sort == sort,
           onPressed: () {
-            setState(() => _sort = sort);
+            setState(() {
+              _sort = sort;
+              _sortPicked = true;
+            });
             Navigator.pop(context);
           },
         );
@@ -447,6 +533,10 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
   }
 
   Future<void> _refreshCategory({String? folderHint}) async {
+    if (widget.quickAccess) {
+      _quickChanged();
+      return;
+    }
     final before = {for (final e in _currentItems) e.path};
     final fresh = await _readAgain(List.of(_currentItems), folderHint, widget.title.toLowerCase());
     if (!mounted) return;
@@ -720,6 +810,34 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       // The library mixes folders: these work on items from one folder
       onBatchRename: _oneFolder(nodes) == null ? null : () => _batchRename(nodes),
       onCompress: _oneFolder(nodes) == null ? null : () => _compress(nodes),
+      onFavorite: () => _toggleFavorites(nodes),
+      isFavorite: QuickAccessService.instance.allFavorite(nodes),
+      onShowInFolder: nodes.length == 1 ? () => _showInFolder(nodes.first) : null,
+    );
+  }
+
+  Future<void> _toggleFavorites(List<VfsNode> nodes) async {
+    final added = await QuickAccessService.instance.toggleFavorites(nodes);
+    if (!mounted) return;
+    setState(() {
+      _selectedPaths.clear();
+      _isSelectionMode = false;
+    });
+    final what = nodes.length == 1 ? '"${nodes.first.name}"' : '${nodes.length} items';
+    AeroToast.show(
+      context,
+      message: added ? 'Added $what to Favorites' : 'Removed $what from Favorites',
+      tone: AeroToastTone.success,
+    );
+  }
+
+  void _showInFolder(VfsNode node) {
+    final folder = p.dirname(node.path);
+    Navigator.push(
+      context,
+      CupertinoPageRoute(
+        builder: (_) => DirectoryBrowserScreen(vfs: widget.localVfs, initialPath: folder, title: p.basename(folder)),
+      ),
     );
   }
 
@@ -791,6 +909,8 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       );
       return;
     }
+    await QuickAccessService.instance.pathChanged(node.path, newPath);
+    if (!mounted) return;
     setState(() {
       _selectedPaths.clear();
       _isSelectionMode = false;
@@ -1055,6 +1175,112 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
     );
   }
 
+  Widget _buildQuickTabs(bool isDark) {
+    final quick = QuickAccessService.instance;
+    Widget tab(IconData icon, String label) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 14, color: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight),
+              const SizedBox(width: 6),
+              Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+            ],
+          ),
+        );
+    final recentCount = _viewMode == CategoryViewMode.recent ? _currentItems.length : quick.recents.length;
+    final favoriteCount = _viewMode == CategoryViewMode.favorites
+        ? _currentItems.length + quick.favoriteServers.length
+        : quick.favorites.length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+      child: SizedBox(
+        width: double.infinity,
+        child: CupertinoSlidingSegmentedControl<CategoryViewMode>(
+          key: const ValueKey('quick_tabs'),
+          groupValue: _viewMode,
+          backgroundColor: isDark ? const Color(0xFF1E1E20) : const Color(0xFFE5E5EA),
+          thumbColor: isDark ? const Color(0xFF323236) : Colors.white,
+          children: {
+            CategoryViewMode.recent: tab(CupertinoIcons.clock_fill, 'Recent ($recentCount)'),
+            CategoryViewMode.favorites: tab(CupertinoIcons.heart_fill, 'Favorites ($favoriteCount)'),
+          },
+          onValueChanged: (val) {
+            if (val != null && val != _viewMode) _switchQuickTab(val);
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Favorite servers, above the favorite files and folders.
+  Widget _buildFavoriteServers(bool isDark) {
+    final servers = QuickAccessService.instance.favoriteServers;
+    if (servers.isEmpty || widget.onOpenServer == null) return const SizedBox.shrink();
+    return Container(
+      height: 44,
+      margin: const EdgeInsets.only(bottom: 6),
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        itemCount: servers.length,
+        separatorBuilder: (context, i) => const SizedBox(width: 8),
+        itemBuilder: (context, i) {
+          final server = servers[i];
+          return Center(
+            child: Material(
+              color: isDark ? AppleColors.darkElevated : AppleColors.lightElevated,
+              borderRadius: BorderRadius.circular(16),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: () {
+                  Navigator.pop(context);
+                  widget.onOpenServer!(server.target);
+                },
+                onLongPress: () => _serverFavoriteOptions(server),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(CupertinoIcons.archivebox_fill, size: 14, color: AppleColors.systemTeal),
+                      const SizedBox(width: 6),
+                      Text(
+                        server.name,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: isDark ? AppleColors.textPrimary : AppleColors.textPrimaryLight,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _serverFavoriteOptions(Favorite server) {
+    showActionMenu(
+      context,
+      title: server.name,
+      message: 'Server',
+      actions: [
+        AeroAction(
+          icon: CupertinoIcons.heart_slash,
+          label: 'Unfavorite',
+          menuLabel: 'Remove from Favorites',
+          isDestructive: true,
+          onTap: () => QuickAccessService.instance.removeFavorite(server),
+        ),
+      ],
+    );
+  }
+
   Widget _buildFolderChipsBar(bool isDark) {
     final groups = _folderGroups;
     if (groups.length <= 1) return const SizedBox.shrink();
@@ -1216,8 +1442,13 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
                 ),
               ),
 
+            if (widget.quickAccess && !_isSelectionMode) _buildQuickTabs(isDark),
+
+            if (widget.quickAccess && _viewMode == CategoryViewMode.favorites && !_isSelectionMode)
+              _buildFavoriteServers(isDark),
+
             // Top Mode Switcher (Folders vs All Files) when not inside a folder detail
-            if (!isViewingFolderDetail && !_isSelectionMode)
+            if (!widget.quickAccess && !isViewingFolderDetail && !_isSelectionMode)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
                 child: SizedBox(
@@ -1314,7 +1545,12 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
                   : (displayedItems.isEmpty
                       ? Center(
                           child: Text(
-                            'No files found',
+                            _viewMode == CategoryViewMode.recent
+                                ? 'Files you open show up here'
+                                : _viewMode == CategoryViewMode.favorites
+                                    ? 'Tap the heart on a file or folder to add it here'
+                                    : 'No files found',
+                            textAlign: TextAlign.center,
                             style: TextStyle(
                               color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
                             ),

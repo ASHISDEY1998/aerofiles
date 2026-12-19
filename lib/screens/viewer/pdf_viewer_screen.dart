@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/favorite_button.dart';
 
 /// Shows a PDF on this phone, drawn by Android's own PDF renderer.
 class PdfViewerScreen extends StatefulWidget {
@@ -131,6 +132,7 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
       appBar: AppBar(
         title: Text(widget.node.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
+          FavoriteButton(node: widget.node, color: IconTheme.of(context).color ?? Colors.white),
           IconButton(
             icon: const Icon(CupertinoIcons.arrow_up_right_square),
             tooltip: 'Open with',

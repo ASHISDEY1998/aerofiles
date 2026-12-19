@@ -3,15 +3,16 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/vfs_node.dart';
 import 'log_service.dart';
 import 'settings_service.dart';
 
-enum FavoriteKind { folder, server }
+enum FavoriteKind { folder, file, server }
 
-/// A folder on this phone, or a saved server, to open with one tap.
+/// A folder or file on this phone, or a saved server, to open with one tap.
 class Favorite {
   final FavoriteKind kind;
 
@@ -100,10 +101,91 @@ class QuickAccessService extends ChangeNotifier {
     }
   }
 
+  /// Recent files as they are now, newest first.
+  List<VfsNode> recentNodes() => nodesAt(recents.map((r) => r.path));
+
+  /// Favorite files and folders that still exist, the last added first.
+  List<VfsNode> favoriteNodes() =>
+      nodesAt(_favorites.reversed.where((f) => f.kind != FavoriteKind.server).map((f) => f.target));
+
+  List<Favorite> get favoriteServers => _favorites.where((f) => f.kind == FavoriteKind.server).toList();
+
+  /// The files and folders at [paths], skipping any that are gone.
+  static List<VfsNode> nodesAt(Iterable<String> paths) {
+    final nodes = <VfsNode>[];
+    for (final path in paths) {
+      try {
+        final stat = FileStat.statSync(path);
+        if (stat.type == FileSystemEntityType.notFound) continue;
+        nodes.add(VfsNode(
+          path: path,
+          name: p.basename(path),
+          size: stat.size,
+          isDirectory: stat.type == FileSystemEntityType.directory,
+          modified: stat.modified,
+        ));
+      } catch (_) {}
+    }
+    return nodes;
+  }
+
   bool isFavorite(FavoriteKind kind, String target) =>
       _favorites.any((f) => f.kind == kind && f.target == target);
 
   bool isFavoriteFolder(String path) => isFavorite(FavoriteKind.folder, path);
+
+  /// True if the folder or file at [path] is a favorite.
+  bool isFavoritePath(String path) =>
+      _favorites.any((f) => f.kind != FavoriteKind.server && f.target == path);
+
+  /// True if every one of [nodes] is a favorite.
+  bool allFavorite(Iterable<VfsNode> nodes) => nodes.isNotEmpty && nodes.every((n) => isFavoritePath(n.path));
+
+  /// Makes all of [nodes] favorites, or removes them all if they all are already.
+  /// Returns true if they are favorites now.
+  Future<bool> toggleFavorites(List<VfsNode> nodes) async {
+    final add = !allFavorite(nodes);
+    for (final n in nodes) {
+      _favorites.removeWhere((f) => f.kind != FavoriteKind.server && f.target == n.path);
+      if (add) {
+        _favorites.add(Favorite(
+          kind: n.isDirectory ? FavoriteKind.folder : FavoriteKind.file,
+          target: n.path,
+          name: n.name,
+        ));
+      }
+    }
+    notifyListeners();
+    await _save(_favoritesKey, _favorites.map((f) => f.toJson()).toList());
+    await updateHomeScreenWidgets();
+    return add;
+  }
+
+  /// A favorite or recent file was renamed or moved: it keeps its place.
+  Future<void> pathChanged(String from, String to) async {
+    var changed = false;
+    for (var i = 0; i < _favorites.length; i++) {
+      final f = _favorites[i];
+      if (f.kind == FavoriteKind.server) continue;
+      if (f.target == from || f.target.startsWith('$from/')) {
+        final target = to + f.target.substring(from.length);
+        _favorites[i] = Favorite(kind: f.kind, target: target, name: f.target == from ? p.basename(to) : f.name);
+        changed = true;
+      }
+    }
+    for (var i = 0; i < _recents.length; i++) {
+      final r = _recents[i];
+      if (r.path == from || r.path.startsWith('$from/')) {
+        _recents[i] = RecentFile(to + r.path.substring(from.length), r.openedAt);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    notifyListeners();
+    await _save(_favoritesKey, _favorites.map((f) => f.toJson()).toList());
+    await _save(_recentsKey, _recents.map((r) => r.toJson()).toList());
+    await updateHomeScreenWidgets();
+  }
 
   Future<void> toggleFavorite(Favorite favorite) async {
     final index = _favorites.indexWhere((f) => f.kind == favorite.kind && f.target == favorite.target);
@@ -161,7 +243,8 @@ class QuickAccessService extends ChangeNotifier {
     } catch (_) {
       servers = const []; // Settings not loaded yet
     }
-    final favorites = jsonEncode(_favorites.map((f) => f.toJson()).toList());
+    // The Shortcuts widget opens folders and servers
+    final favorites = jsonEncode(_favorites.where((f) => f.kind != FavoriteKind.file).map((f) => f.toJson()).toList());
     final serverJson = jsonEncode(servers);
     // Settings tells about every change, also the theme: only redraw when these changed
     if (_lastSent == '$favorites|$serverJson') return;
