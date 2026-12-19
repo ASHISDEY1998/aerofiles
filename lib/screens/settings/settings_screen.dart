@@ -467,6 +467,18 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                         isDark: isDark,
                       ),
                       _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.rectangle_dock, AppleColors.systemIndigo),
+                        title: 'Mini Player on Back',
+                        subtitle: 'Back keeps a playing video going in a small player. Swipe it sideways to close',
+                        trailing: CupertinoSwitch(
+                          key: const ValueKey('mini_player_switch'),
+                          value: _settings.miniPlayer,
+                          activeTrackColor: AppleColors.systemBlue,
+                          onChanged: (val) => _settings.setMiniPlayer(val),
+                        ),
+                        isDark: isDark,
+                      ),
+                      _buildRowItem(
                         icon: _buildSquircleIcon(Icons.playlist_play_rounded, AppleColors.systemRed),
                         title: 'Autoplay Next Video',
                         subtitle: 'When a video ends, the next one in the folder plays after 5 seconds',

@@ -9,6 +9,7 @@ import 'services/background_transfer_service.dart';
 import 'services/log_service.dart';
 import 'services/quick_access_service.dart';
 import 'services/network/server_route.dart';
+import 'screens/player/mini_player.dart';
 import 'services/security/biometric_service.dart';
 import 'services/network/trusted_certificates.dart';
 import 'services/security/safe_vault_service.dart';
@@ -111,7 +112,10 @@ class AeroFilesApp extends StatelessWidget {
           home: const HomeShell(),
           builder: (context, child) => AppLockOverlay(
             child: TransferProgressOverlay(
-              child: child ?? const SizedBox.shrink(),
+              child: MiniPlayerHost(
+                navigatorKey: AeroFilesApp.navigatorKey,
+                child: child ?? const SizedBox.shrink(),
+              ),
             ),
           ),
         );

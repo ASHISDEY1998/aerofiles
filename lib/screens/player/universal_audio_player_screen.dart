@@ -18,6 +18,7 @@ import '../../widgets/aero_toast.dart';
 import '../../widgets/file_prompts.dart';
 import '../../widgets/aero_dialog.dart';
 import '../../widgets/favorite_button.dart';
+import 'mini_player.dart';
 
 class UniversalAudioPlayerScreen extends StatefulWidget {
   final List<VfsNode> playlist;
@@ -72,6 +73,8 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
   @override
   void initState() {
     super.initState();
+    // Music replaces a video in the mini player
+    MiniPlayer.close();
     _playlist = List.from(widget.playlist);
     _currentIndex = widget.initialIndex.clamp(0, _playlist.isEmpty ? 0 : _playlist.length - 1);
 

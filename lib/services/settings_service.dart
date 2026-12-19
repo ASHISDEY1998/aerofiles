@@ -28,6 +28,7 @@ class SettingsService extends ChangeNotifier {
   int _tailscaleOffMinutes = 15;
   bool _autoPip = true;
   bool _autoPlayNext = true;
+  bool _miniPlayer = true;
   final List<NetworkConnection> _savedConnections = [];
 
   ThemeMode get themeMode => _themeMode;
@@ -48,6 +49,15 @@ class SettingsService extends ChangeNotifier {
     _autoPip = on;
     notifyListeners();
     if (_initialized) await _prefs.setBool('auto_pip', on);
+  }
+
+  /// Back while a video plays keeps it going in a small player above the app.
+  bool get miniPlayer => _miniPlayer;
+
+  Future<void> setMiniPlayer(bool on) async {
+    _miniPlayer = on;
+    notifyListeners();
+    if (_initialized) await _prefs.setBool('mini_player', on);
   }
 
   /// At the end of a video the next one in the folder plays, after a short countdown.
@@ -103,6 +113,7 @@ class SettingsService extends ChangeNotifier {
     _tailscaleOffMinutes = _prefs.getInt('tailscale_off_minutes') ?? 15;
     _autoPip = _prefs.getBool('auto_pip') ?? true;
     _autoPlayNext = _prefs.getBool('auto_play_next') ?? true;
+    _miniPlayer = _prefs.getBool('mini_player') ?? true;
 
     // Load saved network connections (Dual persistence: SharedPreferences + Persistent File Backup)
     _savedConnections.clear();

@@ -10,6 +10,7 @@ import '../../services/file_operation_service.dart';
 import '../../services/log_service.dart';
 import '../../services/media/media_player_service.dart';
 import '../../services/settings_service.dart';
+import 'mini_player.dart';
 import '../../services/media/playback_history_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
@@ -35,6 +36,9 @@ class UniversalVideoPlayerScreen extends StatefulWidget {
   final int initialIndex;
   final VfsProvider? vfs;
 
+  /// The engine of a video coming back from the mini player: it plays on where it was.
+  final MediaPlayerService? resumeService;
+
   const UniversalVideoPlayerScreen({
     super.key,
     required this.title,
@@ -42,6 +46,7 @@ class UniversalVideoPlayerScreen extends StatefulWidget {
     this.playlist,
     this.initialIndex = 0,
     this.vfs,
+    this.resumeService,
   });
 
   @override
@@ -132,7 +137,10 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   @override
   void initState() {
     super.initState();
-    _mediaService = MediaPlayerService();
+    final resuming = widget.resumeService != null;
+    // Another video, or music, replaces the one in the mini player
+    if (!resuming) MiniPlayer.close();
+    _mediaService = widget.resumeService ?? MediaPlayerService();
     _playlist = widget.playlist != null ? List<VfsNode>.from(widget.playlist!) : [];
     _currentIndex = widget.initialIndex;
     _currentTitle = widget.title;
@@ -158,10 +166,25 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _triedModesForVideo.clear();
     _initDeviceSliders();
     _startHideTimer();
-    _checkSavedPlaybackPosition();
+    if (resuming) {
+      // Already playing: only the screen is new
+      final params = _mediaService.player.state.videoParams;
+      final w = params.dw ?? params.w ?? 0;
+      final h = params.dh ?? params.h ?? 0;
+      _frameShown = true;
+      if (w > 0 && h > 0) {
+        _videoWidth = w;
+        _videoHeight = h;
+        _orientationSetFor = _currentIndex;
+        if (w != h) WidgetsBinding.instance.addPostFrameCallback((_) => _lockOrientation(landscape: w > h));
+      }
+    } else {
+      _checkSavedPlaybackPosition();
+    }
     // Wait until the Video widget and Android SurfaceProducer mount before opening stream
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) return;
+      if (!mounted || resuming) return;
+      if (_showMissing(_playlist.isEmpty ? null : _playlist[_currentIndex], _currentPlaybackUri)) return;
       await _mediaService.openMedia(_currentPlaybackUri);
       if (mounted) {
         _startDecodeWatchdog();
@@ -212,6 +235,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       if (w == null || h == null || w <= 0 || h <= 0) return;
       _videoWidth = w;
       _videoHeight = h;
+      if (!_frameShown) setState(() => _frameShown = true);
       _updateAutoPip();
       // Each new video opens the way it was filmed, until the user turns the screen
       if (_orientationSetFor == _currentIndex) return;
@@ -372,6 +396,54 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     } else {
       _hideTimer?.cancel();
     }
+  }
+
+  /// False until this video reports its picture: until then the native surface may still
+  /// hold the last frame of the video played before, so it is covered.
+  bool _frameShown = false;
+
+  /// The file is not there (moved or deleted): nothing to retry or decode.
+  bool _missingFile = false;
+
+  /// Shows "not found" for a file on this phone that is gone. True if it is.
+  bool _showMissing(VfsNode? node, String uri) {
+    final onPhone = !uri.contains('://') && (node == null || !node.isRemote);
+    if (!onPhone || File(uri).existsSync()) return false;
+    LogService.instance.warn('PLAYER', 'Video not found: $uri');
+    _decodeWatchdogTimer?.cancel();
+    _mediaService.stop();
+    setState(() {
+      _missingFile = true;
+      _playbackError = 'This video is no longer here. It may have been moved or deleted.';
+      _showControls = true;
+    });
+    return true;
+  }
+
+  /// Back keeps a playing video going in the small player above the app, as on YouTube.
+  bool _minimized = false;
+
+  bool get _canMinimize =>
+      SettingsService.instance.miniPlayer &&
+      !_missingFile &&
+      _playbackError == null &&
+      !_isSwitchingVideo &&
+      _mediaService.player.state.playing &&
+      _playlist.isNotEmpty;
+
+  void _minimize() {
+    _minimized = true;
+    final session = MiniPlayerSession(
+      service: _mediaService,
+      playlist: List.of(_playlist),
+      index: _currentIndex,
+      vfs: widget.vfs,
+      title: _currentTitle,
+      uri: _currentPlaybackUri,
+    );
+    Navigator.pop(context, _hasDeletedAny || _hasModifiedAny);
+    // Once the full screen player has gone, so the two never place the video at once
+    Future<void>.delayed(const Duration(milliseconds: 380), () => MiniPlayer.show(session));
   }
 
   /// The video's size, for the PiP window's shape.
@@ -568,6 +640,8 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _currentTitle = node.name;
       _isSwitchingVideo = true;
       _playbackError = null;
+      _missingFile = false;
+      _frameShown = false;
       _showResumeBanner = false;
       _triedModesForVideo.clear();
       _hasRetriedTsRepair = false;
@@ -584,6 +658,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       }
       _currentPlaybackUri = uri;
       LogService.instance.info('PLAYER', 'Switching video index $index: "${node.name}" uri: $uri');
+      if (_showMissing(node, uri)) return;
       await _mediaService.openMedia(uri);
       _startDecodeWatchdog();
       _checkSavedPlaybackPosition();
@@ -938,7 +1013,8 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _mediaService.player.state.duration,
     );
 
-    _mediaService.dispose();
+    // Handed to the mini player: the video plays on there
+    if (!_minimized) _mediaService.dispose();
 
     // Restore edge-to-edge UI and unlock all orientations for tablets and phones
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -1628,6 +1704,10 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
+        if (_canMinimize) {
+          _minimize();
+          return;
+        }
         Navigator.pop(context, _hasDeletedAny || _hasModifiedAny);
       },
       child: Focus(
@@ -1676,9 +1756,13 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                 fit: _videoFit,
                 scale: _scale,
                 pan: _panOffset,
+                keepAttached: () => _minimized,
               ),
             ),
           ),
+
+          // Hides a frame left over from the video played before
+          if (!_frameShown) const Positioned.fill(child: IgnorePointer(child: ColoredBox(color: Colors.black))),
 
           // Fullscreen zero-delay tap & gesture overlay directly above Video and below Controls
           Positioned.fill(
@@ -1892,8 +1976,8 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                     children: [
                       const Icon(CupertinoIcons.exclamationmark_triangle_fill, color: AppleColors.systemOrange, size: 36),
                       const SizedBox(height: 12),
-                      const Text(
-                        'Unable to Play Video',
+                      Text(
+                        _missingFile ? 'Video Not Found' : 'Unable to Play Video',
                         style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold, decoration: TextDecoration.none),
                       ),
                       const SizedBox(height: 6),
@@ -1909,7 +1993,31 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                         alignment: WrapAlignment.center,
                         spacing: 10,
                         runSpacing: 10,
-                        children: [
+                        children: _missingFile
+                            ? [
+                                CupertinoButton(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                  color: AppleColors.systemBlue,
+                                  borderRadius: BorderRadius.circular(12),
+                                  onPressed: () => Navigator.pop(context, true),
+                                  child: const Text(
+                                    'Close',
+                                    style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                                if (_hasNext)
+                                  CupertinoButton(
+                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                    color: Colors.white12,
+                                    borderRadius: BorderRadius.circular(12),
+                                    onPressed: () => _playVideoAtIndex(_currentIndex + 1),
+                                    child: const Text(
+                                      'Next Video',
+                                      style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                              ]
+                            : [
                           CupertinoButton(
                             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                             color: AppleColors.systemBlue,

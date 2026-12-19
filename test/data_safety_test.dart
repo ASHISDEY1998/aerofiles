@@ -59,6 +59,48 @@ void main() {
       }
     }
 
+    test('the same video moved twice is queued once and nothing fails', () async {
+      final video = file('WhatsApp/VID-0028.mp4', 'video-bytes');
+      final dest = Directory(p.join(temp.path, 'Movies'))..createSync();
+      final vfs = LocalVfs();
+      mgr.clearFinished();
+      final before = mgr.tasks.value.length;
+      // Two taps on Move before the folder list caught up
+      for (var i = 0; i < 2; i++) {
+        await mgr.startTransfer(items: [node(video)], targetDirPath: dest.path, targetVfs: vfs, sourceVfs: vfs, isMove: true);
+      }
+      for (var i = 0; i < 200 && mgr.tasks.value.any((t) => t.isActive); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final mine = mgr.tasks.value.skip(before).toList();
+      expect(mine, hasLength(1));
+      expect(mine.single.status, TransferStatus.completed);
+      expect(File(p.join(dest.path, 'VID-0028.mp4')).readAsStringSync(), 'video-bytes');
+      expect(video.existsSync(), isFalse);
+
+      // Moving the old entry again after it finished: no "Transfer failed", it is already there
+      final stale = VfsNode(path: video.path, name: 'VID-0028.mp4', size: 11, isDirectory: false, modified: DateTime(2026));
+      await mgr.startTransfer(items: [stale], targetDirPath: dest.path, targetVfs: vfs, sourceVfs: vfs, isMove: true);
+      for (var i = 0; i < 200 && mgr.tasks.value.any((t) => t.isActive); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(mgr.tasks.value.where((t) => t.isFailedOrPaused), isEmpty);
+    });
+
+    test('a move whose file vanished says so', () async {
+      final dest = Directory(p.join(temp.path, 'Movies'))..createSync();
+      final vfs = LocalVfs();
+      final gone = VfsNode(path: p.join(temp.path, 'gone.mp4'), name: 'gone.mp4', size: 5, isDirectory: false, modified: DateTime(2026));
+      await mgr.startTransfer(items: [gone], targetDirPath: dest.path, targetVfs: vfs, sourceVfs: vfs, isMove: true);
+      for (var i = 0; i < 200 && mgr.tasks.value.any((t) => t.isActive); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final task = mgr.tasks.value.lastWhere((t) => t.name == 'gone.mp4');
+      expect(task.status, TransferStatus.failed);
+      expect(task.errorMessage, contains('no longer in its folder'));
+      mgr.clearFinished();
+    });
+
     test('a move into its own folder changes nothing', () async {
       final f = file('a.txt', 'content');
       final inside = file('folder/b.txt', 'inside');
