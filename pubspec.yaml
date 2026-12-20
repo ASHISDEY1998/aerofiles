@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2.14.1+91
+version: 2.14.2-beta.1+92
 
 environment:
   sdk: ^3.12.2
@@ -81,7 +81,7 @@ flutter_launcher_icons:
   ios: true
   image_path: "assets/app_icon.png"
   min_sdk_android: 21
-  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_background: "#0268EA"
   adaptive_icon_foreground: "assets/app_icon_foreground.png"
 
 # For information on the generic Dart part of this file, see the
