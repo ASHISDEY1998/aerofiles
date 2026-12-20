@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.media.session.MediaSession
 import android.os.Build
 import android.os.IBinder
+import android.net.wifi.WifiManager
 import android.os.PowerManager
 
 /**
@@ -45,6 +46,8 @@ class PlaybackService : Service() {
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
+    // Keeps Wi-Fi awake with the screen off, so a video from a server does not stutter
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -95,6 +98,16 @@ class PlaybackService : Service() {
                 acquire(4 * 60 * 60 * 1000L)
             }
         }
+        if (wifiLock == null) {
+            try {
+                val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                @Suppress("DEPRECATION")
+                wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "AeroFiles::BackgroundPlay").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            } catch (_: Exception) {}
+        }
         return START_NOT_STICKY
     }
 
@@ -103,6 +116,10 @@ class PlaybackService : Service() {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {}
         wakeLock = null
+        try {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        } catch (_: Exception) {}
+        wifiLock = null
         super.onDestroy()
     }
 }

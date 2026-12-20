@@ -14,15 +14,29 @@ class VideoMergeDialog extends StatefulWidget {
   const VideoMergeDialog({
     super.key,
     required this.orderedVideos,
+    this.allowReplace = true,
+    this.onSaved,
   });
+
+  /// False for videos copied from a server: the originals there are never replaced.
+  final bool allowReplace;
+
+  /// Gets the path of the merged video once it is saved.
+  final ValueChanged<String>? onSaved;
 
   static Future<bool> show(
     BuildContext context, {
     required List<VfsNode> orderedVideos,
+    bool allowReplace = true,
+    ValueChanged<String>? onSaved,
   }) async {
     final result = await showCupertinoModalPopup<bool>(
       context: context,
-      builder: (ctx) => VideoMergeDialog(orderedVideos: orderedVideos),
+      builder: (ctx) => VideoMergeDialog(
+        orderedVideos: orderedVideos,
+        allowReplace: allowReplace,
+        onSaved: onSaved,
+      ),
     );
     return result ?? false;
   }
@@ -56,6 +70,11 @@ class _VideoMergeDialogState extends State<VideoMergeDialog> {
       ),
     );
 
+    if (result != null) widget.onSaved?.call(result);
+    if (result != null && mounted && widget.onSaved != null) {
+      Navigator.of(context).pop(true);
+      return;
+    }
     if (result != null && mounted) {
       final navContext = Navigator.of(context).context;
       Navigator.of(context).pop(true);
@@ -255,7 +274,7 @@ class _VideoMergeDialogState extends State<VideoMergeDialog> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   // Save Option Segmented Control
-                  SizedBox(
+                  if (widget.allowReplace) SizedBox(
                     width: double.infinity,
                     child: CupertinoSlidingSegmentedControl<VideoSaveOption>(
                       groupValue: _saveOption,
@@ -274,7 +293,7 @@ class _VideoMergeDialogState extends State<VideoMergeDialog> {
                       },
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  if (widget.allowReplace) const SizedBox(height: 14),
 
                   // Start Merge Button
                   SizedBox(

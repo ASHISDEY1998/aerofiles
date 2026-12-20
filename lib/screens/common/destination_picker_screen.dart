@@ -1,11 +1,14 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
+import '../../models/aerolink_models.dart';
 import '../../models/network_connection.dart';
 import '../../models/usb_drive_info.dart';
 import '../../models/vfs_node.dart';
 import '../../services/settings_service.dart';
 import '../../services/usb_service.dart';
+import '../../services/network/aerolink_service.dart';
+import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/sftp_vfs.dart';
 import '../../services/network/server_route.dart';
@@ -87,12 +90,27 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
   VfsProvider? _activeNetworkVfs;
   VfsProvider? _ownedNetworkVfs;
   NetworkConnection? _selectedConnection;
+  AeroLinkDevice? _selectedDevice;
   String? _lastLocalPath;
   String? _lastNetworkPath;
   late final Future<String> _downloadsPathFuture;
 
   List<NetworkConnection> get _availableConnections {
     return SettingsService.instance.savedConnections;
+  }
+
+  /// Paired AeroLink devices that are online now, so files can go to them too.
+  List<AeroLinkDevice> get _aeroLinkDevices => AeroLinkService.instance.nearbyDevices.value
+      .where((d) => d.isPaired && d.isOnline)
+      .toList();
+
+  int get _networkTargetCount => _availableConnections.length + _aeroLinkDevices.length;
+
+  /// On an AeroLink device: false at the top (the list of shared folders) and in folders
+  /// its owner keeps view-only.
+  bool get _aeroLinkWritableHere {
+    final vfs = _currentVfs;
+    return vfs is! AeroLinkVfs || vfs.canWrite(_currentPath);
   }
 
   void _disposeOwnedNetworkVfs() {
@@ -116,16 +134,18 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
     final initVfs = widget.initialVfs;
     final initPath = widget.initialPath;
 
-    if (initVfs is SmbVfs || initVfs is SftpVfs || initVfs is WebDavVfs) {
+    if (initVfs != null && initVfs is! LocalVfs) {
       _selectedTab = 1;
       _activeNetworkVfs = initVfs;
-      _currentVfs = initVfs!;
+      _currentVfs = initVfs;
       _currentPath = initPath ?? initVfs.rootPath;
       _lastLocalPath = mainRoot;
       _lastNetworkPath = _currentPath;
 
       final match = _availableConnections.where((c) => c.id == initVfs.providerId);
-      if (match.isNotEmpty) {
+      if (initVfs is AeroLinkVfs) {
+        _selectedDevice = initVfs.device;
+      } else if (match.isNotEmpty) {
         _selectedConnection = match.first;
       } else if (initVfs is SmbVfs) {
         _selectedConnection = initVfs.connection;
@@ -221,6 +241,7 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
     setState(() {
       _isLoading = true;
       _selectedConnection = conn;
+      _selectedDevice = null;
     });
 
     _disposeOwnedNetworkVfs();
@@ -263,13 +284,49 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
     }
   }
 
+  Future<void> _connectToDevice(AeroLinkDevice device) async {
+    final token = device.authToken;
+    if (token == null || token.isEmpty) return;
+    setState(() {
+      _isLoading = true;
+      _selectedDevice = device;
+    });
+    _disposeOwnedNetworkVfs();
+    final vfs = AeroLinkVfs(device: device, authToken: token);
+    _ownedNetworkVfs = vfs;
+    _activeNetworkVfs = vfs;
+    _currentVfs = vfs;
+    _currentPath = vfs.rootPath;
+    _lastNetworkPath = _currentPath;
+    await _loadDirectory();
+  }
+
+  /// Opens the first place the network tab can show: a saved server, else an AeroLink device.
+  void _openFirstNetworkTarget() {
+    if (_availableConnections.isNotEmpty) {
+      _connectToNetwork(_selectedConnection ?? _availableConnections.first);
+      return;
+    }
+    final devices = _aeroLinkDevices;
+    if (devices.isNotEmpty) {
+      _connectToDevice(devices.first);
+      return;
+    }
+    setState(() {
+      _folders = [];
+      _errorMessage = 'No saved servers or paired AeroLink devices nearby';
+      _isLoading = false;
+    });
+  }
+
   void _showConnectionSwitcher() {
     showCupertinoModalPopup(
       context: context,
       builder: (ctx) => AeroActionSheet(
         title: const Text('Select Network Storage'),
-        actions: _availableConnections.map((conn) {
-          final isSelected = conn.id == _selectedConnection?.id;
+        actions: [
+          ..._availableConnections.map((conn) {
+          final isSelected = _selectedDevice == null && conn.id == _selectedConnection?.id;
           return AeroSheetAction(
             icon: CupertinoIcons.rectangle_stack,
             label: conn.name,
@@ -280,7 +337,18 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
               _connectToNetwork(conn);
             },
           );
-        }).toList(),
+          }),
+          ..._aeroLinkDevices.map((device) => AeroSheetAction(
+                icon: CupertinoIcons.antenna_radiowaves_left_right,
+                label: device.deviceName,
+                subtitle: 'AeroLink',
+                selected: device.deviceId == _selectedDevice?.deviceId,
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _connectToDevice(device);
+                },
+              )),
+        ],
       ),
     );
   }
@@ -310,6 +378,10 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
   }
 
   String get _networkSegmentLabel {
+    if (_selectedDevice != null ||
+        (_selectedConnection == null && _availableConnections.isEmpty && _aeroLinkDevices.isNotEmpty)) {
+      return 'Network (AeroLink)';
+    }
     final proto = _selectedConnection?.protocol;
     switch (proto) {
       case ProtocolType.webdav:
@@ -333,6 +405,10 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
     final bool isSmbRoot = _selectedTab == 1 &&
         _currentVfs is SmbVfs &&
         (_currentPath.isEmpty || _currentPath == '/');
+    // An AeroLink device takes files only inside a shared folder its owner opened for changes
+    final bool aeroLinkBlocked = _selectedTab == 1 && !_aeroLinkWritableHere;
+    final bool atAeroLinkTop = aeroLinkBlocked && (_currentPath.isEmpty || _currentPath == '/');
+    final bool cannotPick = isSmbRoot || aeroLinkBlocked;
     final activeRoot = _selectedTab == 0 ? _localRootPath : _currentVfs.rootPath;
     final bool canGoUp = DestinationPickerScreen.parentPathFor(_currentPath, activeRoot) != null;
 
@@ -419,14 +495,8 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
                       _currentVfs = _activeNetworkVfs!;
                       _currentPath = _lastNetworkPath ?? _activeNetworkVfs!.rootPath;
                       _loadDirectory();
-                    } else if (_availableConnections.isNotEmpty) {
-                      final conn = _selectedConnection ?? _availableConnections.first;
-                      _connectToNetwork(conn);
                     } else {
-                      setState(() {
-                        _folders = [];
-                        _isLoading = false;
-                      });
+                      _openFirstNetworkTarget();
                     }
                   }
                 },
@@ -529,14 +599,16 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
                 child: Row(
                   children: [
                     Icon(
-                      CupertinoIcons.cloud,
+                      _selectedDevice != null
+                          ? CupertinoIcons.antenna_radiowaves_left_right
+                          : CupertinoIcons.cloud,
                       size: 16,
                       color: isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight,
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        _selectedConnection?.name ?? _currentVfs.displayName,
+                        _selectedDevice?.deviceName ?? _selectedConnection?.name ?? _currentVfs.displayName,
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
@@ -544,7 +616,7 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
                         ),
                       ),
                     ),
-                    if (_availableConnections.length > 1)
+                    if (_networkTargetCount > 1)
                       CupertinoButton(
                         padding: EdgeInsets.zero,
                         minimumSize: Size.zero,
@@ -701,12 +773,12 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
                   ),
                   const SizedBox(width: 12),
                   CupertinoButton(
-                    color: isSmbRoot
+                    color: cannotPick
                         ? (isDark ? AppleColors.darkTertiary : AppleColors.lightBorderStroke)
                         : (isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight),
                     padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                     borderRadius: BorderRadius.circular(14),
-                    onPressed: isSmbRoot
+                    onPressed: cannotPick
                         ? null
                         : () {
                             _isReturningTarget = true;
@@ -718,10 +790,16 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
                             });
                           },
                     child: Text(
-                      isSmbRoot ? 'Select a Drive/Folder' : '${widget.actionTitle} Here',
+                      isSmbRoot
+                          ? 'Select a Drive/Folder'
+                          : atAeroLinkTop
+                              ? 'Select a Shared Folder'
+                              : aeroLinkBlocked
+                                  ? 'View-only Folder'
+                                  : '${widget.actionTitle} Here',
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
-                        color: isSmbRoot ? Colors.white54 : Colors.white,
+                        color: cannotPick ? Colors.white54 : Colors.white,
                         fontSize: 14,
                       ),
                     ),

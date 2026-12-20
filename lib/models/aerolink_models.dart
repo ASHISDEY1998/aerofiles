@@ -6,13 +6,20 @@ class AeroLinkShare {
   final DateTime addedAt;
   final bool isFile;
 
+  /// Paired devices may add, rename, move and delete in it. Off until the owner allows it.
+  final bool writable;
+
   AeroLinkShare({
     required this.id,
     required this.name,
     required this.localPath,
     required this.addedAt,
     this.isFile = false,
+    this.writable = false,
   });
+
+  AeroLinkShare withWritable(bool on) =>
+      AeroLinkShare(id: id, name: name, localPath: localPath, addedAt: addedAt, isFile: isFile, writable: on);
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -20,6 +27,7 @@ class AeroLinkShare {
         'localPath': localPath,
         'addedAt': addedAt.toIso8601String(),
         'isFile': isFile,
+        'writable': writable,
       };
 
   factory AeroLinkShare.fromJson(Map<String, dynamic> json) => AeroLinkShare(
@@ -28,6 +36,7 @@ class AeroLinkShare {
         localPath: json['localPath'] as String? ?? '',
         addedAt: DateTime.tryParse(json['addedAt'] as String? ?? '') ?? DateTime.now(),
         isFile: (json['isFile'] as bool?) ?? false,
+        writable: (json['writable'] as bool?) ?? false,
       );
 }
 

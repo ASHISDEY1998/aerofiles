@@ -45,7 +45,10 @@ class TextContent {
 class TextViewerScreen extends StatefulWidget {
   final VfsNode node;
 
-  const TextViewerScreen({super.key, required this.node});
+  /// The file on its server when [node] is a copy of it on this phone: favorites keep that one.
+  final VfsNode? original;
+
+  const TextViewerScreen({super.key, required this.node, this.original});
 
   /// Files this viewer opens.
   static bool canShow(VfsNode node) {
@@ -176,7 +179,7 @@ class _TextViewerScreenState extends State<TextViewerScreen> {
               )
             : Text(widget.node.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
-          FavoriteButton(node: widget.node, color: IconTheme.of(context).color ?? Colors.white),
+          FavoriteButton(node: widget.original ?? widget.node, color: IconTheme.of(context).color ?? Colors.white),
           IconButton(
             icon: Icon(_searching ? CupertinoIcons.xmark : CupertinoIcons.search),
             tooltip: _searching ? 'Close search' : 'Find',

@@ -60,9 +60,10 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
   late final AnimationController _discAnimController;
 
   bool get _isReadOnly {
-    if (widget.vfs is AeroLinkVfs) return true;
     if (_playlist.isNotEmpty && _currentIndex < _playlist.length) {
       final cur = _playlist[_currentIndex];
+      final vfs = widget.vfs;
+      if (vfs is AeroLinkVfs) return !vfs.canWrite(cur.path);
       if (cur.path.contains('/aerolink/stream') || cur.path.startsWith('http://') || cur.path.startsWith('https://')) {
         return true;
       }
@@ -431,7 +432,7 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
     if (_isReadOnly) {
       AeroToast.show(
         context,
-        message: 'Cannot modify remote files. AeroLink storage is read-only.',
+        message: 'This shared folder is view-only. Its owner can allow changes in AeroLink settings.',
         tone: AeroToastTone.warning,
         position: AeroToastPosition.top,
         topOffset: MediaQuery.of(context).padding.top + 64,

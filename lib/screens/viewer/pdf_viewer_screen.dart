@@ -11,7 +11,10 @@ import '../../widgets/favorite_button.dart';
 class PdfViewerScreen extends StatefulWidget {
   final VfsNode node;
 
-  const PdfViewerScreen({super.key, required this.node});
+  /// The file on its server when [node] is a copy of it on this phone: favorites keep that one.
+  final VfsNode? original;
+
+  const PdfViewerScreen({super.key, required this.node, this.original});
 
   static const _channel = MethodChannel('com.aerofiles.app/storage');
 
@@ -132,7 +135,7 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
       appBar: AppBar(
         title: Text(widget.node.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
-          FavoriteButton(node: widget.node, color: IconTheme.of(context).color ?? Colors.white),
+          FavoriteButton(node: widget.original ?? widget.node, color: IconTheme.of(context).color ?? Colors.white),
           IconButton(
             icon: const Icon(CupertinoIcons.arrow_up_right_square),
             tooltip: 'Open with',

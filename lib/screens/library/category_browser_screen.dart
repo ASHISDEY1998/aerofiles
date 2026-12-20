@@ -13,6 +13,7 @@ import '../../services/security/safe_vault_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/transfer_manager_service.dart';
 import '../../services/vfs/local_vfs.dart';
+import '../../services/vfs/remote_files.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
@@ -321,7 +322,53 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
     await _openNode(node);
   }
 
+  /// The server a file from Recent or Favorites is on, connected again if needed (through
+  /// Tailscale when away from home). Null if it cannot be reached; the user is told.
+  Future<VfsProvider?> _serverFor(VfsNode node) async {
+    final vfs = await RemoteFiles.instance.vfsFor(node.remoteStorageId);
+    if (vfs == null && mounted) {
+      AeroToast.show(
+        context,
+        message: node.remoteStorageId?.startsWith('aerolink_') == true
+            ? 'The AeroLink device with "${node.name}" is not nearby'
+            : 'Can\'t reach the server with "${node.name}". Check that it is on.',
+        tone: AeroToastTone.warning,
+      );
+    }
+    return vfs;
+  }
+
+  Future<void> _openRemote(VfsNode node) async {
+    final vfs = await _serverFor(node);
+    if (vfs == null || !mounted) return;
+    if (node.isDirectory) {
+      await Navigator.push(
+        context,
+        CupertinoPageRoute(builder: (_) => DirectoryBrowserScreen(vfs: vfs, initialPath: node.path, title: node.name)),
+      );
+    } else {
+      // Opening from Recent keeps the list still while it is looked at
+      await openSingleFile(context, node, vfs, remember: _viewMode != CategoryViewMode.recent);
+    }
+  }
+
+  Future<void> _showRemoteInFolder(VfsNode node) async {
+    final vfs = await _serverFor(node);
+    if (vfs == null || !mounted) return;
+    final folder = p.posix.dirname(node.path);
+    Navigator.push(
+      context,
+      CupertinoPageRoute(
+        builder: (_) => DirectoryBrowserScreen(vfs: vfs, initialPath: folder, title: p.posix.basename(folder)),
+      ),
+    );
+  }
+
   Future<void> _openNode(VfsNode node) async {
+    if (node.isRemote) {
+      await _openRemote(node);
+      return;
+    }
     if (node.isDirectory) {
       await Navigator.push(
         context,
@@ -411,7 +458,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
 
   Future<void> _handleNodeLongPress(VfsNode node) async {
     HapticFeedback.mediumImpact();
-    if (node.isImage || node.isVideo) {
+    if ((node.isImage || node.isVideo) && !node.isRemote) {
       final isSelected = _selectedPaths.contains(node.path);
       final action = await MediaQuickPreviewModal.show(
         context,
@@ -793,6 +840,41 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
           action();
         };
     final files = FileOperationService.instance;
+    if (nodes.any((n) => n.isRemote)) {
+      // On a server: what works from here. Everything else is in its folder.
+      final single = nodes.length == 1 ? nodes.first : null;
+      final favorite = QuickAccessService.instance.allFavorite(nodes);
+      return [
+        AeroAction(
+          icon: CupertinoIcons.info_circle,
+          label: 'Info',
+          menuLabel: single == null ? 'Details' : (single.isVideo ? 'Video Info' : 'File Details'),
+          onTap: () => files.showInfo(context, nodes),
+        ),
+        if (nodes.every((n) => !n.isDirectory))
+          AeroAction(icon: CupertinoIcons.share, label: 'Share', onTap: () => files.shareItems(context, nodes)),
+        if (single != null && !single.isDirectory)
+          AeroAction(
+            icon: CupertinoIcons.arrow_up_right_square,
+            label: 'Open with',
+            menuLabel: 'Open with...',
+            onTap: () => files.openWith(context, single),
+          ),
+        if (single != null)
+          AeroAction(
+            icon: CupertinoIcons.folder,
+            label: 'Folder',
+            menuLabel: 'Show in Folder',
+            onTap: () => _showRemoteInFolder(single),
+          ),
+        AeroAction(
+          icon: favorite ? CupertinoIcons.heart_slash : CupertinoIcons.heart,
+          label: favorite ? 'Unfavorite' : 'Favorite',
+          menuLabel: favorite ? 'Remove from Favorites' : 'Add to Favorites',
+          onTap: () => _toggleFavorites(nodes),
+        ),
+      ];
+    }
     return fileActions(
       nodes: nodes,
       vaultEnabled: SafeVaultService.instance.isVaultEnabled,

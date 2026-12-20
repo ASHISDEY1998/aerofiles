@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 import '../models/vfs_node.dart';
 import '../services/app_update_service.dart';
+import '../services/network/aerolink_service.dart';
 import '../services/quick_access_service.dart';
 import '../services/recycle_bin_service.dart';
 import '../services/security/safe_vault_service.dart';
@@ -191,6 +192,9 @@ class _HomeShellState extends State<HomeShell> {
         SettingsService.instance.autoEmptySince().then((since) => _recycleBinService.deleteExpired(since: since)),
       );
     }
+
+    // Nearby devices find this phone again without opening AeroLink first
+    unawaited(AeroLinkService.instance.resumeSharingIfOn());
 
     if (mounted) {
       setState(() => _ready = true);

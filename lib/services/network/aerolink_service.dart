@@ -6,12 +6,14 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:mime/mime.dart';
 import 'package:network_info_plus/network_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/aerolink_models.dart';
 import '../log_service.dart';
+import '../recycle_bin_service.dart';
 import '../vfs/byte_range.dart';
 import 'aerolink_identity.dart';
 
@@ -276,6 +278,14 @@ class AeroLinkService {
     return true;
   }
 
+  /// Lets paired devices change files in a shared folder, or stops it.
+  Future<void> setShareWritable(String id, bool on) async {
+    final i = _sharedFolders.indexWhere((s) => s.id == id);
+    if (i < 0 || _sharedFolders[i].isFile) return;
+    _sharedFolders[i] = _sharedFolders[i].withWritable(on);
+    await _saveShares();
+  }
+
   Future<void> removeShare(String id) async {
     _sharedFolders.removeWhere((s) => s.id == id);
     await _saveShares();
@@ -303,6 +313,10 @@ class AeroLinkService {
 
       // Start periodic UDP beacon
       _startBeaconBroadcaster();
+      // Questions from devices that scan arrive as broadcasts too
+      _holdMulticast(true);
+      await _prefs.setBool(_keySharingOn, true);
+      _keepAlive(true);
       LogService.instance.info('AEROLINK', 'AeroLink server running on port $defaultServerPort');
       return true;
     } catch (e, st) {
@@ -316,9 +330,25 @@ class AeroLinkService {
     }
   }
 
+  static const _keySharingOn = 'aerolink_sharing_on';
+
+  /// Starts sharing again if it was on when the app last closed, so other devices find this one
+  /// without opening AeroLink first.
+  Future<void> resumeSharingIfOn() async {
+    try {
+      await init();
+      if (_prefs.getBool(_keySharingOn) ?? false) await startSharing();
+    } catch (e) {
+      LogService.instance.warn('AEROLINK', 'Could not start sharing again: $e');
+    }
+  }
+
   Future<void> stopSharing() async {
     // Send farewell beacon before stopping
     _sendFarewellBeacon();
+    if (isSharingActive.value) _holdMulticast(false);
+    await _prefs.setBool(_keySharingOn, false);
+    _keepAlive(false);
 
     _beaconTimer?.cancel();
     _beaconTimer = null;
@@ -507,6 +537,7 @@ class AeroLinkService {
             'itemCount': count,
             'isFile': isFile,
             'size': size,
+            'writable': s.writable && !isFile,
           };
         }).toList();
 
@@ -617,6 +648,12 @@ class AeroLinkService {
         return;
       }
 
+      // 8. Changes: only in folders the owner opened for changes
+      if (request.method == 'POST' && _writeEndpoints.contains(path)) {
+        await _handleWrite(path, request);
+        return;
+      }
+
       // 7. Download Endpoint
       if (path == '/aerolink/download') {
         final shareId = request.uri.queryParameters['shareId'] ?? '';
@@ -655,6 +692,160 @@ class AeroLinkService {
     }
   }
 
+  static const _writeEndpoints = {
+    '/aerolink/upload',
+    '/aerolink/mkdir',
+    '/aerolink/rename',
+    '/aerolink/delete',
+    '/aerolink/move',
+  };
+
+  /// A name sent by another device that stays one visible entry in its folder.
+  static bool isValidName(String name) =>
+      name.isNotEmpty &&
+      name.length <= 255 &&
+      !name.startsWith('.') &&
+      !name.contains('/') &&
+      !name.contains('\\') &&
+      !name.contains('\x00') &&
+      name.trim() == name;
+
+  Future<void> _answer(HttpResponse res, int status, [String? error]) async {
+    res.statusCode = status;
+    res.headers.contentType = ContentType.json;
+    res.write(jsonEncode(error == null ? {'success': true} : {'success': false, 'error': error}));
+    await res.close();
+  }
+
+  /// The folder a new entry at [relPath] goes into, and its name, if both are allowed.
+  static Future<(String, String)?> _newEntryIn(AeroLinkShare share, String relPath) async {
+    final name = p.basename(relPath);
+    if (!isValidName(name)) return null;
+    final parent = p.dirname(relPath);
+    final dir = await _resolveInShare(share, parent == '.' ? '' : parent);
+    if (dir == null || !await FileSystemEntity.isDirectory(dir)) return null;
+    return (dir, name);
+  }
+
+  Future<void> _handleWrite(String path, HttpRequest request) async {
+    final res = request.response;
+    final q = request.uri.queryParameters;
+    final share = _shareCalled(q['shareId'] ?? '');
+    if (share == null) return _answer(res, HttpStatus.notFound, 'This shared folder no longer exists');
+    if (!share.writable || share.isFile) {
+      return _answer(res, HttpStatus.forbidden, '$_deviceName only allows viewing "${share.name}"');
+    }
+    final rel = (q['path'] ?? '').replaceAll('\\', '/');
+    switch (path) {
+      case '/aerolink/upload':
+        final target = await _newEntryIn(share, rel);
+        if (target == null) return _answer(res, HttpStatus.badRequest, 'This name or folder is not allowed');
+        final dest = File(p.join(target.$1, target.$2));
+        if (await FileSystemEntity.type(dest.path) != FileSystemEntityType.notFound) {
+          return _answer(res, HttpStatus.conflict, 'Something named "${target.$2}" is already there');
+        }
+        // Hidden until complete, so a broken upload never looks like a file
+        final part = File(p.join(target.$1, '.${target.$2}.aerolink-part'));
+        IOSink? sink;
+        var received = 0;
+        try {
+          sink = part.openWrite();
+          await for (final chunk in request) {
+            received += chunk.length;
+            sink.add(chunk);
+          }
+          await sink.close();
+          sink = null;
+          if (request.contentLength >= 0 && received != request.contentLength) {
+            throw const FileSystemException('The upload stopped before the whole file arrived');
+          }
+          await part.rename(dest.path);
+        } catch (e) {
+          await sink?.close().catchError((_) {});
+          if (await part.exists()) await part.delete().catchError((_) => part);
+          LogService.instance.warn('AEROLINK', 'Upload into "${share.name}" failed: $e');
+          return _answer(res, HttpStatus.internalServerError, 'The file could not be saved');
+        }
+        _scan(dest.path);
+        LogService.instance.info('AEROLINK', 'Received a file into "${share.name}" ($received bytes)');
+        return _answer(res, HttpStatus.ok);
+
+      case '/aerolink/mkdir':
+        final target = await _newEntryIn(share, rel);
+        if (target == null) return _answer(res, HttpStatus.badRequest, 'This name or folder is not allowed');
+        final dir = Directory(p.join(target.$1, target.$2));
+        if (await FileSystemEntity.type(dir.path) != FileSystemEntityType.notFound) {
+          return _answer(res, HttpStatus.conflict, 'Something named "${target.$2}" is already there');
+        }
+        await dir.create();
+        return _answer(res, HttpStatus.ok);
+
+      case '/aerolink/rename':
+      case '/aerolink/delete':
+      case '/aerolink/move':
+        // The shared folder itself stays as the owner set it up
+        if (rel.isEmpty || rel == '.' || rel == '/') {
+          return _answer(res, HttpStatus.forbidden, 'The shared folder itself cannot be changed');
+        }
+        final real = await _resolveInShare(share, rel);
+        if (real == null || await FileSystemEntity.type(real) == FileSystemEntityType.notFound) {
+          return _answer(res, HttpStatus.notFound, 'This file no longer exists');
+        }
+        final isDir = await FileSystemEntity.isDirectory(real);
+        if (path == '/aerolink/delete') {
+          // Into the owner's Recycle Bin, where it can be restored
+          final trashed = await RecycleBinService.instance.moveToTrash(real);
+          if (!trashed) {
+            if (isDir) {
+              await Directory(real).delete(recursive: true);
+            } else {
+              await File(real).delete();
+            }
+          }
+          _scan(real);
+          return _answer(res, HttpStatus.ok);
+        }
+
+        String dest;
+        if (path == '/aerolink/rename') {
+          final newName = q['newName'] ?? '';
+          if (!isValidName(newName)) return _answer(res, HttpStatus.badRequest, 'This name is not allowed');
+          dest = p.join(p.dirname(real), newName);
+        } else {
+          final toShare = _shareCalled(q['toShareId'] ?? '');
+          if (toShare == null || !toShare.writable || toShare.isFile) {
+            return _answer(res, HttpStatus.forbidden, '$_deviceName does not allow changes there');
+          }
+          final target = await _newEntryIn(toShare, (q['toPath'] ?? '').replaceAll('\\', '/'));
+          if (target == null) return _answer(res, HttpStatus.badRequest, 'This name or folder is not allowed');
+          dest = p.join(target.$1, target.$2);
+          if (isDir && (p.equals(real, dest) || p.isWithin(real, dest))) {
+            return _answer(res, HttpStatus.badRequest, 'A folder cannot go into itself');
+          }
+        }
+        if (await FileSystemEntity.type(dest) != FileSystemEntityType.notFound) {
+          return _answer(res, HttpStatus.conflict, 'Something named "${p.basename(dest)}" is already there');
+        }
+        try {
+          if (isDir) {
+            await Directory(real).rename(dest);
+          } else {
+            await File(real).rename(dest);
+          }
+        } on FileSystemException {
+          // Another storage (SD card): files are copied, then the original deleted
+          if (isDir) return _answer(res, HttpStatus.internalServerError, 'This folder cannot be moved there');
+          await File(real).copy(dest);
+          await File(real).delete();
+        }
+        _scan(real);
+        _scan(dest);
+        return _answer(res, HttpStatus.ok);
+    }
+  }
+
+  static void _scan(String path) => RecycleBinService.notifyMediaScanner(path);
+
   AeroLinkShare? _shareCalled(String idOrName) =>
       _sharedFolders.where((s) => s.id == idOrName).firstOrNull ??
       _sharedFolders.where((s) => s.name == idOrName).firstOrNull;
@@ -682,14 +873,23 @@ class AeroLinkService {
       );
       _discoverySocket!.broadcastEnabled = true;
 
-      _discoverySocket!.listen((event) {
-        if (event == RawSocketEvent.read) {
-          final datagram = _discoverySocket?.receive();
-          if (datagram != null) {
-            _processBeaconDatagram(datagram);
+      final socket = _discoverySocket!;
+      socket.listen(
+        (event) {
+          if (event == RawSocketEvent.read) {
+            final datagram = socket.receive();
+            if (datagram != null) {
+              _processBeaconDatagram(datagram);
+            }
+          } else if (event == RawSocketEvent.closed) {
+            _socketLost(socket);
           }
-        }
-      });
+        },
+        // Wi-Fi changes or sleep can close it: open a new one, or nothing is found anymore
+        onError: (Object e) => _socketLost(socket),
+        onDone: () => _socketLost(socket),
+      );
+      _lifecycle ??= AppLifecycleListener(onResume: _onAppResumed);
 
       // Watchdog timer checks offline status
       _watchdogTimer?.cancel();
@@ -701,6 +901,27 @@ class AeroLinkService {
     } catch (e) {
       LogService.instance.warn('AEROLINK', 'Could not bind discovery socket: $e');
     }
+  }
+
+  AppLifecycleListener? _lifecycle;
+
+  void _socketLost(RawDatagramSocket socket) {
+    if (!identical(socket, _discoverySocket)) return;
+    LogService.instance.warn('AEROLINK', 'Discovery socket closed, opening it again');
+    _discoverySocket = null;
+    Future<void>.delayed(const Duration(seconds: 2), _ensureDiscoverySocket);
+  }
+
+  Future<void> _ensureDiscoverySocket() async {
+    if (_discoverySocket != null || !_isInitialized) return;
+    await _startDiscoveryListener();
+  }
+
+  /// Back in the app: the network may have changed while it was away.
+  Future<void> _onAppResumed() async {
+    await _ensureDiscoverySocket();
+    if (isSharingActive.value) _broadcastBeacon();
+    _pingAllKnownDevices();
   }
 
   void _startBeaconBroadcaster() {
@@ -754,6 +975,24 @@ class AeroLinkService {
   // --- Multicast Lock (Android Wi-Fi power-save bypass) ---
   static const MethodChannel _nativeChannel = MethodChannel('com.aerofiles.app/storage');
 
+  /// Sharing and scanning each need broadcasts: the lock is held while either does.
+  int _multicastUsers = 0;
+
+  void _holdMulticast(bool on) {
+    final before = _multicastUsers;
+    _multicastUsers = max(0, _multicastUsers + (on ? 1 : -1));
+    if (before == 0 && _multicastUsers > 0) _acquireMulticastLock();
+    if (before > 0 && _multicastUsers == 0) _releaseMulticastLock();
+  }
+
+  /// A notification while sharing, so Android keeps the app reachable in the background.
+  void _keepAlive(bool on) {
+    if (!Platform.isAndroid) return;
+    _nativeChannel
+        .invokeMethod('aerolinkSharing', {'on': on, 'name': _deviceName})
+        .catchError((_) => null);
+  }
+
   Future<void> _acquireMulticastLock() async {
     try {
       if (Platform.isAndroid) {
@@ -787,7 +1026,8 @@ class AeroLinkService {
     LogService.instance.info('AEROLINK', 'Starting active network scan for $durationSeconds seconds');
 
     // 1. Acquire Android MulticastLock so Wi-Fi driver does not filter packets
-    _acquireMulticastLock();
+    _holdMulticast(true);
+    _ensureDiscoverySocket();
 
     // 2. Direct ping known devices immediately to refresh status
     _pingAllKnownDevices();
@@ -820,9 +1060,10 @@ class AeroLinkService {
     _scanPeriodicTimer?.cancel();
     _scanCountdownTimer = null;
     _scanPeriodicTimer = null;
+    final wasScanning = isScanning.value;
     isScanning.value = false;
     scanSecondsRemaining.value = 0;
-    _releaseMulticastLock();
+    if (wasScanning) _holdMulticast(false);
     LogService.instance.info('AEROLINK', 'AeroLink network scan stopped');
   }
 
@@ -1027,7 +1268,8 @@ class AeroLinkService {
       if (remoteId.isEmpty || remoteId == _deviceId) return; // Ignore own beacon
 
       final name = json['deviceName'] as String? ?? 'AeroFiles Device';
-      final ip = (json['ip'] as String?)?.isNotEmpty == true ? json['ip'] : datagram.address.address;
+      // Where the packet came from: the address a device reports can be its VPN (Tailscale)
+      final ip = datagram.address.address;
       final port = (json['port'] as int?) ?? defaultServerPort;
       final secure = json['securePort'] as int?;
       final sharesCount = (json['sharesCount'] as int?) ?? 0;
@@ -1045,22 +1287,32 @@ class AeroLinkService {
     } catch (_) {}
   }
 
+  final Set<String> _checking = {};
+
+  int _presenceTicks = 0;
+
   void _checkPeerPresence() {
     final now = DateTime.now();
-    final currentList = List<AeroLinkDevice>.from(nearbyDevices.value);
-    bool changed = false;
-
-    for (final dev in currentList) {
+    // Every 15 s, paired devices shown offline are asked directly too: they come back without a scan
+    final askOffline = ++_presenceTicks % 5 == 0;
+    for (final dev in List<AeroLinkDevice>.from(nearbyDevices.value)) {
+      if (!dev.isOnline && askOffline && dev.authToken != null && _checking.add(dev.deviceId)) {
+        pingDevice(dev).whenComplete(() => _checking.remove(dev.deviceId));
+        continue;
+      }
       // Keep devices marked online for 60 seconds of silence to prevent Wi-Fi power-save drops
       if (dev.isOnline && now.difference(dev.lastSeen).inSeconds > 60) {
-        dev.isOnline = false; // Transition to "Device Offline" with device name!
-        changed = true;
+        // Broadcasts get lost on some Wi-Fi; ask the device directly before calling it offline
+        if (_checking.add(dev.deviceId)) {
+          pingDevice(dev).then((alive) {
+            _checking.remove(dev.deviceId);
+            if (alive) return;
+            dev.isOnline = false;
+            nearbyDevices.value = List<AeroLinkDevice>.from(nearbyDevices.value);
+            _saveKnownDevices();
+          });
+        }
       }
-    }
-
-    if (changed) {
-      nearbyDevices.value = currentList;
-      _saveKnownDevices();
     }
   }
 
@@ -1171,11 +1423,34 @@ class AeroLinkService {
 
     try {
       final interfaces = await NetworkInterface.list(type: InternetAddressType.IPv4, includeLoopback: false);
-      if (interfaces.isNotEmpty && interfaces.first.addresses.isNotEmpty) {
-        return interfaces.first.addresses.first.address;
-      }
+      final picked = pickLanAddress([
+        for (final i in interfaces)
+          for (final a in i.addresses) (i.name, a.address),
+      ]);
+      if (picked != null) return picked;
     } catch (_) {}
     return '127.0.0.1';
+  }
+
+  /// The Wi-Fi address among [addresses] (interface name, address): never a VPN such as Tailscale
+  /// (100.64.0.0/10, tun), which other devices on the Wi-Fi cannot reach.
+  @visibleForTesting
+  static String? pickLanAddress(List<(String, String)> addresses) {
+    bool isVpn((String, String) a) {
+      final name = a.$1.toLowerCase();
+      if (name.startsWith('tun') || name.startsWith('ppp') || name.contains('tailscale') || name.startsWith('ipsec')) {
+        return true;
+      }
+      final parts = a.$2.split('.').map(int.tryParse).toList();
+      return parts.length == 4 && parts[0] == 100 && (parts[1] ?? 0) >= 64 && (parts[1] ?? 0) < 128;
+    }
+
+    final lan = addresses.where((a) => !isVpn(a)).toList();
+    for (final prefix in ['wlan', 'ap', 'swlan', 'eth']) {
+      final match = lan.where((a) => a.$1.toLowerCase().startsWith(prefix));
+      if (match.isNotEmpty) return match.first.$2;
+    }
+    return lan.isEmpty ? null : lan.first.$2;
   }
 
   String _generateUuid() {

@@ -43,6 +43,9 @@ class TransferTask {
 
   /// The destination already held a file of this size, so its size proves nothing.
   bool _sameSizeBefore = false;
+
+  /// Moved by the server itself: there is no original left to delete.
+  bool _movedOnServer = false;
   bool _checkedBefore = false;
   double speedBytesPerSec;
 
@@ -189,6 +192,12 @@ class TransferManagerService {
         LogService.instance.warn('TRANSFER_MGR', 'Skipping "${node.name}": already on its way to $targetDirPath');
         continue;
       }
+      final onServer = isSameServer(sourceVfs, targetVfs);
+      if (onServer && (isMove ? _isSameOrInside(targetDirPath, node.path) : _isInside(targetDirPath, node.path))) {
+        // Moved into its own folder (nothing to do), or a folder into itself
+        LogService.instance.warn('TRANSFER_MGR', 'Skipping "${node.name}": it is already in $targetDirPath');
+        continue;
+      }
       final destName = await _targetName(node, targetDirPath, sourceVfs, targetVfs, isMove, claimed);
       if (destName == null) continue;
       claimed[p.join(targetDirPath, destName).toLowerCase()] = node.path;
@@ -197,7 +206,8 @@ class TransferManagerService {
         if (await dir.exists()) {
           await _expandLocalDirectory(dir, p.join(targetDirPath, destName), isMove, newTasks, sourceVfs, targetVfs);
         }
-      } else if (node.isDirectory && sourceVfs is NetworkTransfers && targetVfs is LocalVfs) {
+      } else if (node.isDirectory && sourceVfs is NetworkTransfers && !(isMove && onServer)) {
+        // A move on one server stays one task: the server renames the whole folder
         await _expandNetworkDirectory(node, targetDirPath, isMove, newTasks, sourceVfs, targetVfs);
       } else {
         final destPath = p.join(targetDirPath, destName);
@@ -234,6 +244,27 @@ class TransferManagerService {
     if (!_isProcessing) {
       _processQueue(sourceVfs: sourceVfs, targetVfs: targetVfs);
     }
+  }
+
+  /// Both sides are the same server (or AeroLink device), so it can move files itself.
+  static bool isSameServer(VfsProvider a, VfsProvider b) =>
+      a is! LocalVfs && b is! LocalVfs && a.providerId == b.providerId;
+
+  /// [folder] is [path] itself or inside it.
+  static bool _isInside(String folder, String path) {
+    String clean(String s) => s.replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '').toLowerCase();
+    final f = clean(folder);
+    final node = clean(path);
+    return f == node || f.startsWith('$node/');
+  }
+
+  /// [folder] is [path]'s own folder, or [path] itself or inside it.
+  static bool _isSameOrInside(String folder, String path) {
+    String clean(String s) => s.replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '').toLowerCase();
+    final f = clean(folder);
+    final node = clean(path);
+    final parent = node.contains('/') ? node.substring(0, node.lastIndexOf('/')) : '';
+    return f == parent || f == node || f.startsWith('$node/');
   }
 
   /// The name [node] gets in [targetDirPath], or null if it is moved to where it already is.
@@ -544,7 +575,7 @@ class TransferManagerService {
             current.transferredBytes = current.totalBytes;
 
             // Safe Move: ONLY delete source file after remote upload verified!
-            if (current.isMove) {
+            if (current.isMove && !current._movedOnServer) {
               try {
                 if (!await source.delete(current.sourcePath, moveToTrash: false)) {
                   throw Exception('the original could not be deleted');
@@ -856,6 +887,23 @@ class TransferManagerService {
       'Transferring "${task.name}" (${task.formattedTotalSize}) -> ${task.destPath}',
     );
 
+    // On one server: the server moves or copies it itself, without passing it through the phone
+    if (isSameServer(sourceVfs, targetVfs)) {
+      final done = task.isMove
+          ? await sourceVfs.move(task.sourcePath, task.destPath)
+          : await sourceVfs.copy(task.sourcePath, task.destPath);
+      if (done) {
+        task._movedOnServer = task.isMove;
+        _onChunkTransferred(task, task.totalBytes, task.totalBytes);
+        return true;
+      }
+      if (task.isDirectory) {
+        task.errorMessage = 'The server could not move this folder';
+        return false;
+      }
+      // Not possible on this server (SMB copy, another share): through the phone below
+    }
+
     if (task.isDirectory && sourceVfs is NetworkTransfers) {
       task.errorMessage = 'This folder could not be read';
       return false;
@@ -895,8 +943,54 @@ class TransferManagerService {
       return ok;
     }
 
-    task.errorMessage = 'Copying between two network locations is not supported';
+    // Network -> network: through a temporary file on this phone
+    if (sourceVfs is NetworkTransfers && targetVfs is NetworkTransfers) {
+      return _relay(task, sourceVfs as NetworkTransfers, targetVfs as NetworkTransfers, isCanceled);
+    }
+
+    task.errorMessage = 'This copy is not supported';
     return false;
+  }
+
+  /// Downloads to a temporary file, uploads it, and deletes it. Progress counts both halves.
+  Future<bool> _relay(
+    TransferTask task,
+    NetworkTransfers source,
+    NetworkTransfers target,
+    bool Function() isCanceled,
+  ) async {
+    final dir = Directory(p.join(Directory.systemTemp.path, 'aerofiles_relay'));
+    final temp = File(p.join(dir.path, '${task.id}_${p.basename(task.name)}'));
+    final total = task.totalBytes;
+    try {
+      await dir.create(recursive: true);
+      final read = await source.readToLocalFile(
+        task.sourcePath,
+        temp,
+        onProgress: (sent, all) => _onChunkTransferred(task, sent ~/ 2, total),
+        isCanceled: isCanceled,
+      );
+      if (!read) {
+        task.errorMessage ??= _describeError(source.lastTransferError);
+        return false;
+      }
+      final size = await temp.length();
+      final written = await target.writeLocalFile(
+        task.destPath,
+        temp,
+        onProgress: (sent, all) => _onChunkTransferred(task, size ~/ 2 + sent ~/ 2, total),
+        isCanceled: isCanceled,
+      );
+      if (!written) task.errorMessage ??= _describeError(target.lastTransferError);
+      return written;
+    } catch (e) {
+      task.errorMessage ??= e.toString().replaceFirst('Exception: ', '');
+      return false;
+    } finally {
+      try {
+        if (await temp.exists()) await temp.delete();
+      } catch (_) {}
+    }
   }
 
   void _onChunkTransferred(TransferTask task, int sent, int total) {

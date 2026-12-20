@@ -12,6 +12,7 @@ import 'log_service.dart';
 import 'safe_files.dart';
 import 'transfer_manager_service.dart';
 import 'vfs/local_vfs.dart';
+import 'vfs/remote_files.dart';
 import 'vfs/vfs_provider.dart';
 
 enum ConflictResolution {
@@ -22,10 +23,6 @@ enum ConflictResolution {
 
 /// Actions that need the file on this phone.
 enum NetworkBlockedAction {
-  share("Network files can't be shared."),
-  openWith("Network files can't be opened in other apps."),
-  trim("Network videos can't be trimmed."),
-  merge("Network videos can't be merged."),
   vault("Network files can't be moved to the Safe Vault.");
 
   const NetworkBlockedAction(this.reason);
@@ -207,14 +204,22 @@ class FileOperationService {
     );
   }
 
-  Future<void> shareItems(BuildContext context, List<VfsNode> items, {bool onTop = false}) async {
-    if (items.isEmpty || blockedForNetwork(context, items, NetworkBlockedAction.share, onTop: onTop)) return;
-
-    final files = items.where((e) => !e.isDirectory).map((e) => XFile(e.path)).toList();
-    if (files.isEmpty) {
+  /// Shares files. Files on a server or AeroLink device are downloaded to this phone first.
+  Future<void> shareItems(
+    BuildContext context,
+    List<VfsNode> items, {
+    bool onTop = false,
+    VfsProvider? vfs,
+  }) async {
+    if (items.isEmpty) return;
+    final chosen = items.where((e) => !e.isDirectory).toList();
+    if (chosen.isEmpty) {
       _showNotice(context, "Folders can't be shared. Open the folder and select files.", onTop: onTop);
       return;
     }
+    final local = await RemoteFiles.instance.fetch(context, chosen, vfs: vfs, onTop: onTop);
+    if (local == null || local.isEmpty) return;
+    final files = [for (final f in local) XFile(f.path)];
     try {
       await SharePlus.instance.share(ShareParams(files: files));
     } catch (e) {
@@ -223,9 +228,15 @@ class FileOperationService {
     }
   }
 
-  /// Opens a file in the phone's default app for it.
-  Future<void> openFile(BuildContext context, VfsNode node, {bool onTop = false}) async {
-    if (blockedForNetwork(context, [node], NetworkBlockedAction.openWith, onTop: onTop)) return;
+  /// Opens a file in the phone's default app for it. A file on a server or AeroLink device is
+  /// downloaded to this phone first.
+  Future<void> openFile(BuildContext context, VfsNode node, {bool onTop = false, VfsProvider? vfs}) async {
+    if (node.isDirectory) return;
+    if (node.isRemote) {
+      final local = await RemoteFiles.instance.fetch(context, [node], vfs: vfs, onTop: onTop);
+      if (local == null || local.isEmpty || !context.mounted) return;
+      node = RemoteFiles.localNode(node, local.first);
+    }
     String? problem;
     try {
       final result = await OpenFilex.open(node.path);
@@ -241,8 +252,13 @@ class FileOperationService {
   }
 
   /// Lets the user choose an app for the file.
-  Future<void> openWith(BuildContext context, VfsNode node, {bool onTop = false}) async {
-    if (node.isDirectory || blockedForNetwork(context, [node], NetworkBlockedAction.openWith, onTop: onTop)) return;
+  Future<void> openWith(BuildContext context, VfsNode node, {bool onTop = false, VfsProvider? vfs}) async {
+    if (node.isDirectory) return;
+    if (node.isRemote) {
+      final local = await RemoteFiles.instance.fetch(context, [node], vfs: vfs, onTop: onTop);
+      if (local == null || local.isEmpty || !context.mounted) return;
+      node = RemoteFiles.localNode(node, local.first);
+    }
     try {
       if (Platform.isAndroid) {
         final success = await _storageChannel.invokeMethod<bool>('openWith', {

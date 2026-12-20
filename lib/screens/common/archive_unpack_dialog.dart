@@ -83,10 +83,16 @@ class _ArchiveUnpackSheetState extends State<ArchiveUnpackSheet> {
   @override
   void initState() {
     super.initState();
-    final isRemoteReadOnly = widget.sourceVfs is AeroLinkVfs ||
-        widget.archiveNode.remoteStorageId != null && widget.sourceVfs is! LocalVfs;
+    // Unpack next to the archive, also on a server. Only a view-only AeroLink folder, or an
+    // archive without a server to write to, goes to this phone's Downloads instead.
+    final source = widget.sourceVfs;
+    final folder = p.posix.dirname(widget.archiveNode.path);
+    final onServer = widget.archiveNode.remoteStorageId != null || widget.archiveNode.path.startsWith('http');
+    final cannotWriteThere = widget.archiveNode.path.startsWith('http') ||
+        (onServer && (source == null || source is LocalVfs || source is! NetworkTransfers)) ||
+        (source is AeroLinkVfs && !source.canWrite(folder));
 
-    if (isRemoteReadOnly || widget.archiveNode.path.startsWith('http')) {
+    if (cannotWriteThere) {
       _destinationVfs = widget.localVfs;
       _destinationDir = widget.localVfs.rootPath;
       widget.localVfs.getDownloadsPath().then((dl) {
@@ -158,6 +164,8 @@ class _ArchiveUnpackSheetState extends State<ArchiveUnpackSheet> {
           actionTitle: 'Unpack',
           itemsToTransfer: [widget.archiveNode],
           localVfs: widget.localVfs,
+          initialVfs: _destinationVfs,
+          initialPath: _destinationDir,
         ),
       ),
     );
@@ -280,6 +288,11 @@ class _ArchiveUnpackSheetState extends State<ArchiveUnpackSheet> {
   }
 
   String get _friendlyDestPath {
+    final vfs = _destinationVfs;
+    if (vfs != null && vfs is! LocalVfs) {
+      final inside = _destinationDir.replaceAll(RegExp(r'^/+'), '');
+      return inside.isEmpty ? vfs.displayName : '${vfs.displayName}/$inside';
+    }
     if (_destinationDir == '/storage/emulated/0') return 'Main Storage';
     if (_destinationDir.startsWith('/storage/emulated/0/')) {
       return _destinationDir.replaceFirst('/storage/emulated/0/', 'Main Storage/');

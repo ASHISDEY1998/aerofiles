@@ -8,10 +8,12 @@ import android.media.MediaMetadataRetriever
 object MediaDetails {
     fun read(path: String): Map<String, Any> {
         val details = HashMap<String, Any>()
+        // Files on a server come as the app's own local streaming address
+        val isStream = path.startsWith("http://") || path.startsWith("https://")
 
         val retriever = MediaMetadataRetriever()
         try {
-            retriever.setDataSource(path)
+            if (isStream) retriever.setDataSource(path, HashMap<String, String>()) else retriever.setDataSource(path)
             fun number(key: Int) = retriever.extractMetadata(key)?.toLongOrNull()
             number(MediaMetadataRetriever.METADATA_KEY_DURATION)?.let { details["durationMs"] = it }
             number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.let { details["width"] = it }

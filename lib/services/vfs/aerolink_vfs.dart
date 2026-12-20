@@ -8,6 +8,7 @@ import 'loopback_secret.dart';
 import 'transfer_cursor.dart';
 import 'folder_error.dart';
 import 'vfs_provider.dart';
+import 'remote_files.dart';
 
 class AeroLinkVfs with NetworkTransfers implements VfsProvider {
   final AeroLinkDevice device;
@@ -16,10 +17,22 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
   // Cache share name to share ID mapping
   final Map<String, String> _shareNameToId = {};
 
+  /// Shares the owner opened for changes, by name.
+  final Set<String> _writableShares = {};
+
+  /// True if files in the shared folder of [path] can be changed. Not at the top, where the
+  /// shared folders themselves are.
+  bool canWrite(String path) {
+    final segments = path.split('/').where((s) => s.isNotEmpty).toList();
+    return segments.isNotEmpty && _writableShares.contains(segments.first);
+  }
+
   AeroLinkVfs({
     required this.device,
     required this.authToken,
-  });
+  }) {
+    RemoteFiles.instance.register(this);
+  }
 
   HttpServer? _bridge;
   final _bridgeSecret = LoopbackSecret();
@@ -47,6 +60,73 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
     request.headers.set('X-Aero-Auth', authToken);
     if (range != null) request.headers.set(HttpHeaders.rangeHeader, range);
     return request.close();
+  }
+
+  /// A change on the device. Returns null if it worked, otherwise why not.
+  Future<String?> _post(
+    String endpoint,
+    Map<String, String> query, {
+    File? upload,
+    void Function(int sent, int total)? onProgress,
+    bool Function()? isCanceled,
+  }) async {
+    final port = device.securePort;
+    final certificate = device.certificate;
+    if (port == null || certificate == null) return 'Pair with ${device.deviceName} again';
+    final client = _client(const Duration(seconds: 5));
+    try {
+      client.badCertificateCallback = (c, _, _) => AeroLinkIdentity.fingerprintOf(c) == certificate;
+      final request = await client.postUrl(
+        Uri(scheme: 'https', host: device.ip, port: port, path: '/aerolink/$endpoint', queryParameters: query),
+      );
+      request.headers.set('X-Aero-Auth', authToken);
+      if (upload != null) {
+        final total = await upload.length();
+        request.contentLength = total;
+        var sent = 0;
+        await request.addStream(upload.openRead().map((chunk) {
+          if (isCanceled?.call() == true) throw Exception('Transfer canceled by user');
+          sent += chunk.length;
+          onProgress?.call(sent, total);
+          return chunk;
+        }));
+      } else {
+        request.contentLength = 0;
+      }
+      final response = await request.close().timeout(const Duration(minutes: 2));
+      final body = await utf8.decodeStream(response);
+      if (response.statusCode == HttpStatus.ok) return null;
+      try {
+        final error = (jsonDecode(body) as Map<String, dynamic>)['error'] as String?;
+        if (error != null && error.isNotEmpty) return error;
+      } catch (_) {}
+      return switch (response.statusCode) {
+        403 => '${device.deviceName} only allows viewing this folder',
+        404 => 'Update AeroFiles on ${device.deviceName} to change files there',
+        _ => '${device.deviceName} answered with error ${response.statusCode}',
+      };
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _ensureShares() async {
+    if (_shareNameToId.isEmpty) await listDirectory('/');
+  }
+
+  /// Runs a change and logs why it failed.
+  Future<bool> _change(String what, Future<String?> Function() run) async {
+    try {
+      await _ensureShares();
+      final error = await run();
+      if (error == null) return true;
+      lastTransferError = Exception(error);
+      LogService.instance.warn('AEROLINK_VFS', '$what failed: $error');
+    } catch (e) {
+      lastTransferError = e;
+      LogService.instance.warn('AEROLINK_VFS', '$what failed: $e');
+    }
+    return false;
   }
 
   static HttpClient _client(Duration timeout) =>
@@ -83,9 +163,11 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
           final nodes = <VfsNode>[];
 
           _shareNameToId.clear();
+          _writableShares.clear();
           for (final item in list) {
             final id = item['id'] as String? ?? '';
             final name = item['name'] as String? ?? 'Shared Folder';
+            if (item['writable'] == true) _writableShares.add(name);
             final itemCount = (item['itemCount'] as int?) ?? 0;
             final isFile = (item['isFile'] as bool?) ?? false;
             final size = (item['size'] as int?) ?? (itemCount * 1024);
@@ -233,7 +315,8 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
     _bridge = null;
   }
 
-  /// Not needed: [readToLocalFile] already compares what arrived with the size the device reports.
+  /// Not needed: [readToLocalFile] compares what arrived with the size the device reports, and
+  /// the device checks the size of each upload itself.
   @override
   Future<int?> remoteFileSize(String path) async => null;
 
@@ -287,8 +370,12 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
     void Function(int sent, int total)? onProgress,
     bool Function()? isCanceled,
   }) async {
-    lastTransferError = Exception('AeroLink storage is read-only');
-    return false;
+    lastTransferError = null;
+    return _change('Upload to $remotePath', () async {
+      final (shareId, relPath) = _shareAndPath(remotePath);
+      return _post('upload', {'shareId': shareId, 'path': relPath},
+          upload: localFile, onProgress: onProgress, isCanceled: isCanceled);
+    });
   }
 
   @override
@@ -316,17 +403,34 @@ class AeroLinkVfs with NetworkTransfers implements VfsProvider {
   }
 
   @override
-  Future<bool> createDirectory(String parentPath, String dirName) async => false;
+  Future<bool> createDirectory(String parentPath, String dirName) => _change('New folder', () async {
+        final (shareId, relPath) = _shareAndPath('$parentPath/$dirName');
+        return _post('mkdir', {'shareId': shareId, 'path': relPath});
+      });
 
   @override
-  Future<bool> rename(String path, String newName) async => false;
+  Future<bool> rename(String path, String newName) => _change('Rename $path', () async {
+        final (shareId, relPath) = _shareAndPath(path);
+        return _post('rename', {'shareId': shareId, 'path': relPath, 'newName': newName});
+      });
 
+  /// Into the other device's Recycle Bin.
   @override
-  Future<bool> delete(String path, {bool moveToTrash = true}) async => false;
+  Future<bool> delete(String path, {bool moveToTrash = true}) => _change('Delete $path', () async {
+        final (shareId, relPath) = _shareAndPath(path);
+        return _post('delete', {'shareId': shareId, 'path': relPath});
+      });
 
+  /// Copies go through this phone (see TransferManagerService).
   @override
   Future<bool> copy(String sourcePath, String destPath, {void Function(double)? onProgress}) async => false;
 
+  /// On the device itself, also between its shared folders.
   @override
-  Future<bool> move(String sourcePath, String destPath, {void Function(double)? onProgress}) async => false;
+  Future<bool> move(String sourcePath, String destPath, {void Function(double)? onProgress}) =>
+      _change('Move $sourcePath', () async {
+        final (shareId, relPath) = _shareAndPath(sourcePath);
+        final (toShareId, toPath) = _shareAndPath(destPath);
+        return _post('move', {'shareId': shareId, 'path': relPath, 'toShareId': toShareId, 'toPath': toPath});
+      });
 }

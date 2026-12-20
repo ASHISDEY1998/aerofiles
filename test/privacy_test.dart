@@ -375,6 +375,77 @@ void main() {
       expect((await browse('..')).$1, 404);
     });
 
+    test('changes need the owner to allow them, and stay inside the shared folder', () async {
+      file('Movies/sub/a.txt', 'a');
+      file('secret.txt', 'private');
+      await link.addShare(name: 'Movies', localPath: at('Movies'));
+      final auth = await token();
+      Future<(int, String)> post(String endpoint, Map<String, String> query, [List<int>? data]) async {
+        final client = HttpClient();
+        try {
+          final uri = Uri.parse('http://127.0.0.1:${server.port}/aerolink/$endpoint')
+              .replace(queryParameters: {'shareId': 'Movies', ...query});
+          final request = await client.postUrl(uri);
+          request.headers.set('X-Aero-Auth', auth);
+          if (data != null) {
+            request.contentLength = data.length;
+            request.add(data);
+          }
+          final response = await request.close();
+          return (response.statusCode, await utf8.decodeStream(response));
+        } finally {
+          client.close(force: true);
+        }
+      }
+
+      // View only until allowed
+      expect((await post('upload', {'path': 'sub/new.txt'}, utf8.encode('new'))).$1, 403);
+      expect((await post('delete', {'path': 'sub/a.txt'})).$1, 403);
+      expect(File(at('Movies/sub/a.txt')).existsSync(), isTrue);
+      expect((await send('/aerolink/shares', auth: auth)).$2, contains('"writable":false'));
+
+      await link.setShareWritable(link.sharedFolders.single.id, true);
+      expect((await send('/aerolink/shares', auth: auth)).$2, contains('"writable":true'));
+      expect((await post('upload', {'path': 'sub/new.txt'}, utf8.encode('new'))).$1, 200);
+      expect(File(at('Movies/sub/new.txt')).readAsStringSync(), 'new');
+      // Never over a file, never outside, never hidden
+      expect((await post('upload', {'path': 'sub/new.txt'}, utf8.encode('x'))).$1, 409);
+      expect(File(at('Movies/sub/new.txt')).readAsStringSync(), 'new');
+      for (final path in ['../x.txt', 'sub/../../x.txt', '.x', 'sub/.x', at('x.txt')]) {
+        expect((await post('upload', {'path': path}, utf8.encode('x'))).$1, 400, reason: path);
+      }
+      expect(File(at('x.txt')).existsSync(), isFalse);
+
+      expect((await post('mkdir', {'path': 'sub/Kept'})).$1, 200);
+      expect(Directory(at('Movies/sub/Kept')).existsSync(), isTrue);
+      expect((await post('rename', {'path': 'sub/new.txt', 'newName': 'renamed.txt'})).$1, 200);
+      expect((await post('rename', {'path': 'sub/renamed.txt', 'newName': '../out.txt'})).$1, 400);
+      expect(
+        (await post('move', {'path': 'sub/renamed.txt', 'toShareId': 'Movies', 'toPath': 'sub/Kept/renamed.txt'})).$1,
+        200,
+      );
+      expect(File(at('Movies/sub/Kept/renamed.txt')).readAsStringSync(), 'new');
+      expect((await post('move', {'path': 'sub', 'toShareId': 'Movies', 'toPath': 'sub/Kept/sub'})).$1, 400);
+      expect((await post('rename', {'path': '../secret.txt', 'newName': 'gone.txt'})).$1, 404);
+      // The shared folder itself stays
+      expect((await post('delete', {'path': ''})).$1, 403);
+      expect((await post('delete', {'path': 'sub/Kept/renamed.txt'})).$1, 200);
+      expect(File(at('Movies/sub/Kept/renamed.txt')).existsSync(), isFalse);
+      expect(File(at('secret.txt')).existsSync(), isTrue);
+
+      await link.setShareWritable(link.sharedFolders.single.id, false);
+      expect((await post('mkdir', {'path': 'sub/Late'})).$1, 403);
+    });
+
+    test('the Wi-Fi address is used, never the VPN one', () {
+      expect(
+        AeroLinkService.pickLanAddress([('tun0', '100.101.2.3'), ('wlan0', '192.168.1.20')]),
+        '192.168.1.20',
+      );
+      expect(AeroLinkService.pickLanAddress([('rmnet0', '100.70.1.1'), ('eth0', '10.0.0.5')]), '10.0.0.5');
+      expect(AeroLinkService.pickLanAddress([('tun0', '100.101.2.3')]), isNull);
+    });
+
     test('a single shared file can be downloaded', () async {
       file('one.txt', 'one');
       await link.addShare(name: 'one.txt', localPath: at('one.txt'));

@@ -21,7 +21,15 @@ class VideoTrimScreen extends StatefulWidget {
     super.key,
     required this.node,
     required this.vfs,
+    this.allowReplace = true,
+    this.onSaved,
   });
+
+  /// False for a video copied from a server: the original there is never replaced.
+  final bool allowReplace;
+
+  /// Gets the path of the trimmed video once it is saved.
+  final ValueChanged<String>? onSaved;
 
   @override
   State<VideoTrimScreen> createState() => _VideoTrimScreenState();
@@ -138,7 +146,7 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
     _player.pause();
 
     // Show Apple-style action sheet to choose Save Option
-    final saveOption = await showCupertinoModalPopup<VideoSaveOption>(
+    final saveOption = !widget.allowReplace ? VideoSaveOption.keepOriginal : await showCupertinoModalPopup<VideoSaveOption>(
       context: context,
       builder: (ctx) => AeroActionSheet(
         title: const Text('Save Trimmed Video'),
@@ -183,6 +191,7 @@ class _VideoTrimScreenState extends State<VideoTrimScreen> {
       ),
     );
 
+    if (result != null) widget.onSaved?.call(result);
     if (result != null && mounted) {
       Navigator.of(context).pop(true);
     }

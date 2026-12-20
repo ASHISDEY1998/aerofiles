@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/image_tools_service.dart';
@@ -10,11 +11,13 @@ import '../../services/log_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
+import '../../services/vfs/remote_files.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/file_prompts.dart';
 import '../../widgets/favorite_button.dart';
+import '../common/save_to_server.dart';
 import 'image_tools_screen.dart';
 
 class ImageViewerScreen extends StatefulWidget {
@@ -48,9 +51,10 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
   int _activePointers = 0;
 
   bool get _isReadOnly {
-    if (widget.vfs is AeroLinkVfs) return true;
     if (_imageList.isNotEmpty && _currentIndex < _imageList.length) {
       final cur = _imageList[_currentIndex];
+      final vfs = widget.vfs;
+      if (vfs is AeroLinkVfs) return !vfs.canWrite(cur.path);
       if (cur.path.contains('/aerolink/stream') || cur.path.startsWith('http://') || cur.path.startsWith('https://')) {
         return true;
       }
@@ -65,7 +69,7 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
     if (_isReadOnly) {
       AeroToast.show(
         context,
-        message: 'Cannot modify remote files. AeroLink storage is read-only.',
+        message: 'This shared folder is view-only. Its owner can allow changes in AeroLink settings.',
         tone: AeroToastTone.warning,
         position: AeroToastPosition.top,
         topOffset: MediaQuery.of(context).padding.top + 64,
@@ -193,6 +197,20 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
       vsync: this,
       duration: const Duration(milliseconds: 220),
     );
+  }
+
+  /// Edits the photo. One on a server is copied here first, and the edited copy is saved next to
+  /// the original on the server.
+  Future<void> _editImage(VfsNode image) async {
+    var path = image.path;
+    if (image.isRemote) {
+      final files = await RemoteFiles.instance.fetch(context, [image], vfs: widget.vfs, onTop: true);
+      if (files == null || files.isEmpty || !mounted) return;
+      path = files.first.path;
+    }
+    final saved = await ImageToolsScreen.open(context, path);
+    if (saved == null || !image.isRemote || !mounted) return;
+    await saveToServer(context, saved, widget.vfs!, p.posix.dirname(image.path));
   }
 
   @override
@@ -489,12 +507,13 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
                           ],
                         ),
                       ),
-                      if (!currentImage.isRemote) FavoriteButton(node: currentImage, labeled: true),
-                      if (!currentImage.isRemote && ImageToolsService.canEdit(currentImage.path))
+                      FavoriteButton(node: currentImage, labeled: true),
+                      if (ImageToolsService.canEdit(currentImage.path) &&
+                          (!currentImage.isRemote || (widget.vfs != null && !_isReadOnly)))
                         CupertinoButton(
                           key: const ValueKey('image_edit'),
                           padding: EdgeInsets.zero,
-                          onPressed: () => ImageToolsScreen.open(context, currentImage.path),
+                          onPressed: () => _editImage(currentImage),
                           child: const Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [

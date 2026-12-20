@@ -274,9 +274,9 @@ void main() {
       // Files and several items can be favorites too
       expect(labels([_node('/x/a.jpg'), _node('/x/b.jpg')]),
           ['Info', 'Copy', 'Move', 'Share', 'Rename', 'Compress', 'Favorite', 'Delete']);
-      // Nothing to pack or star on a network drive
+      // Nothing to pack on a network drive, but its folders can be favorites
       expect(labels([_node('/x/Trip', dir: true, remote: 'zima')]), isNot(contains('Compress')));
-      expect(labels([_node('/x/Trip', dir: true, remote: 'zima')]), isNot(contains('Favorite')));
+      expect(labels([_node('/x/Trip', dir: true, remote: 'zima')]), contains('Favorite'));
     });
   });
 
@@ -386,11 +386,11 @@ void main() {
       expect(quick.isFavoritePath(node.path), isTrue);
       await tester.pump(const Duration(seconds: 3));
 
-      // Nothing on a network drive
+      // A file on a network drive is its own favorite, apart from one on this phone
       await tester.pumpWidget(MaterialApp(
-        home: Scaffold(body: FavoriteButton(node: _node('smb://zima/a.mp4', remote: 'zima'))),
+        home: Scaffold(body: FavoriteButton(node: _node(node.path, remote: 'zima'))),
       ));
-      expect(find.byType(IconButton), findsNothing);
+      expect(find.byIcon(CupertinoIcons.heart), findsOneWidget);
       quick.resetForTest();
     });
   });

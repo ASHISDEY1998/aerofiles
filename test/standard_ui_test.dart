@@ -146,7 +146,7 @@ void main() {
     final context = await _host(tester);
     showNodeInfo(context, [_node('a.mp4', remote: 'nas')]);
     await tester.pumpAndSettle();
-    expect(find.textContaining('Copy the file to your phone'), findsOneWidget);
+    expect(find.textContaining("Can't reach the server"), findsOneWidget);
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
 

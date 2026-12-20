@@ -130,7 +130,7 @@ List<AeroAction> fileActions({
         menuLabel: 'Show in Folder',
         onTap: onShowInFolder,
       ),
-    if (single != null && single.isImage && onPhone && onEditImage != null)
+    if (single != null && single.isImage && onEditImage != null)
       AeroAction(
         icon: CupertinoIcons.slider_horizontal_3,
         label: 'Edit',
@@ -165,7 +165,7 @@ List<AeroAction> fileActions({
         menuLabel: 'Compress to ZIP...',
         onTap: onCompress,
       ),
-    if (onPhone && onFavorite != null)
+    if (onFavorite != null)
       AeroAction(
         icon: isFavorite ? CupertinoIcons.heart_slash : CupertinoIcons.heart,
         label: isFavorite ? 'Unfavorite' : 'Favorite',

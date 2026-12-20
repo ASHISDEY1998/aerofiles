@@ -15,6 +15,7 @@ import '../../services/settings_service.dart';
 import '../../services/transfer_manager_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
+import '../../services/vfs/remote_files.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
@@ -23,6 +24,7 @@ import '../../widgets/file_tile.dart';
 import '../../widgets/media_quick_preview_modal.dart';
 import '../common/archive_unpack_dialog.dart';
 import '../common/destination_picker_screen.dart';
+import '../common/save_to_server.dart';
 import '../player/image_viewer_screen.dart';
 import '../player/universal_audio_player_screen.dart';
 import '../player/universal_video_player_screen.dart';
@@ -108,8 +110,9 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   late bool _isGrid;
   String _searchQuery = '';
   bool _showSearch = false;
-  SortBy _sortBy = SortBy.name;
-  bool _sortAscending = true;
+  // The order picked last time, in every folder
+  SortBy _sortBy = SortBy.values.where((b) => b.name == SettingsService.instance.folderSort).firstOrNull ?? SortBy.name;
+  bool _sortAscending = SettingsService.instance.folderSortAscending;
   FileCategory? _selectedCategoryFilter;
 
   static const List<_CategoryFilterSpec> _categorySpecs = [
@@ -285,14 +288,43 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     return ordered;
   }
 
+  /// Gets server files onto this phone for an editor. Null if that did not happen.
+  Future<List<VfsNode>?> _localCopiesForEdit(List<VfsNode> nodes) async {
+    if (nodes.every((n) => !n.isRemote)) return nodes;
+    if (_isReadOnly) {
+      _showReadOnlyAlert();
+      return null;
+    }
+    final files = await RemoteFiles.instance.fetch(context, nodes, vfs: widget.vfs);
+    if (files == null || files.length != nodes.length) return null;
+    return [for (var i = 0; i < nodes.length; i++) RemoteFiles.localNode(nodes[i], files[i])];
+  }
+
+  Future<void> _saveToServer(String localPath) async {
+    if (await saveToServer(context, localPath, widget.vfs, _currentPath) && mounted) _loadDirectory();
+  }
+
   Future<void> _openTrimScreen(VfsNode node) async {
-    if (FileOperationService.instance.blockedForNetwork(context, [node], NetworkBlockedAction.trim)) return;
+    final onServer = node.isRemote;
+    final local = await _localCopiesForEdit([node]);
+    if (local == null || !mounted) return;
+    String? saved;
     final changed = await Navigator.push<bool>(
       context,
       CupertinoPageRoute(
-        builder: (ctx) => VideoTrimScreen(node: node, vfs: widget.vfs),
+        builder: (ctx) => VideoTrimScreen(
+          node: local.single,
+          vfs: onServer ? LocalVfs() : widget.vfs,
+          allowReplace: !onServer,
+          onSaved: (path) => saved = path,
+        ),
       ),
     );
+    if (onServer) {
+      _leaveSelection();
+      if (changed == true && saved != null) await _saveToServer(saved!);
+      return;
+    }
     if (changed == true && mounted) {
       setState(() {
         _selectedPaths.clear();
@@ -310,11 +342,21 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   Future<void> _openMergeDialog(List<VfsNode> nodes) async {
-    if (FileOperationService.instance.blockedForNetwork(context, nodes, NetworkBlockedAction.merge)) return;
+    final onServer = nodes.any((n) => n.isRemote);
+    final local = await _localCopiesForEdit(nodes);
+    if (local == null || !mounted) return;
+    String? saved;
     final changed = await VideoMergeDialog.show(
       context,
-      orderedVideos: nodes,
+      orderedVideos: local,
+      allowReplace: !onServer,
+      onSaved: onServer ? (path) => saved = path : null,
     );
+    if (onServer) {
+      _leaveSelection();
+      if (changed && saved != null) await _saveToServer(saved!);
+      return;
+    }
     if (changed && mounted) {
       setState(() {
         _selectedPaths.clear();
@@ -333,7 +375,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   Future<void> _openNode(VfsNode node) async {
-    if (!node.isDirectory && widget.vfs is LocalVfs) QuickAccessService.instance.addRecent(node);
+    if (!node.isDirectory) QuickAccessService.instance.addRecent(node);
     if (node.isDirectory) {
       _navigateTo(node.path, recordHistory: true);
     } else if (node.isVideo) {
@@ -390,8 +432,8 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       }
     } else if (node.isArchive) {
       await _openArchiveUnpack(node);
-    } else if (!await openInBuiltInViewer(context, node) && mounted) {
-      await FileOperationService.instance.openFile(context, node);
+    } else if (!await openInBuiltInViewer(context, node, vfs: widget.vfs) && mounted) {
+      await FileOperationService.instance.openFile(context, node, vfs: widget.vfs);
     }
   }
 
@@ -473,6 +515,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
           selected: _sortBy == by,
           onPressed: () {
             setState(() => _sortBy = by);
+            SettingsService.instance.setFolderSort(_sortBy.name, _sortAscending);
             Navigator.pop(context);
           },
         );
@@ -492,6 +535,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
             label: _sortAscending ? 'Order: Ascending' : 'Order: Descending',
             onPressed: () {
               setState(() => _sortAscending = !_sortAscending);
+              SettingsService.instance.setFolderSort(_sortBy.name, _sortAscending);
               Navigator.pop(ctx);
             },
           ),
@@ -509,7 +553,11 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     );
   }
 
-  bool get _isReadOnly => widget.vfs is AeroLinkVfs;
+  /// AeroLink folders whose owner did not allow changes, and the list of shared folders itself.
+  bool get _isReadOnly {
+    final vfs = widget.vfs;
+    return vfs is AeroLinkVfs && !vfs.canWrite(_currentPath);
+  }
 
   bool get _isNetwork => widget.vfs is! LocalVfs;
 
@@ -518,14 +566,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   void _showReadOnlyAlert() {
-    _showNotice('Cannot modify remote files. AeroLink storage is read-only.');
-  }
-
-  /// Transfers always have this phone on one side.
-  bool _blockedBetweenNetworks(VfsProvider source, VfsProvider target) {
-    if (source is LocalVfs || target is LocalVfs) return false;
-    _showNotice("Files can't go straight from one network folder to another. Copy them to your phone first.");
-    return true;
+    _showNotice('This shared folder is view-only. Its owner can allow changes in AeroLink settings.');
   }
 
   Future<void> _showCreateFolderDialog() async {
@@ -699,7 +740,6 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
 
     final isCut = FileOperationService.instance.isClipboardCut;
     final sourceVfs = FileOperationService.instance.clipboardSourceVfs ?? widget.vfs;
-    if (_blockedBetweenNetworks(sourceVfs, widget.vfs)) return;
 
     final resolvedItems = await FileOperationService.instance.resolveConflicts(
       context: context,
@@ -765,9 +805,9 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
           actionTitle: isMove ? 'Move to' : 'Copy to',
           itemsToTransfer: selected,
           localVfs: localVfs,
-          // Files from a network drive can only go to this phone, so start there
-          initialVfs: localVfs,
-          initialPath: _isNetwork ? null : _currentPath,
+          // Starts where the files are: on the same server, a move or copy stays on it
+          initialVfs: _isNetwork ? widget.vfs : localVfs,
+          initialPath: _currentPath,
         ),
       ),
     );
@@ -785,7 +825,6 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
         _showReadOnlyAlert();
         return;
       }
-      if (_blockedBetweenNetworks(widget.vfs, targetVfs)) return;
 
       final resolvedItems = await FileOperationService.instance.resolveConflicts(
         context: context,
@@ -849,8 +888,8 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       nodes: nodes,
       vaultEnabled: SafeVaultService.instance.isVaultEnabled,
       onInfo: () => files.showInfo(context, nodes),
-      onShare: () => files.shareItems(context, nodes),
-      onOpenWith: () => files.openWith(context, nodes.first),
+      onShare: () => files.shareItems(context, nodes, vfs: widget.vfs),
+      onOpenWith: () => files.openWith(context, nodes.first, vfs: widget.vfs),
       onUnpack: () => _openArchiveUnpack(nodes.first),
       onTrim: () => _openTrimScreen(nodes.first),
       onMerge: () => _openMergeDialog(nodes),
@@ -861,7 +900,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       onDelete: onSelection(_handleBatchDelete),
       onBatchRename: _isReadOnly ? null : () => _batchRename(nodes),
       onCompress: widget.vfs is LocalVfs ? () => _compress(nodes) : null,
-      onFavorite: widget.vfs is LocalVfs ? () => _toggleFavorites(nodes) : null,
+      onFavorite: () => _toggleFavorites(nodes),
       isFavorite: QuickAccessService.instance.allFavorite(nodes),
       onFolderSize: widget.vfs is LocalVfs ? () => FolderSizeScreen.open(context, nodes.first.path) : null,
       onGallery: widget.vfs is LocalVfs ? () => _toggleGallery(nodes.first) : null,
@@ -869,7 +908,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
           nodes.length == 1 &&
           nodes.first.isDirectory &&
           FolderToolsService.isHiddenFromGallery(nodes.first.path),
-      onEditImage: widget.vfs is LocalVfs ? () => _editImage(nodes.first) : null,
+      onEditImage: () => _editImage(nodes.first),
       onMakeOffline: widget.vfs is LocalVfs || !SettingsService.instance.offlineCopies
           ? null
           : onSelection(() => _toggleOffline(nodes)),
@@ -918,9 +957,16 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   Future<void> _editImage(VfsNode image) async {
-    final saved = await ImageToolsScreen.open(context, image.path);
+    final local = await _localCopiesForEdit([image]);
+    if (local == null || !mounted) return;
+    final saved = await ImageToolsScreen.open(context, local.single.path);
     _leaveSelection();
-    if (saved != null) _loadDirectory();
+    if (saved == null) return;
+    if (image.isRemote) {
+      await _saveToServer(saved);
+    } else {
+      _loadDirectory();
+    }
   }
 
   Future<void> _toggleOffline(List<VfsNode> nodes) async {
@@ -990,15 +1036,24 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   /// A folder of its own can be a favorite too, from the menu at the top.
-  Future<void> _toggleCurrentFolderFavorite() async {
-    final name = p.basename(_currentPath).isEmpty ? widget.title : p.basename(_currentPath);
-    await _toggleFavorites([VfsNode(
+  VfsNode get _currentFolderNode {
+    final base = p.basename(_currentPath);
+    return VfsNode(
       path: _currentPath,
-      name: name,
+      name: base.isEmpty || base == '/' ? widget.title : base,
       size: 0,
       isDirectory: true,
       modified: DateTime.now(),
-    )]);
+      remoteStorageId: widget.vfs is LocalVfs ? null : widget.vfs.providerId,
+    );
+  }
+
+  /// The top of a server is the server itself, which is added from the Network tab.
+  bool get _canFavoriteFolder =>
+      widget.vfs is LocalVfs || (_currentPath.isNotEmpty && _currentPath != '/' && _currentPath != widget.vfs.rootPath);
+
+  Future<void> _toggleCurrentFolderFavorite() async {
+    await _toggleFavorites([_currentFolderNode]);
     if (mounted) setState(() {});
   }
 
@@ -1020,8 +1075,12 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     if (newName == null) return;
     if (!await widget.vfs.rename(node.path, newName)) {
       _showNotice('Could not rename "${node.name}". "$newName" may already exist.');
-    } else if (widget.vfs is LocalVfs) {
-      await QuickAccessService.instance.pathChanged(node.path, p.join(p.dirname(node.path), newName));
+    } else {
+      await QuickAccessService.instance.pathChanged(
+        node.path,
+        p.join(p.dirname(node.path), newName),
+        storage: widget.vfs is LocalVfs ? null : widget.vfs.providerId,
+      );
     }
     if (!mounted) return;
     setState(() {
@@ -1187,15 +1246,15 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                 icon: const Icon(CupertinoIcons.folder_badge_plus),
                 onPressed: _showCreateFolderDialog,
               ),
-              if (widget.vfs is LocalVfs)
+              if (_canFavoriteFolder)
                 IconButton(
                   icon: Icon(
-                    QuickAccessService.instance.isFavoriteFolder(_currentPath)
+                    QuickAccessService.instance.isFavoriteNode(_currentFolderNode)
                         ? CupertinoIcons.heart_fill
                         : CupertinoIcons.heart,
-                    color: QuickAccessService.instance.isFavoriteFolder(_currentPath) ? AppleColors.systemPink : null,
+                    color: QuickAccessService.instance.isFavoriteNode(_currentFolderNode) ? AppleColors.systemPink : null,
                   ),
-                  tooltip: QuickAccessService.instance.isFavoriteFolder(_currentPath)
+                  tooltip: QuickAccessService.instance.isFavoriteNode(_currentFolderNode)
                       ? 'Remove from Favorites'
                       : 'Add to Favorites',
                   onPressed: _toggleCurrentFolderFavorite,

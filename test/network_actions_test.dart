@@ -11,6 +11,7 @@ import 'package:aerofiles/services/settings_service.dart';
 import 'package:aerofiles/services/transfer_manager_service.dart';
 import 'package:aerofiles/services/vfs/aerolink_vfs.dart';
 import 'package:aerofiles/services/vfs/local_vfs.dart';
+import 'package:aerofiles/services/vfs/remote_files.dart';
 import 'package:aerofiles/services/vfs/smb_vfs.dart';
 import 'package:aerofiles/services/vfs/vfs_provider.dart';
 import 'package:aerofiles/services/vfs/webdav_vfs.dart';
@@ -136,29 +137,51 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     }
 
-    testWidgets('explain why nothing happens', (tester) async {
-      await open(tester, _FakeNas({
-        '': [_node('movie.mkv')],
-      }));
-      for (final (item, message) in [
-        ('Share File', "Network files can't be shared. Copy it to your phone first."),
-        ('Open with...', "Network files can't be opened in other apps. Copy it to your phone first."),
-        ('Trim Video', "Network videos can't be trimmed. Copy it to your phone first."),
-      ]) {
-        await tapMenu(tester, item);
-        expect(find.text(message), findsOneWidget, reason: item);
-        await closeToast(tester);
-      }
+    testWidgets('a server file is downloaded once for Share and Open with', (tester) async {
+      late BuildContext context;
+      await tester.pumpWidget(MaterialApp(home: Builder(builder: (c) {
+        context = c;
+        return const SizedBox();
+      })));
+      final nas = _FakeNas({});
+      final movie = VfsNode(
+        path: 'Media/movie.mkv',
+        name: 'movie.mkv',
+        size: 4,
+        isDirectory: false,
+        modified: DateTime(2026, 12, 20),
+        remoteStorageId: nas.providerId,
+      );
+      List<File>? files;
+      await tester.runAsync(() async {
+        final fetching = RemoteFiles.instance.fetch(context, [movie], vfs: nas);
+        for (var i = 0; i < 40 && files == null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await tester.pump();
+          if (i > 0) files ??= await fetching.timeout(Duration.zero, onTimeout: () => null);
+        }
+        files ??= await fetching;
+      });
+      await tester.pumpAndSettle();
+      expect(files!.single.readAsStringSync(), 'data');
+      expect(p.basename(files!.single.path), 'movie.mkv');
+      expect(find.text('Downloading'), findsNothing);
+      expect(find.textContaining('Copy it to your phone'), findsNothing);
     });
 
-    testWidgets('tapping a document explains it too', (tester) async {
+    testWidgets('tapping a text file opens it in the app', (tester) async {
       await open(tester, _FakeNas({
-        '': [_node('bill.pdf')],
+        '': [_node('notes.txt')],
       }));
-      await tester.tap(find.text('bill.pdf'));
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(find.textContaining("can't be opened in other apps"), findsOneWidget);
-      await closeToast(tester);
+      await tester.runAsync(() async {
+        await tester.tap(find.text('notes.txt'));
+        for (var i = 0; i < 20 && find.text('data').evaluate().isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await tester.pump();
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('data'), findsOneWidget);
     });
 
     testWidgets('delete always asks, even when the default is the Recycle Bin', (tester) async {
@@ -179,10 +202,10 @@ void main() {
       await closeToast(tester);
     });
 
-    testWidgets('moving from AeroLink is refused, its storage is read-only', (tester) async {
+    testWidgets('moving from a view-only AeroLink folder is refused', (tester) async {
       await open(tester, _AeroLinkWithFile());
       await tapMenu(tester, 'Move to...');
-      expect(find.textContaining('AeroLink storage is read-only'), findsOneWidget);
+      expect(find.textContaining('This shared folder is view-only'), findsOneWidget);
       await closeToast(tester);
     });
   });

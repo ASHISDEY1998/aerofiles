@@ -15,6 +15,8 @@ import '../../services/media/playback_history_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
+import '../../services/vfs/remote_files.dart';
+import '../common/save_to_server.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
@@ -981,15 +983,20 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
   }
 
   // Delete Video Actions with identical Apple confirmation popup
+  /// AeroLink files whose owner did not allow changes.
+  bool _isViewOnly(VfsNode node) {
+    final vfs = widget.vfs;
+    if (vfs is AeroLinkVfs) return !vfs.canWrite(node.path);
+    return _currentPlaybackUri.contains('/aerolink/stream');
+  }
+
   Future<void> _confirmDeleteCurrentVideo() async {
     if (_playlist.isEmpty || _currentIndex >= _playlist.length) return;
     final currentNode = _playlist[_currentIndex];
 
-    final isAeroLink = widget.vfs is AeroLinkVfs || _currentPlaybackUri.contains('/aerolink/stream');
-
-    if (isAeroLink) {
+    if (_isViewOnly(currentNode)) {
       _showPlayerToast(
-        'Cannot modify remote files. AeroLink storage is read-only.',
+        'This shared folder is view-only. Its owner can allow changes in AeroLink settings.',
         tone: AeroToastTone.warning,
       );
       return;
@@ -1723,10 +1730,38 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     FileOperationService.instance.showInfo(context, [_playlist[_currentIndex]]);
   }
 
+  /// Trims a video on a server: it is copied here, trimmed, and the new clip is saved next to
+  /// the original. The original on the server is never replaced.
+  Future<void> _trimServerVideo(VfsNode node) async {
+    final vfs = widget.vfs;
+    if (vfs == null) return;
+    final files = await RemoteFiles.instance.fetch(context, [node], vfs: vfs, onTop: true);
+    if (files == null || files.isEmpty || !mounted) return;
+    String? saved;
+    await Navigator.push<bool>(
+      context,
+      CupertinoPageRoute(
+        builder: (_) => VideoTrimScreen(
+          node: RemoteFiles.localNode(node, files.first),
+          vfs: LocalVfs(),
+          allowReplace: false,
+          onSaved: (path) => saved = path,
+        ),
+      ),
+    );
+    if (saved != null && mounted) {
+      if (await saveToServer(context, saved!, vfs, p.posix.dirname(node.path))) _hasModifiedAny = true;
+    }
+  }
+
   Future<void> _trimCurrentVideo() async {
     if (_currentIndex < _playlist.length) {
       _mediaService.pause();
       final currentNode = _playlist[_currentIndex];
+      if (currentNode.isRemote) {
+        await _trimServerVideo(currentNode);
+        return;
+      }
       final vfs = widget.vfs ?? LocalVfs();
       final changed = await Navigator.push<bool>(
         context,
@@ -2513,7 +2548,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                   child: LayoutBuilder(
                     builder: (context, constraints) {
                       final isCompact = constraints.maxWidth < 600;
-                      final isAeroLink = widget.vfs is AeroLinkVfs || _currentPlaybackUri.contains('/aerolink/stream');
+                      final isAeroLink = _isViewOnly(_playlist[_currentIndex]);
                       final isLocal = widget.vfs is LocalVfs || (widget.vfs == null && File(_playlist[_currentIndex].path).existsSync());
 
                       return Row(
@@ -2656,7 +2691,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                                 CupertinoIcons.trash,
                                 color: isAeroLink ? Colors.white38 : Colors.white,
                               ),
-                              tooltip: isAeroLink ? 'AeroLink files cannot be deleted' : 'Delete Video',
+                              tooltip: isAeroLink ? 'View-only shared folder' : 'Delete Video',
                               onPressed: _confirmDeleteCurrentVideo,
                             ),
                           ] else ...[
@@ -2665,7 +2700,8 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                               icon: const Icon(CupertinoIcons.ellipsis_circle, color: Colors.white),
                               tooltip: 'More options',
                               onPressed: () => _showMoreMenu(
-                                canTrim: isLocal && _currentIndex < _playlist.length,
+                                canTrim: _currentIndex < _playlist.length &&
+                                    (isLocal || (widget.vfs != null && !isAeroLink)),
                                 readOnly: isAeroLink,
                               ),
                             ),

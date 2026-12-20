@@ -57,6 +57,21 @@ class SettingsService extends ChangeNotifier {
   /// most people have no server.
   bool get offlineCopies => _offlineCopies;
 
+  /// How folders are sorted: name, date, size or type, kept between visits.
+  String _folderSort = 'name';
+  bool _folderSortAscending = true;
+  String get folderSort => _folderSort;
+  bool get folderSortAscending => _folderSortAscending;
+
+  Future<void> setFolderSort(String by, bool ascending) async {
+    _folderSort = by;
+    _folderSortAscending = ascending;
+    if (_initialized) {
+      await _prefs.setString('folder_sort', by);
+      await _prefs.setBool('folder_sort_ascending', ascending);
+    }
+  }
+
   Future<void> setOfflineCopies(bool on) async {
     _offlineCopies = on;
     notifyListeners();
@@ -137,6 +152,8 @@ class SettingsService extends ChangeNotifier {
     _miniPlayer = _prefs.getBool('mini_player') ?? true;
     _backgroundPlay = _prefs.getBool('background_play') ?? false;
     _offlineCopies = _prefs.getBool('offline_copies') ?? false;
+    _folderSort = _prefs.getString('folder_sort') ?? 'name';
+    _folderSortAscending = _prefs.getBool('folder_sort_ascending') ?? true;
 
     // Load saved network connections (Dual persistence: SharedPreferences + Persistent File Backup)
     _savedConnections.clear();

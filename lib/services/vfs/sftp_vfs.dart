@@ -14,6 +14,7 @@ import 'folder_error.dart';
 import 'byte_range.dart';
 import 'loopback_secret.dart';
 import 'vfs_provider.dart';
+import 'remote_files.dart';
 
 class SftpVfs with NetworkTransfers implements VfsProvider {
   final NetworkConnection connection;
@@ -23,7 +24,9 @@ class SftpVfs with NetworkTransfers implements VfsProvider {
   int _streamPort = 0;
   final _streamSecret = LoopbackSecret();
 
-  SftpVfs(this.connection);
+  SftpVfs(this.connection) {
+    RemoteFiles.instance.register(this);
+  }
 
   @override
   String get providerId => connection.id;
@@ -162,13 +165,30 @@ class SftpVfs with NetworkTransfers implements VfsProvider {
   @override
   Future<VfsNode?> getMetadata(String path) async => null;
 
+  /// Runs [op] on the SFTP session. A session kept from earlier can be dead after the
+  /// phone slept or changed network: then it connects again and tries once more.
+  /// Errors the server itself reports (no such file, no permission) are not retried.
+  Future<T> _withSftp<T>(Future<T> Function(SftpClient sftp) op) async {
+    final reused = _sftp != null;
+    try {
+      return await op(await _getSftp());
+    } on SftpStatusError {
+      rethrow;
+    } catch (e) {
+      if (!reused) rethrow;
+      LogService.instance.warn('SFTP_VFS', 'Connection was lost, connecting again: $e');
+      resetConnection();
+      return await op(await _getSftp());
+    }
+  }
+
   @override
   Future<bool> createDirectory(String parentPath, String dirName) async {
     try {
-      final sftp = await _getSftp();
-      await sftp.mkdir(p.join(parentPath, dirName));
+      await _withSftp((sftp) => sftp.mkdir(p.join(parentPath, dirName)));
       return true;
-    } catch (_) {
+    } catch (e) {
+      LogService.instance.warn('SFTP_VFS', 'Failed to create $dirName in $parentPath: $e');
       return false;
     }
   }
@@ -176,35 +196,56 @@ class SftpVfs with NetworkTransfers implements VfsProvider {
   @override
   Future<bool> rename(String path, String newName) async {
     try {
-      final sftp = await _getSftp();
-      await sftp.rename(path, p.join(p.dirname(path), newName));
+      await _withSftp((sftp) => sftp.rename(path, p.join(p.dirname(path), newName)));
       return true;
-    } catch (_) {
+    } catch (e) {
+      LogService.instance.warn('SFTP_VFS', 'Failed to rename $path: $e');
       return false;
     }
   }
 
   @override
   Future<bool> delete(String path, {bool moveToTrash = true}) async {
+    final clean = path.replaceAll(RegExp(r'/+$'), '');
+    if (clean.isEmpty) return false;
     try {
-      final sftp = await _getSftp();
-      final stat = await sftp.stat(path);
-      if (stat.isDirectory) {
-        await sftp.rmdir(path);
-      } else {
-        await sftp.remove(path);
-      }
+      await _withSftp((sftp) => _deleteRecursive(sftp, clean));
       return true;
-    } catch (_) {
+    } catch (e) {
+      LogService.instance.warn('SFTP_VFS', 'Failed to delete $path: $e');
       return false;
     }
+  }
+
+  /// Deletes a file, or a folder with everything inside it. A link inside is removed
+  /// as a link: what it points to is never followed or deleted.
+  Future<void> _deleteRecursive(SftpClient sftp, String path) async {
+    final attrs = await sftp.stat(path, followLink: false);
+    if (!attrs.isDirectory || attrs.isSymbolicLink) {
+      await sftp.remove(path);
+      return;
+    }
+    for (final child in await sftp.listdir(path)) {
+      if (child.filename == '.' || child.filename == '..') continue;
+      await _deleteRecursive(sftp, '$path/${child.filename}');
+    }
+    await sftp.rmdir(path);
   }
 
   @override
   Future<bool> copy(String sourcePath, String destPath, {void Function(double)? onProgress}) async => false;
 
   @override
-  Future<bool> move(String sourcePath, String destPath, {void Function(double)? onProgress}) async => false;
+  Future<bool> move(String sourcePath, String destPath, {void Function(double)? onProgress}) async {
+    try {
+      await _withSftp((sftp) => sftp.rename(sourcePath, destPath));
+      onProgress?.call(1.0);
+      return true;
+    } catch (e) {
+      LogService.instance.warn('SFTP_VFS', 'Server move failed for $sourcePath: $e');
+      return false;
+    }
+  }
 
   Future<void> _ensureDirectoryExists(SftpClient sftp, String path) async {
     final segments = path.split('/').where((s) => s.isNotEmpty).toList();

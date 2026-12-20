@@ -11,6 +11,7 @@ import 'byte_range.dart';
 import 'loopback_secret.dart';
 import 'transfer_cursor.dart';
 import 'vfs_provider.dart';
+import 'remote_files.dart';
 
 class SmbVfs with NetworkTransfers implements VfsProvider {
   final NetworkConnection connection;
@@ -21,6 +22,7 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
   String _defaultShare = '';
 
   SmbVfs(this.connection) {
+    RemoteFiles.instance.register(this);
     String path = connection.path.trim();
     if (path.startsWith('/')) path = path.substring(1);
     final segments = path.split('/').where((s) => s.isNotEmpty).toList();
@@ -59,6 +61,24 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
     LogService.instance.info('SMB', 'Connected successfully to share: $shareName');
     return pool;
   }
+
+  /// Runs [op] on the share's connection. A connection kept from earlier can be dead
+  /// after the phone slept or changed network: then it connects again and tries once more.
+  Future<T> _withPool<T>(String share, Future<T> Function(Smb2Pool pool) op) async {
+    final reused = _activePools.containsKey(share);
+    try {
+      return await op(await _getPoolForShare(share));
+    } catch (e) {
+      if (!reused || !isConnectionFailure(e)) rethrow;
+      LogService.instance.warn('SMB_VFS', 'Connection to $share was lost, connecting again: $e');
+      resetConnection();
+      return await op(await _getPoolForShare(share));
+    }
+  }
+
+  @visibleForTesting
+  static bool isConnectionFailure(Object e) =>
+      (e is Smb2Exception && e.isConnectionError) || e is SocketException || e is TimeoutException;
 
   /// Drops connections that died with the network so the next access connects again.
   void resetConnection() {
@@ -356,8 +376,11 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
       current = current.isEmpty ? seg : '$current/$seg';
       try {
         await pool.mkdir(current);
-      } catch (_) {
-        // Ignored if directory already exists
+      } catch (e) {
+        // Fine when it already exists; anything else (a lost connection) is an error
+        if (isConnectionFailure(e)) rethrow;
+        final stat = await pool.stat(current).catchError((_) => throw e);
+        if (!stat.isDirectory) rethrow;
       }
     }
   }
@@ -367,8 +390,7 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
     try {
       final full = parentPath.isEmpty ? dirName : p.join(parentPath, dirName);
       final (share, sub) = _resolveShareAndSub(full);
-      final pool = await _getPoolForShare(share);
-      await _ensureDirectoryExists(pool, sub);
+      await _withPool(share, (pool) => _ensureDirectoryExists(pool, sub));
       return true;
     } catch (e, st) {
       LogService.instance.error('SMB_VFS', 'Failed to create directory $dirName in $parentPath: $e', e, st);
@@ -381,8 +403,7 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
     try {
       final (share, sub) = _resolveShareAndSub(path);
       final targetSub = p.join(p.dirname(sub), newName);
-      final pool = await _getPoolForShare(share);
-      await pool.rename(sub, targetSub);
+      await _withPool(share, (pool) => pool.rename(sub, targetSub));
       return true;
     } catch (e, st) {
       LogService.instance.error('SMB_VFS', 'Failed to rename $path to $newName: $e', e, st);
@@ -396,8 +417,7 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
       final (share, sub) = _resolveShareAndSub(path);
       if (sub.isEmpty) return false;
 
-      final pool = await _getPoolForShare(share);
-      await _deleteRecursive(pool, sub);
+      await _withPool(share, (pool) => _deleteRecursive(pool, sub));
       return true;
     } catch (e, st) {
       LogService.instance.error('SMB_VFS', 'Failed to delete $path: $e', e, st);
@@ -539,7 +559,20 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
   Future<bool> copy(String sourcePath, String destPath, {void Function(double)? onProgress}) async => false;
 
   @override
-  Future<bool> move(String sourcePath, String destPath, {void Function(double)? onProgress}) async => false;
+  Future<bool> move(String sourcePath, String destPath, {void Function(double)? onProgress}) async {
+    // On the server itself: only within one share, where it is a rename
+    try {
+      final (share, sub) = _resolveShareAndSub(sourcePath);
+      final (destShare, destSub) = _resolveShareAndSub(destPath);
+      if (share != destShare || sub.isEmpty || destSub.isEmpty) return false;
+      await _withPool(share, (pool) => pool.rename(sub, destSub));
+      onProgress?.call(1.0);
+      return true;
+    } catch (e) {
+      LogService.instance.warn('SMB_VFS', 'Server move failed for $sourcePath: $e');
+      return false;
+    }
+  }
 
   @override
   Future<String> getPlaybackUri(String path) async {

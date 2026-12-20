@@ -7,12 +7,14 @@ import '../../models/vfs_node.dart';
 import '../log_service.dart';
 import 'folder_error.dart';
 import 'vfs_provider.dart';
+import 'remote_files.dart';
 
 class WebDavVfs with NetworkTransfers implements VfsProvider {
   final NetworkConnection connection;
   late final webdav.Client _client;
 
   WebDavVfs(this.connection) {
+    RemoteFiles.instance.register(this);
     _client = webdav.newClient(
       _url(),
       user: connection.username,
@@ -112,13 +114,30 @@ class WebDavVfs with NetworkTransfers implements VfsProvider {
 
   @override
   Future<bool> copy(String sourcePath, String destPath, {void Function(double)? onProgress}) async {
-    return false;
+    // On the server itself (WebDAV COPY), never over another file
+    try {
+      await _client.copy(sourcePath, sourcePath.endsWith('/') && !destPath.endsWith('/') ? '$destPath/' : destPath, false);
+      onProgress?.call(1.0);
+      return true;
+    } catch (e) {
+      LogService.instance.warn('WEBDAV_VFS', 'Server copy failed for $sourcePath: $e');
+      return false;
+    }
   }
 
   @override
   Future<bool> move(String sourcePath, String destPath, {void Function(double)? onProgress}) async {
-    return false;
+    // On the server itself (WebDAV MOVE), never over another file
+    try {
+      await _client.rename(sourcePath, sourcePath.endsWith('/') && !destPath.endsWith('/') ? '$destPath/' : destPath, false);
+      onProgress?.call(1.0);
+      return true;
+    } catch (e) {
+      LogService.instance.warn('WEBDAV_VFS', 'Server move failed for $sourcePath: $e');
+      return false;
+    }
   }
+
 
   @override
   Future<int?> remoteFileSize(String path) async {

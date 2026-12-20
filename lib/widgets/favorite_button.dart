@@ -6,7 +6,7 @@ import '../services/quick_access_service.dart';
 import '../theme/apple_theme.dart';
 import 'aero_toast.dart';
 
-/// A heart that adds [node] to Favorites or removes it. Nothing for files on a network drive.
+/// A heart that adds [node] to Favorites or removes it, on this phone or on a server.
 class FavoriteButton extends StatelessWidget {
   final VfsNode node;
   final Color color;
@@ -19,11 +19,10 @@ class FavoriteButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (node.isRemote) return const SizedBox.shrink();
     return ListenableBuilder(
       listenable: QuickAccessService.instance,
       builder: (context, _) {
-        final on = QuickAccessService.instance.isFavoritePath(node.path);
+        final on = QuickAccessService.instance.isFavoriteNode(node);
         final icon = Icon(
           on ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
           color: on ? AppleColors.systemPink : color,

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../models/vfs_node.dart';
 import '../services/media/video_editor_service.dart';
+import '../services/vfs/remote_files.dart';
 import '../theme/apple_theme.dart';
 import 'aero_dialog.dart';
 import 'aero_toast.dart';
@@ -68,10 +69,8 @@ void showNodeInfo(BuildContext context, List<VfsNode> nodes) {
   showInfoSheet(
     context,
     title: node.name,
-    moreRows: isMedia && !node.isRemote ? _mediaRows(node) : null,
+    moreRows: isMedia ? _mediaRows(node) : null,
     rows: [
-      if (isMedia && node.isRemote)
-        InfoRow(node.isVideo ? 'Video' : 'Audio', 'Copy the file to your phone to see its length and formats'),
       InfoRow(
         'Type',
         node.isDirectory
@@ -88,7 +87,23 @@ void showNodeInfo(BuildContext context, List<VfsNode> nodes) {
 }
 
 Future<List<InfoRow>> _mediaRows(VfsNode node) async {
-  final rows = mediaInfoRows(await VideoEditorService.instance.getMediaDetails(node.path));
+  var source = node.path;
+  if (node.isRemote) {
+    // Read over the network through the same local stream the player uses
+    try {
+      final vfs = await RemoteFiles.instance.vfsFor(node.remoteStorageId);
+      if (vfs == null) {
+        return [InfoRow(node.isVideo ? 'Video' : 'Audio', "Can't reach the server to read its length and formats")];
+      }
+      source = await vfs.getPlaybackUri(node.path);
+    } catch (_) {
+      return [InfoRow(node.isVideo ? 'Video' : 'Audio', "Can't reach the server to read its length and formats")];
+    }
+  }
+  final details = await VideoEditorService.instance
+      .getMediaDetails(source)
+      .timeout(const Duration(seconds: 25), onTimeout: () => const <String, Object?>{});
+  final rows = mediaInfoRows(details);
   return rows.isEmpty
       ? [InfoRow(node.isVideo ? 'Video' : 'Audio', 'Android can\'t read the details of this format')]
       : rows;

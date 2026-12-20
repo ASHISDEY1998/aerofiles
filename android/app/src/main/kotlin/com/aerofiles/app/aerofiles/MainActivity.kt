@@ -825,6 +825,14 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                     }.start()
                 }
+                "aerolinkSharing" -> {
+                    if (call.argument<Boolean>("on") == true) {
+                        SharingService.start(applicationContext, call.argument<String>("name") ?: "This device")
+                    } else {
+                        SharingService.stop(applicationContext)
+                    }
+                    result.success(true)
+                }
                 "backgroundPlay" -> {
                     if (call.argument<Boolean>("on") == true) {
                         setupMediaSession()
@@ -1646,6 +1654,7 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onDestroy() {
         NativeDiagnostics.log("INFO", "LIFECYCLE", "Activity onDestroy")
         if (!isChangingConfigurations) PlaybackService.stop(applicationContext)
+        if (!isChangingConfigurations) SharingService.stop(applicationContext)
         UsbMonitor.setStateChangedListener(null)
         abandonAudioFocus()
         releaseMediaSession()

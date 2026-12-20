@@ -129,6 +129,39 @@ class AeroLinkSharesSheet extends StatefulWidget {
 }
 
 class _AeroLinkSharesSheetState extends State<AeroLinkSharesSheet> {
+  /// Changes are allowed only after the owner confirms what that means.
+  Future<void> _setWritable(AeroLinkShare share, bool on) async {
+    if (!on) {
+      await _service.setShareWritable(share.id, false);
+      if (mounted) setState(() {});
+      return;
+    }
+    var allow = false;
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => AeroActionSheet(
+        title: Text('Allow changes in "${share.name}"?'),
+        message: const Text(
+          'Paired devices will be able to add, rename, move and delete files in this folder. '
+          'Files they delete go to this phone\'s Recycle Bin.',
+        ),
+        actions: [
+          AeroSheetAction(
+            icon: CupertinoIcons.pencil_circle,
+            label: 'Allow Changes',
+            onPressed: () {
+              allow = true;
+              Navigator.pop(ctx);
+            },
+          ),
+        ],
+      ),
+    );
+    if (!allow) return;
+    await _service.setShareWritable(share.id, true);
+    if (mounted) setState(() {});
+  }
+
   final _service = AeroLinkService.instance;
   String _localIp = '';
 
@@ -658,9 +691,41 @@ class _AeroLinkSharesSheetState extends State<AeroLinkSharesSheet> {
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                         ),
+                                        if (!shares[i].isFile) ...[
+                                          const SizedBox(height: 3),
+                                          Row(
+                                            children: [
+                                              Icon(
+                                                shares[i].writable ? CupertinoIcons.pencil_circle_fill : CupertinoIcons.eye_fill,
+                                                size: 12,
+                                                color: shares[i].writable ? AppleColors.systemOrange : AppleColors.systemGreen,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                shares[i].writable ? 'Others can view & change' : 'Others can only view',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: shares[i].writable ? AppleColors.systemOrange : AppleColors.systemGreen,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
                                       ],
                                     ),
                                   ),
+                                  if (!shares[i].isFile)
+                                    Transform.scale(
+                                      scale: 0.8,
+                                      child: CupertinoSwitch(
+                                        key: ValueKey('share_write_${shares[i].id}'),
+                                        value: shares[i].writable,
+                                        activeTrackColor: AppleColors.systemOrange,
+                                        onChanged: (on) => _setWritable(shares[i], on),
+                                      ),
+                                    ),
+                                  const SizedBox(width: 6),
                                   CupertinoButton(
                                     padding: EdgeInsets.zero,
                                     minimumSize: Size.zero,
