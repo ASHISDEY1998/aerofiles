@@ -7,6 +7,7 @@ import '../../services/folder_tools_service.dart';
 import '../../services/offline_service.dart';
 import '../player/image_tools_screen.dart';
 import 'folder_size_screen.dart';
+import 'offline_sync.dart';
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/recycle_bin_service.dart';
@@ -915,6 +916,9 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       isOffline: widget.vfs is! LocalVfs &&
           SettingsService.instance.offlineCopies &&
           nodes.every((n) => OfflineService.isOffline(n, widget.vfs.displayName)),
+      onSyncOffline: widget.vfs is LocalVfs || !SettingsService.instance.offlineCopies
+          ? null
+          : onSelection(() => _syncOfflineNodes(nodes)),
     );
     final other = widget.otherSide;
     if (other != null && nodes.isNotEmpty) {
@@ -980,14 +984,28 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       }
       return;
     }
-    final count = await OfflineService.makeOffline(nodes, widget.vfs);
+    final result = await OfflineService.makeOffline(nodes, widget.vfs);
     if (!mounted) return;
+    final count = result.downloads;
     AeroToast.show(
       context,
       message: count == 0
           ? 'Already available offline'
-          : 'Downloading $count ${count == 1 ? 'item' : 'items'} for offline use. Find them in Local → Offline Files.',
+          : 'Downloading $count ${count == 1 ? 'file' : 'files'} for offline use. Find them in Local → Offline Files.',
       tone: count == 0 ? AeroToastTone.info : AeroToastTone.success,
+      duration: const Duration(seconds: 4),
+    );
+  }
+
+  /// Brings the offline copies of [nodes] up to date with this server.
+  Future<void> _syncOfflineNodes(List<VfsNode> nodes) async {
+    _leaveSelection();
+    final result = await OfflineService.makeOffline(nodes, widget.vfs);
+    if (!mounted) return;
+    AeroToast.show(
+      context,
+      message: OfflineService.describe(result),
+      tone: result.unreadable > 0 ? AeroToastTone.warning : AeroToastTone.success,
       duration: const Duration(seconds: 4),
     );
   }
@@ -1036,6 +1054,20 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   /// A folder of its own can be a favorite too, from the menu at the top.
+  /// Inside "AeroFiles Offline", where copies of server files are.
+  bool get _inOfflineCopies {
+    if (widget.vfs is! LocalVfs) return false;
+    final root = OfflineService.rootPath(root: widget.vfs.rootPath);
+    return _currentPath == root || _currentPath.startsWith('$root/');
+  }
+
+  Future<void> _syncOffline() async {
+    final result = await syncOfflineCopies(context);
+    if (result == null || !mounted) return;
+    // Downloads show up when the transfer finishes, like any other
+    _loadDirectory();
+  }
+
   VfsNode get _currentFolderNode {
     final base = p.basename(_currentPath);
     return VfsNode(
@@ -1246,6 +1278,16 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                 icon: const Icon(CupertinoIcons.folder_badge_plus),
                 onPressed: _showCreateFolderDialog,
               ),
+              if (_inOfflineCopies)
+                ValueListenableBuilder<bool>(
+                  valueListenable: OfflineService.syncing,
+                  builder: (context, busy, _) => IconButton(
+                    key: const ValueKey('offline_sync_button'),
+                    icon: busy ? const CupertinoActivityIndicator() : const Icon(CupertinoIcons.arrow_2_circlepath),
+                    tooltip: 'Sync with Server',
+                    onPressed: busy ? null : _syncOffline,
+                  ),
+                ),
               if (_canFavoriteFolder)
                 IconButton(
                   icon: Icon(

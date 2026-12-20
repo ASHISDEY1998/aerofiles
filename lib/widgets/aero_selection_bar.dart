@@ -69,6 +69,9 @@ List<AeroAction> fileActions({
 
   /// All of [nodes] are on the phone already: the action removes the copies
   bool isOffline = false,
+
+  /// Brings offline copies up to date with the server
+  VoidCallback? onSyncOffline,
 }) {
   final onPhone = nodes.isNotEmpty && nodes.every((n) => !n.isRemote);
   final any = nodes.isNotEmpty;
@@ -157,6 +160,13 @@ List<AeroAction> fileActions({
         label: 'Offline',
         menuLabel: isOffline ? 'Remove Offline Copy' : 'Make Available Offline',
         onTap: onMakeOffline,
+      ),
+    if (any && isOffline && nodes.every((n) => n.isRemote) && onSyncOffline != null)
+      AeroAction(
+        icon: CupertinoIcons.arrow_2_circlepath,
+        label: 'Sync',
+        menuLabel: 'Sync Offline Copy',
+        onTap: onSyncOffline,
       ),
     if (onPhone && onCompress != null)
       AeroAction(

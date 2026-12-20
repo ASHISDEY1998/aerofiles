@@ -99,6 +99,9 @@ class ServerRoute {
     _pendingRelease = null;
   }
 
+  /// True if [host] answers on [port] now, without turning anything on.
+  static Future<bool> answers(String host, int port) async => await probe(host, port) != null;
+
   static Future<bool> isTailscaleInstalled() async {
     try {
       return await _channel.invokeMethod<bool>('tailscaleInstalled') ?? false;

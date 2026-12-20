@@ -40,8 +40,13 @@ class RemoteFiles {
 
   /// The drive a file came from: one that is open, else a new connection from the saved
   /// server or paired AeroLink device. Away from home it goes through Tailscale like the
-  /// Network tab. Null if the server is gone or cannot be reached.
-  Future<VfsProvider?> vfsFor(String? providerId, {void Function(String status)? onStatus}) async {
+  /// Network tab. Null if the server is gone or cannot be reached. Without [turnOnTailscale]
+  /// only a server that answers now (at home, or with Tailscale already on) is used.
+  Future<VfsProvider?> vfsFor(
+    String? providerId, {
+    void Function(String status)? onStatus,
+    bool turnOnTailscale = true,
+  }) async {
     if (providerId == null || providerId.isEmpty) return null;
     final open = _open[providerId]?.target;
     if (open != null) return open;
@@ -59,7 +64,15 @@ class RemoteFiles {
       if (c.id == providerId) conn = c;
     }
     if (conn == null) return null;
-    if (conn.hasRemote) {
+    if (!turnOnTailscale) {
+      if (await ServerRoute.answers(conn.host, conn.port)) {
+        // At home
+      } else if (conn.hasRemote && await ServerRoute.answers(conn.viaRemote.host, conn.viaRemote.port)) {
+        conn = conn.viaRemote;
+      } else {
+        return null;
+      }
+    } else if (conn.hasRemote) {
       final route = await ServerRoute.reach(conn, onStatus: onStatus);
       conn = route.connection;
       if (conn == null) return null;

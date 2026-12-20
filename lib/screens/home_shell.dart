@@ -28,6 +28,7 @@ import 'player/image_viewer_screen.dart';
 import 'player/universal_audio_player_screen.dart';
 import 'player/universal_video_player_screen.dart';
 import 'settings/settings_screen.dart';
+import '../services/offline_service.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
@@ -195,6 +196,8 @@ class _HomeShellState extends State<HomeShell> {
 
     // Nearby devices find this phone again without opening AeroLink first
     unawaited(AeroLinkService.instance.resumeSharingIfOn());
+    // Offline copies follow the server when it is in reach
+    OfflineService.startAutoSync();
 
     if (mounted) {
       setState(() => _ready = true);

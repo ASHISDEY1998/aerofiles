@@ -57,6 +57,16 @@ class SettingsService extends ChangeNotifier {
   /// most people have no server.
   bool get offlineCopies => _offlineCopies;
 
+  /// Offline copies follow the server by themselves when the app opens, at home.
+  bool _offlineAutoSync = true;
+  bool get offlineAutoSync => _offlineAutoSync;
+
+  Future<void> setOfflineAutoSync(bool on) async {
+    _offlineAutoSync = on;
+    notifyListeners();
+    if (_initialized) await _prefs.setBool('offline_auto_sync', on);
+  }
+
   /// How folders are sorted: name, date, size or type, kept between visits.
   String _folderSort = 'name';
   bool _folderSortAscending = true;
@@ -152,6 +162,7 @@ class SettingsService extends ChangeNotifier {
     _miniPlayer = _prefs.getBool('mini_player') ?? true;
     _backgroundPlay = _prefs.getBool('background_play') ?? false;
     _offlineCopies = _prefs.getBool('offline_copies') ?? false;
+    _offlineAutoSync = _prefs.getBool('offline_auto_sync') ?? true;
     _folderSort = _prefs.getString('folder_sort') ?? 'name';
     _folderSortAscending = _prefs.getBool('folder_sort_ascending') ?? true;
 

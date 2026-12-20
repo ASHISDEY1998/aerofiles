@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -10,6 +11,7 @@ import '../../services/app_update_service.dart';
 import '../../services/background_transfer_service.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/log_service.dart';
+import '../../services/offline_service.dart';
 import '../../services/media/thumbnail_service.dart';
 import '../../services/security/biometric_service.dart';
 import '../../services/security/safe_vault_service.dart';
@@ -20,6 +22,7 @@ import '../security/safe_vault_screen.dart';
 import '../security/vault_pin_dialog.dart';
 import '../security/vault_recovery_dialogs.dart';
 import '../../widgets/aero_dialog.dart';
+import '../local/offline_sync.dart';
 import 'legal_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -530,9 +533,42 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                           activeTrackColor: AppleColors.systemBlue,
                           onChanged: (val) => _settings.setOfflineCopies(val),
                         ),
-                        showDivider: false,
+                        showDivider: _settings.offlineCopies,
                         isDark: isDark,
                       ),
+                      if (_settings.offlineCopies) ...[
+                        _buildRowItem(
+                          icon: _buildSquircleIcon(CupertinoIcons.arrow_2_circlepath, AppleColors.systemTeal),
+                          title: 'Sync Automatically',
+                          subtitle: 'Update offline copies when the app opens and the server is in reach',
+                          trailing: CupertinoSwitch(
+                            key: const ValueKey('offline_auto_sync_switch'),
+                            value: _settings.offlineAutoSync,
+                            activeTrackColor: AppleColors.systemBlue,
+                            onChanged: (val) => _settings.setOfflineAutoSync(val),
+                          ),
+                          isDark: isDark,
+                        ),
+                        ValueListenableBuilder<bool>(
+                          valueListenable: OfflineService.syncing,
+                          builder: (context, busy, _) => ValueListenableBuilder<DateTime?>(
+                            valueListenable: OfflineService.lastSync,
+                            builder: (context, last, _) => _buildRowItem(
+                              icon: _buildSquircleIcon(CupertinoIcons.arrow_clockwise, AppleColors.systemTeal),
+                              title: 'Sync Offline Copies Now',
+                              subtitle: busy
+                                  ? 'Syncing…'
+                                  : last == null
+                                      ? 'Download new files and remove deleted ones'
+                                      : 'Last synced ${DateFormat('d MMM, HH:mm').format(last)}',
+                              trailing: busy ? const CupertinoActivityIndicator() : null,
+                              onTap: busy ? null : () => syncOfflineCopies(context),
+                              showDivider: false,
+                              isDark: isDark,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
 
