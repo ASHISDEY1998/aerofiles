@@ -1,28 +1,41 @@
 # Privacy Policy for AeroFiles
 
-**Last updated:** November 2026
+**Last updated:** December 2026
 
-AeroFiles ("we", "our", or "the application") is committed to protecting your privacy. This Privacy Policy outlines how your information is handled when using our mobile application.
+AeroFiles has no accounts, no ads, no analytics and no tracking. Your files and settings stay on your phone and on the servers and devices you choose to connect to. The developer receives nothing from the app unless you send it yourself (see *Diagnostic logs*).
 
-### 1. Information Collection and Use
-* **No Personal Data Collected:** AeroFiles does not collect, transmit, store, sell, or share any personal identifiable information, device identifiers, location data, or usage analytics with any third parties or external servers.
-* **Local Operation:** All file operations, indexing, media playback, and storage analysis are performed locally and on-device.
+### 1. What is kept on your phone
+* **Saved servers:** addresses, user names and passwords. Passwords are encrypted with the Android Keystore.
+* **AeroLink:** this device's name, pairing keys and the devices you paired with.
+* **Favorites and Recent:** files and folders you marked or opened, including their paths on your servers.
+* **Offline copies** of server files you made available offline, and the list of what to keep in sync.
+* **Temporary copies** of server files opened for sharing, other apps, viewing or editing. They are deleted after a day.
+* **Safe Vault** files (encrypted) and your settings.
 
-### 2. Device Permissions
-AeroFiles requests the following permissions strictly to provide core file manager capabilities:
-* **All Files Access (`MANAGE_EXTERNAL_STORAGE`):** Required to allow users to browse, create, move, copy, rename, delete, and restore files across internal storage and connected storage media.
-* **Network & Wi-Fi State (`INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`):** Required exclusively to connect to user-configured local network shares (SMB, WebDAV, SFTP, FTP) and to provide local Wi-Fi browser file management ("Access from PC"). No data is transmitted to our servers.
+None of this is sent to the developer or any third party. Android backups are turned off for AeroFiles, so it is not copied to cloud backups.
 
-### 3. Network Storage and Credentials
-* Any network connection credentials (server addresses, usernames, passwords) entered by the user are stored encrypted/locally in private application storage on your device. Credentials are never sent to external third parties.
+### 2. Network connections the app makes
+* **Your servers:** only the servers you add, at the addresses you enter.
+* **AeroLink:** while sharing or scanning is on, AeroFiles announces this device's name on your local Wi-Fi so your other devices can find it. Files move directly between your devices, encrypted.
+* **Updates:** AeroFiles checks `api.github.com` for new versions and downloads updates from `github.com`. GitHub can see your IP address, as described in its privacy statement.
+* **Tailscale:** away from home, AeroFiles can ask the Tailscale app on your phone to connect, and to disconnect later. Traffic to your server then goes through your Tailscale network, under Tailscale's privacy policy.
+* **Diagnostic logs:** only when you tap *Upload Logs*, the app's log is sent to `dpaste.org` as a link that expires after 30 days, and a GitHub issue page opens for you to report it. Passwords and access tokens are removed and IP addresses are shortened, but file and folder names may be included. Anyone with the link can read it. Diagnostic logging is off unless you turn it on.
 
-### 4. Third-Party Services
-AeroFiles does not embed third-party advertising SDKs, tracking frameworks, or analytics services.
+### 3. Permissions and why they are needed
+* **All files access (`MANAGE_EXTERNAL_STORAGE`):** to browse, copy, move, rename, delete and analyze files on your storage.
+* **Internet, network and Wi-Fi state, Wi-Fi multicast:** to reach your servers, check for updates and find AeroLink devices on your Wi-Fi.
+* **Foreground services, wake lock and notifications:** to keep transfers, background play and AeroLink sharing running, and to show their progress.
+* **Battery optimization exemption** (only if you allow it): so long transfers are not stopped.
+* **Install packages:** to install AeroFiles updates you downloaded.
+* **Biometrics:** to unlock the app and the Safe Vault with your fingerprint or face. Your biometric data never leaves Android.
 
-### 5. Changes to This Privacy Policy
-We may update our Privacy Policy from time to time. Any changes will be posted within the application and repository.
+### 4. Third-party components
+AeroFiles uses open-source components such as Flutter, media_kit (libmpv), dart_smb2, dartssh2 and webdav_client. None of them collect or send your personal data. AeroFiles contains no advertising or analytics SDKs.
 
-### 6. Contact Us
-If you have questions or suggestions regarding this Privacy Policy, please contact:
+### 5. Changes to this policy
+This policy may be updated with new versions of the app. The current version is always shown in the app and in this repository.
+
+### 6. Contact
+If you have questions or suggestions about this policy, please contact:
 * Email: `ashisdey128@gmail.com`
 * GitHub: [https://github.com/ASHISDEY1998/aerofiles](https://github.com/ASHISDEY1998/aerofiles)

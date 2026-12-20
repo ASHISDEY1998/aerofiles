@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-arm64-v8a.apk">
-    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v2.13.0_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v2.14.0_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
   </a>
 </p>
 
@@ -27,178 +27,108 @@
 
 ---
 
-## 📲 Direct Downloads (v2.13.0 / Build 84)
+## 📲 Direct Downloads (v2.14.0 / Build 89)
 
-Download the official standalone release for your device architecture:
+Download the official release for your device:
 
 | Package | Architecture / Target | Download Link | Size | Description |
 | :--- | :--- | :---: | :---: | :--- |
-| **AeroFiles (arm64)** | **64-bit ARM (`arm64-v8a`)** | [📥 **Download**](https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-arm64-v8a.apk) | **~38 MB** | **Recommended** for 99% of modern phones and tablets |
-| **AeroFiles (armv7)** | 32-bit ARM (`armeabi-v7a`) | [📥 **Download**](https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-armv7.apk) | **~35 MB** | Legacy Android devices |
-| **AeroFiles (x86_64)** | 64-bit Intel/AMD (`x86_64`) | [📥 **Download**](https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-x86_64.apk) | **~43 MB** | Chromebooks & Android Emulators |
-| **AeroFiles (Universal)**| All Architectures | [📥 **Download**](https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles.apk) | **~111 MB** | Universal fat APK containing all native binaries |
-| **AeroFiles App Bundle** | Android App Bundle (`.aab`) | [📥 **Download**](https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles.aab) | **~86 MB** | Signed bundle for Google Play Console publishing |
+| **AeroFiles (arm64)** | **64-bit ARM (`arm64-v8a`)** | [📥 **Download**](https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-arm64-v8a.apk) | **~39 MB** | **Recommended** for almost all modern phones and tablets |
+| **AeroFiles (armv7)** | 32-bit ARM (`armeabi-v7a`) | [📥 **Download**](https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-armv7.apk) | **~37 MB** | Older Android devices |
+| **AeroFiles (x86_64)** | 64-bit Intel/AMD (`x86_64`) | [📥 **Download**](https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-x86_64.apk) | **~44 MB** | Chromebooks & Android emulators |
+| **AeroFiles (Universal)**| All Architectures | [📥 **Download**](https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles.apk) | **~116 MB** | One APK with every native library |
+| **AeroFiles App Bundle** | Android App Bundle (`.aab`) | [📥 **Download**](https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles.aab) | **~90 MB** | Signed bundle for app stores |
 
 * **Android Compatibility:** Android 8.0 (Oreo) to Android 15+
+* **Play Protect:** AeroFiles is installed from GitHub, not Google Play, so Android may show a Play Protect warning. Choose **More details → Install anyway**. Every release is signed with the same key.
 
 ---
 
 ## 📸 Screenshots
 
 <p align="center">
-  <img src="playstore_assets/screenshots/1_home_storage.png" width="30%" alt="Home Storage" />
-  &nbsp;&nbsp;
-  <img src="playstore_assets/screenshots/4_storage_analyzer.png" width="30%" alt="Storage Analyzer" />
+  <img src="playstore_assets/screenshots/1_home_storage.png" width="30%" alt="Local Files" />
   &nbsp;&nbsp;
   <img src="playstore_assets/screenshots/2_media_library.png" width="30%" alt="Media Library" />
+  &nbsp;&nbsp;
+  <img src="playstore_assets/screenshots/5_network_smb.png" width="30%" alt="Network, AeroLink and Servers" />
+</p>
+
+<p align="center">
+  <img src="playstore_assets/screenshots/6_settings_theme.png" width="30%" alt="Settings" />
+  &nbsp;&nbsp;
+  <img src="playstore_assets/screenshots/7_settings_player_network.png" width="30%" alt="Video Player and Network Settings" />
+  &nbsp;&nbsp;
+  <img src="playstore_assets/screenshots/8_settings_security.png" width="30%" alt="Security and Safe Vault Settings" />
 </p>
 
 <p align="center">
   <img src="playstore_assets/screenshots/3_image_gallery.png" width="30%" alt="Image Gallery" />
   &nbsp;&nbsp;
-  <img src="playstore_assets/screenshots/5_network_smb.png" width="30%" alt="Network SMB" />
+  <img src="playstore_assets/screenshots/4_storage_analyzer.png" width="30%" alt="Storage Analyzer" />
   &nbsp;&nbsp;
-  <img src="playstore_assets/screenshots/6_settings_theme.png" width="30%" alt="Settings & Themes" />
+  <img src="playstore_assets/screenshots/9_settings_about.png" width="30%" alt="Vault, Diagnostics and About" />
 </p>
 
 ---
 
-## 🌟 Comprehensive Feature Highlights
+## 🆕 What's New in v2.14.0
 
-### 🎬 1. Universal Video & Audio Engine
-* **Broad Container & Codec Support:** Play MKV, MP4, AVI, MOV, FLV, WMV, WebM, TS, M2TS, VOB, 3GP, and MPEG transport streams directly without third-party players.
-* **Hardware Accelerated Decoding:** Seamless playback for HEVC (H.265 10-bit HDR), AV1, VP9, and H.264 up to 4K 60fps.
-* **Bluetooth Multipoint & Call Auto-Pause:** Integrates with native Android `AudioManager` and `ACTION_AUDIO_BECOMING_NOISY`. When a phone call rings or Bluetooth earbuds switch focus to another device, video playback automatically pauses and smoothly resumes when the call ends.
-* **Subtitles & Multi-Audio Track Switching:** Load embedded soft subtitles (SRT, ASS, SSA) or external subtitle files with customizable styling, font size, and track selection.
-* **Intuitive Gestures & Controls:** Swipe left for brightness, swipe right for volume, double-tap to seek ±10s, pinch-to-zoom, aspect ratio toggling (Fit, Crop, Stretch, 16:9, 4:3), and picture-in-picture (PiP).
-* **Playback Memory:** Remembers timestamp position and prompts "Resume Playback from MM:SS?" on launch.
-
----
-
-### 🛡️ 2. Safe Vault (Hardware AES-256 & Stealth Mode)
-* **AES-256-CTR Streaming Encryption:** Files moved into the Safe Vault are encrypted block-by-block using AES-256-CTR with individual 16-byte cryptographically secure random IVs.
-* **Android MediaScanner Exclusion:** Encrypted vault files live inside a shielded `.aerofiles_vault/` folder containing `.nomedia`. Moving a photo or video into the vault notifies Android's `MediaScanner` to instantly scrub it from **Google Photos**, **Gallery**, and third-party media pickers.
-* **Complete Stealth Privacy Mode:** By default, the Safe Vault tile is invisible throughout the entire app (Internal Storage, file browsing, and tablet sidebars). It only becomes visible when explicitly enabled in **Settings → Security & Privacy**.
-* **Custom Password/PIN + Fingerprint Quick-Unlock:** Configured with its own distinct 4-digit PIN (independent of your phone lock pattern), with biometric fingerprint authentication for instant access.
-* **Zero-Leak Decrypted Previews:** Decrypts to temporary cache only during active viewing, and automatically purges all decrypted preview files from storage when exiting the vault.
-* **One-Tap Restore:** Seamlessly decrypts files back to their exact original folders and triggers `MediaScanner` so they instantly reappear in your gallery.
+* **Full access to your server:** copy and move between server folders and between servers. Share, Open with, the PDF and text viewer, Video Info, Trim, Merge and Edit Photo all work on server files.
+* **Offline copies that stay in sync:** make a server folder or file available offline, and AeroFiles keeps it up to date: new and changed files are downloaded, deleted ones removed. Sync by hand or automatically.
+* **AeroLink view & change:** each shared folder can be view-only or open for changes by paired devices. Discovery is more reliable, also with Tailscale running.
+* **Recent & Favorites for server files**, with Tailscale routing when you're away.
+* **Video player:** Background Play, A–B repeat and frame step.
+* **Photo tools:** rotate, crop, resize, convert (HEIC to JPG) and remove location before sharing.
+* **Folder Size view**, **Hide from Gallery** and a **Decoy PIN** for the Safe Vault.
+* **Reliability:** server actions reconnect after the phone sleeps, and the sort order is remembered.
 
 ---
 
-### 📁 3. Media Library with Parent-Folder Segregation (Cx Style)
-* **Parent-Folder Grouping:** In the Videos and Photos sections, media files are organized by their immediate parent directory (e.g. `Camera`, `Screenshots`, `WhatsApp Video`, `Movies`, `Downloads`, `Instagram`).
-* **Borderless Grid View & List View:** Media Library supports instant toggling between List view and Grid view. In Grid view, cards and borders are removed in favor of clean, borderless, floating category icons for a modern, uncluttered look.
-* **Visual Folder Cards:** Shows thumbnail previews, item counts, aggregated folder sizes, and last modified dates.
-* **Quick View Toggle:** Switch seamlessly between **By Folder** and **All Files** modes with a single tap.
-* **Deep Category Filtering:** Dedicated tabs for Videos, Images, Audio, Documents, Applications (APKs), and Archives (ZIP/RAR/7Z).
+## 🌟 Features
 
----
+### 🎬 1. Universal Video & Audio Player
+* **Plays almost anything:** MKV, MP4, AVI, MOV, WebM, TS, M2TS, VOB, 3GP and more, with hardware decoding for HEVC (10-bit HDR), AV1, VP9 and H.264 up to 4K.
+* **Watching:** auto landscape for landscape videos, Picture-in-Picture when you leave the app, a mini player when you press Back, autoplay of the next video, and resume from where you stopped.
+* **Background Play:** keep a video's sound going with the screen off.
+* **Practice tools:** A–B repeat and frame-by-frame stepping.
+* **Subtitles & audio tracks:** embedded and external subtitles (SRT, ASS, SSA) and switching between audio tracks.
+* **Gestures:** brightness and volume swipes, double-tap to seek, pinch to zoom and aspect-ratio modes.
+* **Audio player:** MP3, FLAC, AAC, WAV, OGG and M4A, with headset controls.
+* **Video Info:** length, resolution, frame rate, formats and bitrate, also for videos on a server.
 
-### ⚡ 4. AeroLink Mesh (Private Peer-to-Peer Sharing & Zero-Download Remote Streaming)
-* **Zero-Download On-The-Fly Media Streaming:** Stream high-bitrate 4K/1080p movies and music directly from another device over local Wi-Fi. Files are decoded in real-time through `UniversalVideoPlayerScreen` (`media_kit` / `libmpv`) via HTTP byte-range (`Range: bytes=start-end`) seeking without downloading files locally to your storage.
-* **AeroFiles-to-AeroFiles Private & Encrypted Tunnel:** Replaces open/unauthenticated file servers with a private mesh. Non-AeroFiles devices, browsers, and port scanners on your local network receive `403 Forbidden`. Only authorized AeroFiles devices paired via one-time 6-digit PIN / cryptographically secure auth tokens can browse and stream.
-* **Automated UDP Beacon Discovery & Live Presence:** Zero configuration required. Running AeroFiles devices announce their presence via UDP port `52830` every 4 seconds. Nearby devices appear automatically in the Network tab with live status badges (🟢 **Online • X shared folders** vs. ⚪ **Device Offline • Last seen Xm ago**).
-* **Designated Shared Folders & Path Traversal Shield:** Designate specific folders (e.g. `Movies`, `Family Photos`, `Work Documents`) to share across your household or office devices. Strictly sandboxed with path traversal prevention—parent directory escaping (`../`) is completely blocked.
-* **Instant Device Pairing:** Enter the host device's 6-digit pairing PIN once. The issued persistent authentication token keeps devices paired across app restarts with one-tap PIN regeneration on the host.
+### 🌐 2. Home Servers (SMB, SFTP & WebDAV)
+* **Connect to** Windows shares, Samba, ZimaOS, TrueNAS, Unraid, Synology, QNAP, Nextcloud and other WebDAV servers.
+* **Full read and write access:** copy, move, rename and delete on the server, between folders and between servers. Moves on one server happen on the server itself.
+* **Stream without downloading:** play large videos straight from the server, with seeking.
+* **Automatic Tailscale:** at home AeroFiles uses your home address. Away, it switches Tailscale on, connects, and switches it off again after a time you choose. No Always-on VPN is needed.
+* **Trusted connections:** SFTP servers and WebDAV certificates are confirmed once and remembered.
+* **Offline copies with sync:** keep server folders on the phone for trips. AeroFiles downloads new and changed files and removes ones deleted on the server. It never removes copies when the server can't be read.
 
----
+### ⚡ 3. AeroLink (Private Device-to-Device Sharing)
+* **Share folders between your phones and tablets** on the same Wi-Fi, with no server needed.
+* **Paired with a 6-digit PIN**, then encrypted. Other devices and browsers on the network can't get in.
+* **View-only or view & change** for each shared folder. Files that paired devices delete go to the sharing phone's Recycle Bin.
+* **Stream and copy** videos, music and files directly between devices.
 
-### 🌐 5. Local Network Storage (SMB, SFTP & WebDAV)
-* **SMB 2/3 Protocol Support:** Connect directly to Windows shared folders, Samba shares, TrueNAS, Unraid, Synology, and QNAP network attached storage.
-* **SFTP / SSH Storage:** Secure file transfers over SSH using password or private key authentication.
-* **WebDAV Support:** Connect to Nextcloud, ownCloud, and local WebDAV storage drives.
-* **Zero-RAM Chunked Streaming Uploads:** Multi-gigabyte videos stream in 64 KB chunks directly to SMB, SFTP, and WebDAV servers with zero RAM overhead, completely preventing OutOfMemory errors and packet drops.
-* **Safe Move Semantics:** When moving files from device to network drives, local source files are strictly retained until the remote destination write is verified and complete.
-* **Zero-Download Remote Streaming:** Stream multi-gigabyte high-bitrate movies directly from your home NAS with byte-range seeking over local Wi-Fi.
+### 🛡️ 4. Safe Vault
+* **AES-256 encryption** of the files you choose, with a key protected by your PIN (Argon2id). New files carry a tamper check.
+* **Hidden from Google Photos and gallery apps**, and only shown in the app when turned on in Settings.
+* **6-digit PIN with fingerprint unlock**, a **recovery code** for after a reinstall, and a **Decoy PIN** that opens a separate, empty vault.
+* **One-tap restore** to the original folder.
 
----
+### 📁 5. Everyday File Tools
+* **Media Library** grouped by folder, with list and grid views.
+* **Recent & Favorites** for files and folders on the phone and on servers.
+* **Batch rename**, **ZIP creation** (with an optional password) and unpacking of ZIP, TAR and more.
+* **Duplicate finder** that compares content, with previews before removing.
+* **Built-in PDF and text viewer**, **photo tools** and **video trim & merge**.
+* **Folder Size** chart, **Hide from Gallery**, and a **Recycle Bin** with Undo.
+* **Home screen widgets:** storage, shortcuts and one-tap servers.
+* **Background transfers** with progress, pause on network loss and automatic resume.
 
-### 🛡️ 6. Background File Operations & Resilient Transfer Engine
-* **Floating Live Transfer Progress Bubble:** An animated glassmorphic bubble appears at the bottom right whenever file transfers begin. Tapping it opens a dedicated screen showing per-item progress bars, transfer speeds (MB/s), total megabytes, individual retry controls, and cancel buttons.
-* **Auto-Resumption on Network Recovery:** If a Wi-Fi drop or connection timeout interrupts transfers to a NAS or network drive, tasks are gracefully paused rather than discarded. An automatic reconnection watcher monitors network availability and immediately resumes transfers once the connection recovers.
-* **Interactive Conflict Resolution Dialog:** When moving or copying files into a destination where matching files already exist, AeroFiles prompts you with options to **Replace / Replace All**, **Skip / Skip Existing**, or **Cancel**.
-* **Persistent Error & Pause Indicators:** Interrupted or failed transfers keep the progress bubble and notification visible with orange/red badges and detailed diagnostic reasons so issues are never missed.
-* **Foreground Service Ongoing Notification:** File operations (copying, moving, downloading multi-gigabyte folders) are bound to an ongoing notification (`FOREGROUND_SERVICE_DATA_SYNC`) showing live progress bars, speed, and an instant Cancel button so Android never kills the task.
-* **4-Second "Undo" Action on Delete:** Accidental deletions trigger a floating 4-second banner allowing one-tap recovery without visiting the Recycle Bin.
-* **Duplicate File Detector:** Built into the Storage Analyzer, identifying duplicate files sharing identical byte sizes and MD5/CRC32 checksums to reclaim wasted storage.
-* **Accidental Deletion Protection (Recycle Bin):** Deleted files are safely stored in `.aerofiles_trash/` with atomic same-mount renames and can be restored anytime to their original location.
-
----
-
-### 📱 7. Tablet, Foldable & Desktop UX
-* **Dashboard Default & Two-Pane Split View:** On tablets, foldables, and Samsung DeX, the app defaults to the full Home Dashboard (Main Storage gauge, Downloads, Safe Vault, Recycle Bin, Storage Analyzer) with a left navigation sidebar (30%) and content pane (70%).
-* **Hardware Keyboard Shortcuts:**
-  * <kbd>Space</kbd>: Quick Preview
-  * <kbd>Delete</kbd> / <kbd>Backspace</kbd>: Move to Recycle Bin
-  * <kbd>Cmd</kbd> / <kbd>Ctrl</kbd> + <kbd>A</kbd>: Select All
-  * <kbd>Cmd</kbd> / <kbd>Ctrl</kbd> + <kbd>C</kbd> / <kbd>V</kbd>: Copy / Paste
-
----
-
-### ⚡ 8. Ultra-Fast Disk-Persistent Thumbnail Cache
-* **Instant Disk-Cached Loading:** Scaled video thumbnails are cached directly to `context.cacheDir/thumbnails/` using MD5 hash & file modification timestamp keys. On app launch, thumbnails load in `<1ms` with zero CPU decode spikes.
-* **Two-Tier Architecture:** Combines a 100-item compact in-memory L1 LRU cache with an L2 persistent disk cache.
-* **Strict Resource Guardrails:** Automatic LRU pruning bounds cache size at 60 MB or 1,500 files, and in-flight request deduplication prevents redundant background decodes.
-
----
-
-### 📱 9. Mobile Responsiveness, Headset Controls & AeroLink Read-Only Guard (v2.1.3)
-* **Adaptive Video Player Orientation:** Automatically detects video aspect ratio (portrait or landscape) without forcing an awkward default landscape lock, while maintaining fluid sensor-based device rotation.
-* **Responsive Top Bar Navigation:** Prevents header text and playlist squashing on phones by consolidating secondary player actions into a clean Apple-style 'More' (`...`) menu.
-* **Headphone / Earphone Middle Button Controls:** Dispatches native key events (`KEYCODE_HEADSETHOOK` and `KEYCODE_MEDIA_PLAY_PAUSE`) to effortlessly play/pause videos from wired and Bluetooth headsets.
-* **AeroLink Read-Only Safety Alert:** Intercepts delete, rename, and move operations on remote streaming devices and surfaces an alert: *'Cannot modify remote files. AeroLink storage is read-only.'*
-* **Swipe-to-Dismiss Undo Toasts:** Deletion confirmation and undo banners can now be dismissed immediately by dragging down before the 4-second timeout.
-* **Network Tab Overflow Fixes:** Added solid navigation bar backgrounds with hairline dividers and flexible card containers to prevent UI clipping on narrow screens.
-
----
-
-### 📲 10. Native System Open With & Apple Design Polish (v2.1.6)
-* **Native 'Open with...' Intent:** Android system resolver integration via `FileProvider` with `Intent.createChooser` allows sending any video or file to external players (VLC, MX Player, Photos, Chrome, Drive).
-* **Apple Inset Cleanups:** Eliminated AI artifacts, glowing drop shadows, and neon digits; replaced AeroLink setup with authentic iOS Inset Grouped cards and unified LAN scan controls.
-
----
-
-### 🎬 11. Hardware-Accelerated Video Trimming & Ordered Merging (v2.2.0)
-* **Video Trimming with Live Preview:** Select a video in files, library, or player menu to trim. Interactive dual-handle range scrubber, millisecond nudge buttons, and live looping preview.
-* **Ordered Video Merging:** Select 2 or more videos to combine clips in the exact order selected, featuring a reorderable sequence preview and total duration calculation.
-* **Flexible Save Options:** Choose between **'Save as New File'** (keeps originals) or **'Replace Original'** (seamlessly overwrites source and rescans Android MediaStore).
-* **Apple Frosted Render Progress:** OLED dark frosted modal displaying hardware accelerated progress percentage, notification bar alerts, and instant cancel support.
-
----
-
-### 🛡️ 12. Home Server Read-Write Permissions & Apple Toaster Enhancements (v2.2.1)
-* **Full Home Server Read-Write Access:** Fixed regression where SMB, WebDAV, SFTP, and FTP shares were incorrectly marked read-only. Full deletion and folder management restored across all local network storage (AeroLink device-to-device remains safe read-only mesh).
-* **Apple OLED Toasters & Smooth Dismissal:** Replaced white Material 3 default snackbars with sleek `#1C1C1E` dark cards, subtle borders, and crisp white typography. Guaranteed 4-second auto-close timeout with native swipe/pull down to dismiss immediately.
-
----
-
-### 🔄 13. Smart Version Detection & Upgrade Loop Elimination (v2.2.2)
-* **Accurate Version Check Logic:** Eliminated false-positive update alerts (e.g. `v2.2.1 ➔ v2.2.1`) caused by stale hardcoded timestamps. An update is now strictly offered only when remote SemVer or build number is higher.
-* **Dynamic Sidebar Versioning:** Replaced hardcoded version strings in the tablet navigation sidebar and license screens with live metadata from `PackageInfo`.
-
----
-
-### 🎵 14. In-App Universal Audio Player & Configurable App Lock Timeout (v2.2.4)
-* **Dedicated In-App Audio Player Screen:** Integrated universal audio player supporting MP3, FLAC, AAC, WAV, OGG, and M4A with animated spinning album art, scrubber, play/pause, and headphone remote controls.
-* **Open With External Player Support:** Long-press on any audio track provides an "Open With..." intent chooser to open files in external audio players or apps.
-* **Configurable App Lock Timeout:** Choose when biometric authentication is required: Immediately, 30 Seconds, 1 Minute, or Only on Device Manual Lock.
-
----
-
-### ✂️ 15. Video Trimming & Merging Native Pipeline & UI Architecture (v2.2.5)
-* **Underline & Font Rendering Fixes:** Removed yellow double underlines in `VideoRenderProgressDialog` and `VideoMergeDialog` by wrapping modals in `Material` ancestors, restoring authentic Cupertino frosted-glass styling and crisp typography.
-* **Synchronous Native Cancel Guard:** Fixed transformer cancellation race condition in `VideoEditorHelper.kt` where an asynchronous looper cancel Runnable aborted newly started trim and merge tasks at 0%.
-* **Universal Resolution & Aspect-Ratio Scaling:** Integrated `androidx.media3.effect.Presentation` with `LAYOUT_SCALE_TO_FIT` and `DefaultEncoderFactory` fallback so merging videos of varying dimensions, framerates, and aspect ratios succeeds smoothly without MediaCodec failure.
-* **Audio Track Normalization:** Added silence synthesis via `experimentalSetForceAudioTrack` to ensure multi-video sequences containing muted or mixed audio streams merge without audio desynchronization.
-
----
-
-### 🛡️ 16. InAppMuxer Stability, Crash Elimination & Instant Folder Refresh (v2.2.6)
-* **Pure In-App MP4 Muxer:** Replaced Android platform's flaky `MediaMuxer` with Media3's pure `InAppMuxer.Factory`, completely resolving "Muxer error" exceptions on non-keyframe clip boundaries, arbitrary framerates, and downloaded web media.
-* **Crash & IllegalStateException Elimination:** Guarded all native MethodChannel responses with `AtomicBoolean` single-shot handlers to prevent fatal uncaught `IllegalStateException: Reply already submitted` exceptions during long video renders.
-* **Notification Rate-Limiting:** Implemented percentage deduplication to eliminate SystemServer notification spam and binder queue thrashing during high-speed transcoding.
-* **Same-Directory Staging:** Changed replace-mode temporary render staging to the parent folder rather than internal cache, avoiding flash storage quota limits and enabling atomic filesystem renames.
-* **Instant Automatic Folder Refresh:** Guaranteed Android `MediaScannerConnection` broadcasts across all save modes, and synchronized folder and media library views after trim/merge operations from directory browser, media library, and video player.
+### 📱 6. Tablets & Foldables
+* **Side-by-side folders** and a sidebar layout on large screens, plus keyboard shortcuts.
 
 ---
 
@@ -253,5 +183,5 @@ Contributions, issues, and feature requests are welcome! Please check the [Contr
 
 ## 📄 Privacy & License
 
-* **Privacy First:** AeroFiles operates strictly on your local device and home network. No user telemetry, crash reports, or personal data are ever collected or sent to external servers.
+* **Privacy First:** AeroFiles has no accounts, ads, analytics or tracking. It only connects to the servers and devices you add, to GitHub for updates, and to a paste site when you choose to upload a diagnostic log. See the [Privacy Policy](playstore_assets/PRIVACY_POLICY.md).
 * **License:** Licensed under the [MIT License](LICENSE).
