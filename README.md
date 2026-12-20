@@ -63,8 +63,6 @@ Download the official release for your device:
 </p>
 
 <p align="center">
-  <img src="playstore_assets/screenshots/3_image_gallery.png" width="30%" alt="Image Gallery" />
-  &nbsp;&nbsp;
   <img src="playstore_assets/screenshots/4_storage_analyzer.png" width="30%" alt="Storage Analyzer" />
   &nbsp;&nbsp;
   <img src="playstore_assets/screenshots/9_settings_about.png" width="30%" alt="Vault, Diagnostics and About" />
