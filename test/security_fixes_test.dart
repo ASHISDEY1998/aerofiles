@@ -79,11 +79,6 @@ void main() {
     );
   });
 
-  test('the app cannot install apps itself', () {
-    final manifest = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
-    expect(manifest, isNot(contains('REQUEST_INSTALL_PACKAGES')));
-  });
-
   group('updates', () {
     AppUpdateInfo info(int size, String sha) => AppUpdateInfo(
           currentVersion: '1',

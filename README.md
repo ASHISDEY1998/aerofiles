@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-arm64-v8a.apk">
-    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v2.15.0_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v2.15.1_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
   </a>
 </p>
 
@@ -27,7 +27,7 @@
 
 ---
 
-## 📲 Direct Downloads (v2.15.0 / Build 99)
+## 📲 Direct Downloads (v2.15.1 / Build 100)
 
 Download the official release for your device:
 
@@ -41,7 +41,7 @@ Download the official release for your device:
 
 * **Android Compatibility:** Android 8.0 (Oreo) to Android 15+
 * **Play Protect:** AeroFiles is installed from GitHub, not Google Play, so Android may show a Play Protect warning. Choose **More details → Install anyway**. Every release is signed with the same key.
-* **Updating:** tap **Download** in AeroFiles, then **Open Files App**, tap the AeroFiles file in Downloads, and tap **Install**.
+* **Updating:** tap **Download** in AeroFiles; it downloads and installs the update in the app. Android asks you to confirm.
 
 ---
 

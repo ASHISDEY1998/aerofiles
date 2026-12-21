@@ -155,8 +155,6 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
         if (deleted == true && mounted) {
           setState(() {});
         }
-      } else if (vNode.extension == '.apk') {
-        _showToast('AeroFiles can\'t install apps. Restore this file, then open it from your phone\'s Files app.');
       } else {
         final result = await OpenFilex.open(file.path);
         if (result.type != ResultType.done && mounted) {

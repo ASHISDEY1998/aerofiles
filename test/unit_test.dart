@@ -1353,7 +1353,7 @@ void main() {
       expect(find.text('Beta Update Available'), findsOneWidget);
       expect(find.text('BETA'), findsOneWidget);
       expect(find.text('Rollback to Stable'), findsNothing);
-      expect(find.text('Download Beta'), findsOneWidget);
+      expect(find.text('Install Beta'), findsOneWidget);
 
       await tester.tap(find.text('Later'));
       await tester.pumpAndSettle();
