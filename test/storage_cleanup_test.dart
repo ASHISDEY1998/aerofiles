@@ -80,6 +80,7 @@ void main() {
     expect(result.freedBytes, 100);
     expect(result.deletedCount, 1);
     expect(result.failedCount, 0);
+    expect(result.removedPaths, [p.join(root, 'a.tmp')]); // only what it actually deleted
     expect(File(p.join(root, 'a.tmp')).existsSync(), isFalse);
     expect(File(p.join(root, 'keep.txt')).existsSync(), isTrue);
   });

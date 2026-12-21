@@ -24,7 +24,13 @@ class CleanupResult {
   final int freedBytes;
   final int deletedCount;
   final int failedCount;
-  const CleanupResult(this.freedBytes, this.deletedCount, this.failedCount);
+
+  /// The files actually removed, for telling open screens. Collected in the delete isolate so the
+  /// UI thread never re-checks the storage.
+  final List<String> removedPaths;
+
+  const CleanupResult(this.freedBytes, this.deletedCount, this.failedCount,
+      [this.removedPaths = const []]);
 }
 
 extension CleanupScanTotals on CleanupScan {
@@ -62,8 +68,7 @@ class StorageCleanupService {
   Future<CleanupResult> clean(CleanupScan scan, Set<CleanupCategory> categories) async {
     final files = [for (final category in categories) ...?scan[category]];
     final result = await Isolate.run(() => deleteSync(files));
-    RecycleBinService.announceRemoved(
-        [for (final file in files) if (!File(file.path).existsSync()) file.path]);
+    RecycleBinService.announceRemoved(result.removedPaths);
     if (categories.contains(CleanupCategory.appCache)) ThumbnailService.instance.clear();
     LogService.instance.info(
       'CLEANUP',
@@ -148,6 +153,7 @@ class StorageCleanupService {
 
   static CleanupResult deleteSync(List<CleanupFile> files) {
     var freed = 0, deleted = 0, failed = 0;
+    final removed = <String>[];
     for (final item in files) {
       final file = File(item.path);
       try {
@@ -156,11 +162,12 @@ class StorageCleanupService {
         file.deleteSync();
         freed += item.size;
         deleted++;
+        removed.add(item.path);
       } catch (_) {
         failed++;
       }
     }
-    return CleanupResult(freed, deleted, failed);
+    return CleanupResult(freed, deleted, failed, removed);
   }
 
   /// Breadth-first so one unreadable folder never aborts the scan. Links are not followed.
