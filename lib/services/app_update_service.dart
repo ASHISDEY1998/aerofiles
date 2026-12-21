@@ -5,13 +5,14 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart';
+import 'package:path/path.dart' as p;
 import '../theme/apple_theme.dart';
 import '../widgets/aero_dialog.dart';
+import 'file_operation_service.dart';
+import 'recycle_bin_service.dart';
 import 'settings_service.dart';
+import 'vfs/local_vfs.dart';
 
 class AppUpdateInfo {
   final String currentVersion;
@@ -404,23 +405,6 @@ class AppUpdateService {
     return null;
   }
 
-  Future<void> installApk(File apkFile) async {
-    try {
-      if (Platform.isAndroid) {
-        final status = await Permission.requestInstallPackages.status;
-        if (!status.isGranted) {
-          await Permission.requestInstallPackages.request();
-        }
-      }
-      await OpenFilex.open(
-        apkFile.path,
-        type: 'application/vnd.android.package-archive',
-      );
-    } catch (e) {
-      debugPrint('Error installing APK: $e');
-    }
-  }
-
   void promptUpdate(BuildContext context, AppUpdateInfo info) {
     if (_isDialogShowing) return;
     if (!info.hasUpdate) return;
@@ -562,10 +546,10 @@ class AppUpdateService {
           ),
           AeroDialogAction(
             isDefaultAction: true,
-            child: Text(isBeta ? 'Install Beta' : 'Update Now'),
+            child: Text(isBeta ? 'Download Beta' : 'Download'),
             onPressed: () {
               Navigator.pop(ctx);
-              _startDownloadAndInstall(context, info);
+              _startDownload(context, info);
             },
           ),
         ],
@@ -637,7 +621,7 @@ class AppUpdateService {
     return confirmed == true;
   }
 
-  void _startDownloadAndInstall(BuildContext context, AppUpdateInfo info) {
+  void _startDownload(BuildContext context, AppUpdateInfo info) {
     showCupertinoDialog(
       context: context,
       barrierDismissible: false,
@@ -690,11 +674,12 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
   double _progress = 0.0;
   int _downloadedBytes = 0;
   int _totalBytes = 0;
-  bool _isInstalling = false;
+  bool _isReady = false;
   String? _errorMessage;
   HttpClient? _client;
   IOSink? _fileSink;
   File? _targetFile;
+  String _fileName = '';
   bool _cancelled = false;
 
   @override
@@ -705,8 +690,18 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
 
   Future<void> _startDownload() async {
     try {
-      final tempDir = await getTemporaryDirectory();
-      final file = File('${tempDir.path}/AeroFiles_v${widget.info.latestVersion}.apk');
+      // In Download, where the phone's own Files app can open it. AeroFiles does not have the
+      // permission to install apps, so that app does it.
+      final target = File(p.join(
+          await LocalVfs().getDownloadsPath(), 'AeroFiles_v${widget.info.latestVersion}.apk'));
+      if (widget.info.apkSha256.isNotEmpty &&
+          await target.exists() &&
+          await AppUpdateService.checkDownload(target, widget.info) == null) {
+        _showReady(target); // Downloaded before, but not installed yet
+        return;
+      }
+      // Has its final name only once it is complete and checked
+      final file = File('${target.path}.part');
       _targetFile = file;
 
       if (await file.exists()) {
@@ -758,20 +753,29 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
         return;
       }
 
-      if (mounted) {
-        setState(() => _isInstalling = true);
-      }
-
-      await AppUpdateService.instance.installApk(file);
-
-      if (mounted) {
-        Navigator.pop(context);
-      }
+      await file.rename(target.path);
+      _targetFile = null;
+      await RecycleBinService.notifyMediaScanner(target.path);
+      _showReady(target);
     } catch (e) {
       if (!_cancelled && mounted) {
         setState(() => _errorMessage = 'Download error: $e');
       }
     }
+  }
+
+  void _showReady(File file) {
+    if (!mounted) return;
+    setState(() {
+      _isReady = true;
+      _fileName = p.basename(file.path);
+    });
+  }
+
+  Future<void> _openFiles() async {
+    final overlayContext = Navigator.of(context, rootNavigator: true).context;
+    Navigator.pop(context);
+    await FileOperationService.instance.openSystemFiles(overlayContext, downloads: true);
   }
 
   void _cancel() {
@@ -814,8 +818,32 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
       );
     }
 
+    if (_isReady) {
+      return AeroDialog(
+        title: const Text('Update Downloaded'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            'The file is complete and checked. Your phone\'s Files app installs it:\n\n'
+            '1. Tap Open Files App.\n'
+            '2. Tap "$_fileName" in Downloads.\n'
+            '3. Tap Install.',
+            style: const TextStyle(fontSize: 13),
+          ),
+        ),
+        actions: [
+          AeroDialogAction(child: const Text('Later'), onPressed: () => Navigator.pop(context)),
+          AeroDialogAction(
+            isDefaultAction: true,
+            onPressed: _openFiles,
+            child: const Text('Open Files App'),
+          ),
+        ],
+      );
+    }
+
     return AeroDialog(
-      title: Text(_isInstalling ? 'Launching Installer' : 'Downloading Update'),
+      title: const Text('Downloading Update'),
       content: Padding(
         padding: const EdgeInsets.only(top: 16),
         child: Column(
@@ -824,7 +852,7 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
             ClipRRect(
               borderRadius: BorderRadius.circular(4),
               child: LinearProgressIndicator(
-                value: _isInstalling ? null : _progress,
+                value: _progress,
                 backgroundColor: isDark ? AppleColors.darkElevated : AppleColors.lightElevated,
                 valueColor: const AlwaysStoppedAnimation<Color>(AppleColors.systemBlue),
                 minHeight: 6,
@@ -832,9 +860,7 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
             ),
             const SizedBox(height: 12),
             Text(
-              _isInstalling
-                  ? 'Please confirm the install prompt...'
-                  : '${(_downloadedBytes / (1024 * 1024)).toStringAsFixed(1)} MB / ${(_totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB (${(_progress * 100).toInt()}%)',
+              '${(_downloadedBytes / (1024 * 1024)).toStringAsFixed(1)} MB / ${(_totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB (${(_progress * 100).toInt()}%)',
               style: TextStyle(
                 color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
                 fontSize: 12,
@@ -845,11 +871,10 @@ class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
         ),
       ),
       actions: [
-        if (!_isInstalling)
-          AeroDialogAction(
-            onPressed: _cancel,
-            child: const Text('Cancel'),
-          ),
+        AeroDialogAction(
+          onPressed: _cancel,
+          child: const Text('Cancel'),
+        ),
       ],
     );
   }
