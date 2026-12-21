@@ -1,12 +1,8 @@
 import 'dart:io';
 
-import 'package:aerofiles/models/vfs_node.dart';
 import 'package:aerofiles/screens/local/storage_cleanup_screen.dart';
-import 'package:aerofiles/services/app_update_service.dart';
-import 'package:aerofiles/services/file_operation_service.dart';
 import 'package:aerofiles/services/file_review_service.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -118,50 +114,5 @@ void main() {
     expect(b.existsSync(), isTrue);
     expect(tester.takeException(), isNull);
     await tester.pump(const Duration(seconds: 10));
-  });
-
-  testWidgets('updates open in the browser and APKs in the Files app', (tester) async {
-    final calls = <MethodCall>[];
-    const channel = MethodChannel('com.aerofiles.app/storage');
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
-      calls.add(call);
-      return true;
-    });
-    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
-    late BuildContext context;
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: Builder(builder: (c) {
-        context = c;
-        return const SizedBox();
-      })),
-    ));
-
-    AppUpdateService.instance.promptUpdate(
-      context,
-      AppUpdateInfo(
-        currentVersion: '1',
-        latestVersion: '2',
-        releaseTitle: '',
-        releaseNotes: '',
-        apkUrl: 'https://example.com/a.apk',
-        apkSize: 5,
-        hasUpdate: true,
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Download'));
-    await tester.pumpAndSettle();
-    expect(calls.single.method, 'openUrl');
-    expect(calls.single.arguments, {'url': 'https://example.com/a.apk'});
-
-    calls.clear();
-    final node = VfsNode(
-        path: '/storage/emulated/0/Download/a.apk', name: 'a.apk', size: 1, isDirectory: false, modified: now);
-    FileOperationService.instance.openFile(context, node);
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Main Storage/Download'), findsOneWidget);
-    await tester.tap(find.text('Open Files App'));
-    await tester.pumpAndSettle();
-    expect(calls.single.method, 'openSystemFiles');
   });
 }

@@ -17,7 +17,7 @@ None of this is sent to the developer or any third party. Android backups are tu
 ### 2. Network connections the app makes
 * **Your servers:** only the servers you add, at the addresses you enter.
 * **AeroLink:** while sharing or scanning is on, AeroFiles announces this device's name on your local Wi-Fi so your other devices can find it. Files move directly between your devices, encrypted.
-* **Updates:** AeroFiles checks `api.github.com` for new versions, and opens the download from `github.com` in your browser when you ask for it. GitHub can see your IP address, as described in its privacy statement.
+* **Updates:** AeroFiles checks `api.github.com` for new versions and downloads updates from `github.com`. GitHub can see your IP address, as described in its privacy statement.
 * **Tailscale:** away from home, AeroFiles can ask the Tailscale app on your phone to connect, and to disconnect later. Traffic to your server then goes through your Tailscale network, under Tailscale's privacy policy.
 * **Diagnostic logs:** only when you tap *Upload Logs*, the app's log is sent to `dpaste.org` as a link that expires after 30 days, and a GitHub issue page opens for you to report it. Passwords and access tokens are removed and IP addresses are shortened, but file and folder names may be included. Anyone with the link can read it. Diagnostic logging is off unless you turn it on.
 
@@ -26,6 +26,7 @@ None of this is sent to the developer or any third party. Android backups are tu
 * **Internet, network and Wi-Fi state, Wi-Fi multicast:** to reach your servers, check for updates and find AeroLink devices on your Wi-Fi.
 * **Foreground services, wake lock and notifications:** to keep transfers, background play and AeroLink sharing running, and to show their progress.
 * **Battery optimization exemption** (only if you allow it): so long transfers are not stopped.
+* **Install packages:** to install AeroFiles updates you downloaded.
 * **Biometrics:** to unlock the app and the Safe Vault with your fingerprint or face. Your biometric data never leaves Android.
 
 ### 4. Third-party components

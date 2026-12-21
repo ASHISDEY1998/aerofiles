@@ -232,7 +232,6 @@ class FileOperationService {
   /// downloaded to this phone first.
   Future<void> openFile(BuildContext context, VfsNode node, {bool onTop = false, VfsProvider? vfs}) async {
     if (node.isDirectory) return;
-    if (node.extension == '.apk') return explainApk(context, node);
     if (node.isRemote) {
       final local = await RemoteFiles.instance.fetch(context, [node], vfs: vfs, onTop: onTop);
       if (local == null || local.isEmpty || !context.mounted) return;
@@ -255,7 +254,6 @@ class FileOperationService {
   /// Lets the user choose an app for the file.
   Future<void> openWith(BuildContext context, VfsNode node, {bool onTop = false, VfsProvider? vfs}) async {
     if (node.isDirectory) return;
-    if (node.extension == '.apk') return explainApk(context, node);
     if (node.isRemote) {
       final local = await RemoteFiles.instance.fetch(context, [node], vfs: vfs, onTop: onTop);
       if (local == null || local.isEmpty || !context.mounted) return;
@@ -272,39 +270,6 @@ class FileOperationService {
     } catch (_) {}
 
     if (context.mounted) await openFile(context, node, onTop: onTop);
-  }
-
-  /// AeroFiles does not ask for the permission to install apps, and Android refuses an install
-  /// started by an app without it. The phone's own Files app can do it.
-  Future<void> explainApk(BuildContext context, VfsNode node) async {
-    final open = await showCupertinoDialog<bool>(
-      context: context,
-      builder: (ctx) => AeroDialog(
-        title: const Text('Install This App?'),
-        content: Text(
-          node.isRemote
-              ? 'AeroFiles can\'t install apps. Copy "${node.name}" to your phone, then open it from '
-                  'your phone\'s own Files app.'
-              : 'AeroFiles can\'t install apps. Open "${node.name}" from your phone\'s own Files app '
-                  'instead. It is in:\n\n${p.dirname(node.path).replaceFirst('/storage/emulated/0', 'Main Storage')}',
-        ),
-        actions: [
-          AeroDialogAction(child: const Text('Close'), onPressed: () => Navigator.pop(ctx, false)),
-          if (!node.isRemote)
-            AeroDialogAction(
-              isDefaultAction: true,
-              child: const Text('Open Files App'),
-              onPressed: () => Navigator.pop(ctx, true),
-            ),
-        ],
-      ),
-    );
-    if (open != true) return;
-    var opened = false;
-    try {
-      opened = await _storageChannel.invokeMethod<bool>('openSystemFiles') ?? false;
-    } catch (_) {}
-    if (!opened && context.mounted) _showNotice(context, 'Could not open the Files app');
   }
 
   /// Opens a web page in the browser.

@@ -57,7 +57,7 @@ Files in the Safe Vault are encrypted on your phone. If you forget your PIN and 
 Offline copies are copies of server files kept on your phone. Syncing downloads new and changed files and removes the phone copies of files that were deleted on the server. A sync never changes the files on the server.
 
 6. Updates and Beta Builds
-AeroFiles tells you about new versions and opens the download from its official GitHub releases in your browser. Android installs it after you confirm. Beta builds are for testing and may contain bugs. Keep backups before installing them.
+In-app updates are downloaded from the official GitHub releases of AeroFiles and checked against GitHub before they are installed. Beta builds are for testing and may contain bugs. Keep backups before installing them.
 
 7. Disclaimer of Warranty
 AeroFiles is provided "AS IS" and "AS AVAILABLE", with all faults and without warranty of any kind, express or implied, including fitness for a particular purpose and non-infringement, to the maximum extent permitted by law.
@@ -88,7 +88,7 @@ None of this is sent to the developer or any third party. Phone backups are turn
 3. Network Connections the App Makes
 • Your servers: only the servers you add, at the addresses you enter.
 • AeroLink: while sharing or scanning is on, AeroFiles announces this device's name on your local Wi-Fi so your other devices can find it. Files move directly between your devices, encrypted.
-• Updates: AeroFiles checks api.github.com for new versions, and opens the download from github.com in your browser when you ask for it. GitHub can see your IP address, as described in its privacy statement.
+• Updates: AeroFiles checks api.github.com for new versions and downloads updates from github.com. GitHub can see your IP address, as described in its privacy statement.
 • Tailscale: away from home, AeroFiles can ask the Tailscale app on your phone to connect, and to disconnect later. Traffic to your server then goes through your Tailscale network, under Tailscale's privacy policy.
 • Diagnostic Logs: only when you tap Upload Logs, the app's log is sent to dpaste.org as a link that expires after 30 days, and a GitHub issue page opens for you to report it. Passwords and access tokens are removed and IP addresses are shortened, but file and folder names may be included. Anyone with the link can read it. Diagnostic logging is off unless you turn it on.
 
@@ -97,6 +97,7 @@ None of this is sent to the developer or any third party. Phone backups are turn
 • Internet, network and Wi-Fi state, Wi-Fi multicast: to reach your servers, check for updates and find AeroLink devices on your Wi-Fi.
 • Foreground services, wake lock and notifications: to keep transfers, background play and AeroLink sharing running, and to show their progress.
 • Battery optimization exemption (only if you allow it): so long transfers are not stopped.
+• Install packages: to install AeroFiles updates you downloaded.
 • Biometrics: to unlock the app and the Safe Vault with your fingerprint or face. Your biometric data never leaves Android.
 
 5. Third-Party Components

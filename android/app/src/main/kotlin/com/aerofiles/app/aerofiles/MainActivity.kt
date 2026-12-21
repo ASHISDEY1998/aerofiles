@@ -1278,24 +1278,6 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                     }
                 }
-                "openSystemFiles" -> {
-                    // The phone's own Files app, at main storage; else its list of downloads
-                    val intents = listOf(
-                        Intent(Intent.ACTION_VIEW).setDataAndType(
-                            android.net.Uri.parse("content://com.android.externalstorage.documents/root/primary"),
-                            "vnd.android.document/root"
-                        ),
-                        Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)
-                    )
-                    result.success(intents.any { intent ->
-                        try {
-                            startActivity(intent)
-                            true
-                        } catch (_: Exception) {
-                            false
-                        }
-                    })
-                }
                 "openStorageSettings" -> {
                     try {
                         startActivity(Intent(android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
