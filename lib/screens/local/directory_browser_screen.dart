@@ -133,6 +133,12 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   final List<String> _navigationHistory = [];
   String? _errorMessage;
   dynamic _transferSub;
+  StreamSubscription<BinChange>? _binSub;
+  AppLifecycleListener? _lifecycle;
+  bool _isReloading = false;
+  bool _reloadAgain = false;
+  int _lastLoad = 0;
+  bool _isDeleting = false;
 
   @override
   void initState() {
@@ -142,31 +148,65 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     _transferSub = TransferManagerService.instance.onTransferFinished.listen((_) {
       if (mounted) _loadDirectory();
     });
+    if (widget.vfs is LocalVfs) {
+      _binSub = RecycleBinService.instance.onChanged.listen((change) {
+        // Restoring can also bring back the folder the file was in
+        if (!_isDeleting && change.paths.any((path) => p.isWithin(_currentPath, path))) {
+          _reloadQuietly();
+        }
+      });
+      // Other apps may have saved files here
+      _lifecycle = AppLifecycleListener(onResume: _reloadQuietly);
+    }
     _loadDirectory();
   }
 
   @override
   void dispose() {
     _transferSub?.cancel();
+    _binSub?.cancel();
+    _lifecycle?.dispose();
     super.dispose();
   }
 
-  Future<void> _loadDirectory() async {
+  /// Many changes in a row take one or two reloads, not one each.
+  Future<void> _reloadQuietly() async {
+    _reloadAgain = true;
+    if (_isReloading) return;
+    _isReloading = true;
+    while (_reloadAgain && mounted) {
+      _reloadAgain = false;
+      await _loadDirectory(quiet: true);
+    }
+    _isReloading = false;
+  }
+
+  /// With [quiet], what is on screen stays until the new list is there.
+  Future<void> _loadDirectory({bool quiet = false}) async {
+    // Only the latest load counts: an earlier one may be for another folder, or out of date
+    final load = ++_lastLoad;
     widget.pathOut?.value = _currentPath;
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    if (!quiet) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
     try {
       final list = await widget.vfs.listDirectory(_currentPath);
-      if (mounted) {
+      if (mounted && load == _lastLoad) {
         setState(() {
           _items = list;
+          if (_selectedPaths.isNotEmpty) {
+            _selectedPaths.retainAll({for (final e in list) e.path});
+            if (_selectedPaths.isEmpty) _isSelectionMode = false;
+          }
+          _errorMessage = null;
           _isLoading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && load == _lastLoad) {
         setState(() {
           _errorMessage = e.toString().replaceFirst('Exception: ', '');
           _items = [];
@@ -598,8 +638,13 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   Future<void> _executeBatchDelete(List<VfsNode> selected, {required bool moveToTrash}) async {
     RecycleBinService.instance.clearRecentlyTrashed();
     final deleted = <VfsNode>[];
-    for (final node in selected) {
-      if (await widget.vfs.delete(node.path, moveToTrash: moveToTrash)) deleted.add(node);
+    _isDeleting = true; // One reload at the end instead of one per file
+    try {
+      for (final node in selected) {
+        if (await widget.vfs.delete(node.path, moveToTrash: moveToTrash)) deleted.add(node);
+      }
+    } finally {
+      _isDeleting = false;
     }
     if (!mounted) return;
     _loadDirectory();

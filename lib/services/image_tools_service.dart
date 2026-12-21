@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'recycle_bin_service.dart';
 
 enum ImageFormat {
   jpg('JPG', 'jpg'),
@@ -77,9 +78,7 @@ class ImageToolsService {
       throw Exception(e.message ?? 'The photo could not be saved');
     }
     if (!File(output).existsSync()) throw Exception('The photo could not be saved');
-    try {
-      await _channel.invokeMethod('scanFile', {'path': output});
-    } catch (_) {}
+    await RecycleBinService.notifyMediaScanner(output);
     return output;
   }
 

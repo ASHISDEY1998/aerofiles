@@ -16,6 +16,7 @@ import '../safe_files.dart';
 import '../vfs/local_vfs.dart';
 import 'secret_store.dart';
 import 'vault_crypto.dart';
+import '../recycle_bin_service.dart';
 
 class VaultItem {
   final String id;
@@ -857,11 +858,7 @@ class SafeVaultService {
   }
 
   /// Trigger MediaScanner so the gallery adds or removes the file immediately
-  Future<void> _scanFile(String path) async {
-    try {
-      if (Platform.isAndroid) await _storageChannel.invokeMethod('scanFile', {'path': path});
-    } catch (_) {}
-  }
+  Future<void> _scanFile(String path) => RecycleBinService.notifyMediaScanner(path);
 
   /// Puts files back where they came from. The encrypted copy is only deleted if the file was
   /// decrypted with the right key.

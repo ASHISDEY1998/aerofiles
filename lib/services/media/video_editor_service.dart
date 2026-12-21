@@ -54,7 +54,6 @@ class VideoEditorService {
   }
 
   static const MethodChannel _channel = MethodChannel('com.aerofiles.app/video_editor');
-  static const MethodChannel _storageChannel = MethodChannel('com.aerofiles.app/storage');
 
   final StreamController<int> _progressController = StreamController<int>.broadcast();
   Stream<int> get onProgress => _progressController.stream;
@@ -177,9 +176,7 @@ class VideoEditorService {
       }
 
       // Always update Android MediaStore so folders, gallery and media library update immediately
-      try {
-        await _storageChannel.invokeMethod('scanFile', {'path': targetOutputPath});
-      } catch (_) {}
+      await RecycleBinService.notifyMediaScanner(targetOutputPath);
       ThumbnailService.instance.evict(targetOutputPath);
 
       LogService.instance.info('VIDEO_EDITOR', 'Trim successfully completed: $targetOutputPath');
@@ -259,7 +256,7 @@ class VideoEditorService {
                 } else {
                   await subFile.delete();
                 }
-                await _storageChannel.invokeMethod('scanFile', {'path': subsequentPath});
+                await RecycleBinService.notifyMediaScanner(subsequentPath);
               }
             } catch (e) {
               LogService.instance.warn('VIDEO_EDITOR', 'Failed to remove source file $subsequentPath: $e');
@@ -270,9 +267,7 @@ class VideoEditorService {
       }
 
       // Always update Android MediaStore so folders, gallery and media library update immediately
-      try {
-        await _storageChannel.invokeMethod('scanFile', {'path': finalOutputPath});
-      } catch (_) {}
+      await RecycleBinService.notifyMediaScanner(finalOutputPath);
       ThumbnailService.instance.evict(finalOutputPath);
 
       LogService.instance.info('VIDEO_EDITOR', 'Merge successfully completed: $finalOutputPath');

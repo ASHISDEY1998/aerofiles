@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
 import '../../models/storage_info.dart';
 import '../../services/file_review_service.dart';
+import '../../services/recycle_bin_service.dart';
 import '../../services/storage_cleanup_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
@@ -32,6 +35,8 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
   int? _whatsAppBytes;
   bool _busy = false;
   bool _changed = false;
+  bool _isReloading = false;
+  late final StreamSubscription<BinChange> _binSub;
 
   static const _details = {
     CleanupCategory.appCache: (
@@ -63,7 +68,19 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
   @override
   void initState() {
     super.initState();
+    // Undo can be tapped after leaving the list it belongs to
+    _binSub = RecycleBinService.instance.onChanged.listen((change) {
+      if (!change.restored || _busy || _isReloading) return;
+      _isReloading = true;
+      _load().whenComplete(() => _isReloading = false);
+    });
     _load();
+  }
+
+  @override
+  void dispose() {
+    _binSub.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {

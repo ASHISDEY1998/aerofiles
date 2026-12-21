@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
@@ -11,6 +12,7 @@ import '../../services/settings_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/security/safe_vault_service.dart';
 import '../../services/storage_analyzer_service.dart';
+import '../../services/transfer_manager_service.dart';
 import '../../services/usb_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../theme/apple_theme.dart';
@@ -51,23 +53,39 @@ class _LocalTabState extends State<LocalTab> {
     freeBytes: 128 * 1024 * 1024 * 1024,
   );
   bool _permissionGranted = true;
+  late final StreamSubscription<BinChange> _binSub;
+  late final StreamSubscription<void> _transferSub;
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
     super.initState();
+    // The Recycle Bin tile shows how many items it has
+    _binSub = widget.recycleBinService.onChanged.listen((_) => setState(() {}));
+    _transferSub =
+        TransferManagerService.instance.onTransferFinished.listen((_) => _quickLoadHwStorage());
+    // Back from the browser, the camera, or the settings where access is granted
+    _lifecycle = AppLifecycleListener(
+      onResume: () => _permissionGranted ? _quickLoadHwStorage() : _checkPermissionAndFetch(),
+    );
     _quickLoadHwStorage();
     _checkPermissionAndFetch();
+  }
+
+  @override
+  void dispose() {
+    _binSub.cancel();
+    _transferSub.cancel();
+    _lifecycle.dispose();
+    super.dispose();
   }
 
   Future<void> _quickLoadHwStorage() async {
     final hw = await _analyzer.getHardwareStorage(path: widget.localVfs.rootPath);
     if (mounted) {
       setState(() {
-        _storageInfo = StorageInfo(
-          totalBytes: hw['total']!,
-          usedBytes: hw['used']!,
-          freeBytes: hw['free']!,
-        );
+        _storageInfo =
+            _storageInfo.withSpace(total: hw['total']!, used: hw['used']!, free: hw['free']!);
       });
     }
   }
@@ -462,7 +480,7 @@ class _LocalTabState extends State<LocalTab> {
                       CupertinoPageRoute(
                         builder: (_) => RecycleBinScreen(recycleBinService: widget.recycleBinService),
                       ),
-                    ).then((_) => setState(() {}));
+                    ).then((_) => _quickLoadHwStorage());
                   },
                 ),
 

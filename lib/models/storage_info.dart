@@ -45,6 +45,23 @@ class StorageInfo {
     this.junkCacheBytes = 0,
   });
 
+  /// The same files with new figures for the whole storage.
+  StorageInfo withSpace({required int total, required int used, required int free}) => StorageInfo(
+        totalBytes: total,
+        usedBytes: used,
+        freeBytes: free,
+        videoBytes: videoBytes,
+        imageBytes: imageBytes,
+        audioBytes: audioBytes,
+        docBytes: docBytes,
+        appBytes: appBytes,
+        systemBytes: systemBytes,
+        otherBytes: otherBytes,
+        largeFiles: largeFiles,
+        duplicateGroups: duplicateGroups,
+        junkCacheBytes: junkCacheBytes,
+      );
+
   double get usedPercentage {
     if (totalBytes <= 0) return 0.0;
     return (usedBytes / totalBytes).clamp(0.0, 1.0);

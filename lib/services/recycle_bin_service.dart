@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -42,6 +43,9 @@ class TrashedItem {
   );
 }
 
+/// Files or folders on the phone that are gone, or that are new, changed or put back ([restored]).
+typedef BinChange = ({Set<String> paths, bool restored});
+
 class RecycleBinService {
   static final RecycleBinService instance = RecycleBinService();
   static const MethodChannel _storageChannel = MethodChannel('com.aerofiles.app/storage');
@@ -55,19 +59,42 @@ class RecycleBinService {
   List<TrashedItem> get items => List.unmodifiable(_items);
   List<TrashedItem> get recentlyTrashed => List.unmodifiable(_recentlyTrashed);
 
+  final _changes = StreamController<BinChange>.broadcast();
+
+  /// Every change AeroFiles makes to files on the phone, in the bin or not, so open screens can
+  /// show it without being reopened. Transfers report
+  /// when they finish instead.
+  Stream<BinChange> get onChanged => _changes.stream;
+
+  void _announce(Set<String> paths, {required bool restored}) {
+    if (paths.isNotEmpty) _changes.add((paths: paths, restored: restored));
+  }
+
+  static void announceRemoved(Iterable<String> paths) =>
+      instance._announce(paths.toSet(), restored: false);
+
   void clearRecentlyTrashed() => _recentlyTrashed.clear();
 
   Future<int> restoreRecentlyTrashed() async {
-    int count = 0;
+    final restored = <String>{};
     final toRestore = List<TrashedItem>.from(_recentlyTrashed);
     _recentlyTrashed.clear();
     for (final item in toRestore) {
-      if (await restore(item)) count++;
+      final target = await _restoreItem(item);
+      if (target != null) restored.add(target);
     }
-    return count;
+    _announce(restored, restored: true);
+    return restored.length;
   }
 
-  static Future<void> notifyMediaScanner(String filePath) async {
+  /// Tells the gallery and AeroFiles' own screens that [filePath] is new, changed or gone.
+  static Future<void> notifyMediaScanner(String filePath) {
+    final exists = FileSystemEntity.typeSync(filePath) != FileSystemEntityType.notFound;
+    instance._announce({filePath}, restored: exists);
+    return _scan(filePath);
+  }
+
+  static Future<void> _scan(String filePath) async {
     try {
       if (Platform.isAndroid) {
         await _storageChannel.invokeMethod('scanFile', {'path': filePath});
@@ -212,14 +239,21 @@ class RecycleBinService {
   }) async {
     final moved = <String>{};
     for (final (index, path) in paths.indexed) {
-      if (await moveToTrash(path, saveIndex: index % 25 == 24)) moved.add(path);
+      if (await _moveToTrash(path, saveIndex: index % 25 == 24)) moved.add(path);
       onProgress?.call(index + 1);
     }
     await _saveMetadata();
+    _announce(moved, restored: false);
     return moved;
   }
 
-  Future<bool> moveToTrash(String filePath, {bool saveIndex = true}) async {
+  Future<bool> moveToTrash(String filePath) async {
+    final moved = await _moveToTrash(filePath, saveIndex: true);
+    if (moved) _announce({filePath}, restored: false);
+    return moved;
+  }
+
+  Future<bool> _moveToTrash(String filePath, {required bool saveIndex}) async {
     await init();
 
     try {
@@ -249,7 +283,7 @@ class RecycleBinService {
       _items.insert(0, item);
       _recentlyTrashed.add(item);
       if (saveIndex) await _saveMetadata();
-      await notifyMediaScanner(filePath);
+      await _scan(filePath);
       return true;
     } catch (_) {
       return false;
@@ -261,6 +295,12 @@ class RecycleBinService {
   /// Puts [item] back and returns where it went, or null if that failed. If something else has
   /// taken its place since, it gets a numbered name next to it.
   Future<String?> restoreItem(TrashedItem item) async {
+    final target = await _restoreItem(item);
+    if (target != null) _announce({target}, restored: true);
+    return target;
+  }
+
+  Future<String?> _restoreItem(TrashedItem item) async {
     await init();
 
     try {
@@ -272,7 +312,7 @@ class RecycleBinService {
 
       _items.removeWhere((i) => i.trashId == item.trashId);
       await _saveMetadata();
-      await notifyMediaScanner(target);
+      await _scan(target);
       return target;
     } catch (_) {
       return null;
@@ -294,6 +334,7 @@ class RecycleBinService {
 
       _items.removeWhere((i) => i.trashId == item.trashId);
       await _saveMetadata();
+      _announce({trashPath}, restored: false); // The number of items in the bin is on screen too
       return true;
     } catch (_) {
       return false;

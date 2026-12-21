@@ -119,6 +119,7 @@ class LocalVfs implements VfsProvider {
       final newDir = Directory(p.join(parentPath, dirName));
       if (!await newDir.exists()) {
         await newDir.create(recursive: true);
+        await RecycleBinService.notifyMediaScanner(newDir.path);
         return true;
       }
       return false;
@@ -142,6 +143,8 @@ class LocalVfs implements VfsProvider {
       } else {
         await File(path).rename(target);
       }
+      await RecycleBinService.notifyMediaScanner(path);
+      await RecycleBinService.notifyMediaScanner(target);
       return true;
     } catch (_) {
       return false;

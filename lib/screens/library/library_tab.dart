@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 import 'dart:isolate';
@@ -5,7 +6,10 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import '../../models/vfs_node.dart';
+import '../../services/library_files.dart';
+import '../../services/recycle_bin_service.dart';
 import '../../services/settings_service.dart';
+import '../../services/transfer_manager_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/apple_card.dart';
@@ -165,21 +169,65 @@ class _LibraryTabState extends State<LibraryTab> {
   final List<VfsNode> _recentFiles = [];
   bool _isLoading = true;
   int _lastScan = 0;
+  bool _isScanning = false;
+  bool _changedDuringScan = false;
+  late final StreamSubscription<BinChange> _binSub;
+  late final StreamSubscription<void> _transferSub;
+  late final AppLifecycleListener _lifecycle;
   bool _isGrid = true;
 
   @override
   void initState() {
     super.initState();
     _isGrid = SettingsService.instance.isGridView;
+    _binSub = RecycleBinService.instance.onChanged.listen(_applyBinChange);
+    _transferSub = TransferManagerService.instance.onTransferFinished.listen((_) => _rescan());
+    // Other apps save files too: the browser, the camera, WhatsApp
+    _lifecycle = AppLifecycleListener(onResume: _rescan);
     _scanLibrary();
+  }
+
+  void _rescan() {
+    if (_isScanning) {
+      _changedDuringScan = true;
+    } else {
+      _scanLibrary();
+    }
+  }
+
+  @override
+  void dispose() {
+    _binSub.cancel();
+    _transferSub.cancel();
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  /// Shows deleted and restored files at once: a full scan can take seconds.
+  void _applyBinChange(BinChange change) {
+    // The running scan may have passed that folder already
+    if (_isScanning) _changedDuringScan = true;
+    setState(() {
+      for (final MapEntry(key: title, value: category) in LibraryFiles.titles.entries) {
+        _categorizedFiles[category] = LibraryFiles.apply(change, title, _categorizedFiles[category]!);
+      }
+      final recent = LibraryFiles.apply(change, LibraryFiles.recentTitle, _recentFiles);
+      _recentFiles
+        ..clear()
+        ..addAll(recent);
+    });
   }
 
   Future<void> _scanLibrary() async {
     final scan = ++_lastScan;
+    _isScanning = true;
+    _changedDuringScan = false;
     final result = await LibraryTab.scanInBackground(widget.localVfs.rootPath);
 
     // What is on screen stays until then. Only the latest scan counts
     if (mounted && scan == _lastScan) {
+      _isScanning = false;
+      if (_changedDuringScan) return _scanLibrary();
       setState(() {
         _recentFiles.clear();
         _recentFiles.addAll(result.recentFiles);

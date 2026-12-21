@@ -200,8 +200,11 @@ class FileReviewService {
   }
 
   /// Removes empty folders. A folder that got a file since the scan stays, with that file.
-  Future<Set<String>> deleteFolders(List<VfsNode> folders) =>
-      Isolate.run(() => deleteEmptyFolders(folders));
+  Future<Set<String>> deleteFolders(List<VfsNode> folders) async {
+    final removed = await Isolate.run(() => deleteEmptyFolders(folders));
+    RecycleBinService.announceRemoved(removed);
+    return removed;
+  }
 
   static Set<String> deleteEmptyFolders(List<VfsNode> folders) {
     bool remove(Directory dir) {

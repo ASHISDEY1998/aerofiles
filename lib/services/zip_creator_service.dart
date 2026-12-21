@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import 'archive_service.dart';
 import 'log_service.dart';
+import 'recycle_bin_service.dart';
 
 /// Why a ZIP could not be made.
 class ZipCreateException implements Exception {
@@ -85,6 +86,7 @@ class ZipCreatorService {
     });
     try {
       await _run(files, zipPath, locked ? password : null, total, progress.sendPort);
+      await RecycleBinService.notifyMediaScanner(zipPath);
     } catch (e) {
       try {
         await File(zipPath).delete();

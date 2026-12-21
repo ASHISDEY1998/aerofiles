@@ -36,6 +36,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
   }
 
   Future<void> _runAnalysis() async {
+    if (!mounted) return; // Undo can be tapped after leaving
     setState(() => _isLoading = true);
     _refreshCleanable();
     final result = await _analyzer.analyze(widget.rootPath);

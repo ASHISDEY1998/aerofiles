@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
@@ -17,6 +19,20 @@ class RecycleBinScreen extends StatefulWidget {
 }
 
 class _RecycleBinScreenState extends State<RecycleBinScreen> {
+  late final StreamSubscription<BinChange> _binSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _binSub = widget.recycleBinService.onChanged.listen((_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _binSub.cancel();
+    super.dispose();
+  }
+
   Future<void> _confirmDelete(TrashedItem item) async {
     final confirmed = await showCupertinoDialog<bool>(
       context: context,

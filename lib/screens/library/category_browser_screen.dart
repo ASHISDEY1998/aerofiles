@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
+import '../../services/library_files.dart';
 import '../../services/media/thumbnail_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/security/safe_vault_service.dart';
@@ -21,6 +22,7 @@ import '../../widgets/apple_card.dart';
 import '../../widgets/file_tile.dart';
 import '../../widgets/media_quick_preview_modal.dart';
 import '../common/archive_unpack_dialog.dart';
+import 'library_tab.dart';
 import '../common/destination_picker_screen.dart';
 import '../player/image_viewer_screen.dart';
 import '../player/universal_audio_player_screen.dart';
@@ -118,6 +120,10 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
   bool _isSelectionMode = false;
   final Set<String> _selectedPaths = {};
   dynamic _transferSub;
+  late final StreamSubscription<BinChange> _binSub;
+  late final AppLifecycleListener _lifecycle;
+  int _changeCount = 0;
+  bool _isRescanning = false;
 
   @override
   void initState() {
@@ -131,20 +137,58 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
     } else {
       _currentItems = List.from(widget.items);
     }
+    _binSub = RecycleBinService.instance.onChanged.listen(_applyBinChange);
     _transferSub = TransferManagerService.instance.onTransferFinished.listen((_) {
-      if (mounted) {
-        setState(() {
-          _currentItems.removeWhere((item) => !File(item.path).existsSync() && !Directory(item.path).existsSync());
-        });
-      }
+      _changeCount++;
+      _rescan();
     });
+    _lifecycle = AppLifecycleListener(onResume: _rescan);
   }
 
   @override
   void dispose() {
     QuickAccessService.instance.removeListener(_quickChanged);
     _transferSub?.cancel();
+    _binSub.cancel();
+    _lifecycle.dispose();
     super.dispose();
+  }
+
+  /// Reads the storage again: a transfer or another app may have added files anywhere.
+  Future<void> _rescan() async {
+    if (widget.quickAccess) {
+      _quickChanged();
+      return;
+    }
+    if (_isRescanning) return;
+    _isRescanning = true;
+    try {
+      int before;
+      LibraryScanResult result;
+      do {
+        before = _changeCount;
+        result = await LibraryTab.scanInBackground(widget.localVfs.rootPath);
+      } while (mounted && before != _changeCount);
+      if (!mounted) return;
+      final category = LibraryFiles.titles[widget.title];
+      setState(() {
+        _currentItems = List.of(category == null ? result.recentFiles : result.categorized[category]!);
+        final paths = {for (final e in _currentItems) e.path};
+        _selectedPaths.retainWhere(paths.contains);
+        if (_selectedPaths.isEmpty) _isSelectionMode = false;
+      });
+    } finally {
+      _isRescanning = false;
+    }
+  }
+
+  void _applyBinChange(BinChange change) {
+    _changeCount++;
+    if (widget.quickAccess) {
+      _quickChanged();
+      return;
+    }
+    setState(() => _currentItems = List.of(LibraryFiles.apply(change, widget.title, _currentItems)));
   }
 
   String _formatBytes(int bytes) {
@@ -585,7 +629,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       return;
     }
     final before = {for (final e in _currentItems) e.path};
-    final fresh = await _readAgain(List.of(_currentItems), folderHint, widget.title.toLowerCase());
+    final fresh = await _readAgain(List.of(_currentItems), folderHint, widget.title);
     if (!mounted) return;
 
     setState(() {
@@ -604,7 +648,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
   }
 
   /// [items] as they are on the storage now, plus new files of this category in [folderHint].
-  static Future<List<VfsNode>> _readAgain(List<VfsNode> items, String? folderHint, String category) =>
+  static Future<List<VfsNode>> _readAgain(List<VfsNode> items, String? folderHint, String title) =>
       Isolate.run(() {
         VfsNode? read(String path, String name) {
           final stat = FileStat.statSync(path);
@@ -625,7 +669,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
             for (final entity in Directory(folderHint).listSync(followLinks: false)) {
               if (entity is! File || known.contains(entity.path)) continue;
               final node = read(entity.path, p.basename(entity.path));
-              if (node != null && (node.category.name.toLowerCase() == category || node.isVideo)) result.add(node);
+              if (node != null && LibraryFiles.belongs(title, node)) result.add(node);
             }
           } on FileSystemException catch (_) {}
         }
@@ -675,14 +719,6 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
           onAction: () async {
             final restored = await RecycleBinService.instance.restoreRecentlyTrashed();
             if (mounted && restored > 0) {
-              final existing = <VfsNode>[];
-              for (final item in widget.items) {
-                if (await File(item.path).exists()) {
-                  existing.add(item);
-                }
-              }
-              setState(() => _currentItems = existing);
-              if (!mounted) return;
               AeroToast.show(
                 context,
                 message: 'Restored $restored item${restored == 1 ? '' : 's'}',

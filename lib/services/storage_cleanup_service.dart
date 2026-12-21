@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'log_service.dart';
 import 'media/thumbnail_service.dart';
+import 'recycle_bin_service.dart';
 
 enum CleanupCategory { appCache, thumbnails, tempFiles, logFiles }
 
@@ -61,6 +62,8 @@ class StorageCleanupService {
   Future<CleanupResult> clean(CleanupScan scan, Set<CleanupCategory> categories) async {
     final files = [for (final category in categories) ...?scan[category]];
     final result = await Isolate.run(() => deleteSync(files));
+    RecycleBinService.announceRemoved(
+        [for (final file in files) if (!File(file.path).existsSync()) file.path]);
     if (categories.contains(CleanupCategory.appCache)) ThumbnailService.instance.clear();
     LogService.instance.info(
       'CLEANUP',
