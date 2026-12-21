@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:aerofiles/services/app_update_service.dart';
 import 'package:aerofiles/services/archive_service.dart';
 import 'package:aerofiles/services/log_service.dart';
 import 'package:aerofiles/services/network/aerolink_service.dart';
@@ -8,7 +7,6 @@ import 'package:aerofiles/services/vfs/byte_range.dart';
 import 'package:aerofiles/services/vfs/loopback_secret.dart';
 import 'package:aerofiles/services/vfs/sftp_vfs.dart';
 import 'package:archive/archive_io.dart';
-import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -79,28 +77,9 @@ void main() {
     );
   });
 
-  group('updates', () {
-    AppUpdateInfo info(int size, String sha) => AppUpdateInfo(
-          currentVersion: '1',
-          latestVersion: '2',
-          releaseTitle: '',
-          releaseNotes: '',
-          apkUrl: '',
-          apkSize: size,
-          apkSha256: sha,
-          hasUpdate: true,
-        );
-
-    test('are only installed if the download is the file GitHub lists', () async {
-      final apk = File(p.join(temp.path, 'a.apk'))..writeAsStringSync('apk');
-      final right = sha256.convert('apk'.codeUnits).toString();
-      expect(AppUpdateService.sha256Of({'digest': 'sha256:${right.toUpperCase()}'}), right);
-      expect(AppUpdateService.sha256Of({'digest': null}), '');
-      expect(await AppUpdateService.checkDownload(apk, info(3, right)), isNull);
-      expect(await AppUpdateService.checkDownload(apk, info(3, '')), isNull); // GitHub lists none
-      expect(await AppUpdateService.checkDownload(apk, info(30, right)), contains('incomplete'));
-      expect(await AppUpdateService.checkDownload(apk, info(3, 'f' * 64)), contains('damaged'));
-    });
+  test('the app cannot install apps itself', () {
+    final manifest = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+    expect(manifest, isNot(contains('REQUEST_INSTALL_PACKAGES')));
   });
 
   test('an archive that does not fit is not unpacked', () async {

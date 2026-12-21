@@ -119,6 +119,7 @@ Download the official release for your device:
 * **Media Library** grouped by folder, with list and grid views.
 * **Recent & Favorites** for files and folders on the phone and on servers.
 * **Batch rename**, **ZIP creation** (with an optional password) and unpacking of ZIP, TAR and more.
+* **Storage cleaner:** large files, old downloads, APK files, WhatsApp media, empty folders, and cache and temp files on one screen. Nothing of yours is selected for you.
 * **Duplicate finder** that compares content, with previews before removing.
 * **Built-in PDF and text viewer**, **photo tools** and **video trim & merge**.
 * **Folder Size** chart, **Hide from Gallery**, and a **Recycle Bin** with Undo.

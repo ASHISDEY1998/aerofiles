@@ -3,15 +3,18 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
 import '../../models/storage_info.dart';
+import '../../services/file_review_service.dart';
 import '../../services/storage_cleanup_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
 import '../../services/whatsapp_sent_service.dart';
 import '../../widgets/aero_dialog.dart';
+import 'file_review_screen.dart';
 import 'whatsapp_sent_screen.dart';
 
-/// Lets the user review and remove cache and temp files. Pops with true if anything was cleaned.
+/// The storage cleaner: cache and temp files to remove in one go, and the user's own files to
+/// look through. Pops with true if anything was cleaned.
 class StorageCleanupScreen extends StatefulWidget {
   final String rootPath;
 
@@ -25,6 +28,7 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
   final _cleanup = StorageCleanupService();
   final _selected = {...StorageCleanupService.defaultSelection};
   CleanupScan? _scan;
+  ReviewScan? _review;
   int? _whatsAppBytes;
   bool _busy = false;
   bool _changed = false;
@@ -65,6 +69,8 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
   Future<void> _load() async {
     final scan = await _cleanup.scan(widget.rootPath);
     if (mounted) setState(() => _scan = scan);
+    final review = await FileReviewService().scan(widget.rootPath);
+    if (mounted) setState(() => _review = review);
     final sent = await WhatsAppSentService().scan(widget.rootPath);
     final bytes = sent.values.expand((items) => items).fold<int>(0, (sum, n) => sum + n.size);
     if (mounted) setState(() => _whatsAppBytes = bytes);
@@ -120,6 +126,22 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
   Future<void> _openWhatsApp() async {
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => WhatsAppSentScreen(rootPath: widget.rootPath)),
+    );
+    if (changed == true && mounted) {
+      _changed = true;
+      await _load();
+    }
+  }
+
+  Future<void> _openReview(ReviewCategory category) async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => FileReviewScreen(
+          rootPath: widget.rootPath,
+          category: category,
+          items: _review![category]!,
+        ),
+      ),
     );
     if (changed == true && mounted) {
       _changed = true;
@@ -257,6 +279,36 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
     );
   }
 
+  Widget _reviewRow(ReviewCategory category, Widget chevron) {
+    final (title, subtitle, icon, color) = reviewDetails[category]!;
+    final items = _review?[category];
+    return _row(
+      icon: icon,
+      color: color,
+      title: title,
+      subtitle: subtitle,
+      onTap: _busy || items == null || items.isEmpty ? null : () => _openReview(category),
+      trailing: items == null
+          ? const CupertinoActivityIndicator(radius: 8)
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  items.isEmpty
+                      ? 'None'
+                      : category == ReviewCategory.emptyFolders
+                          ? '${items.length}'
+                          : StorageInfo.formatBytes(items.fold(0, (sum, n) => sum + n.size)),
+                  style: items.isEmpty
+                      ? const TextStyle(color: AppleColors.textSecondary, fontSize: 13)
+                      : const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                if (items.isNotEmpty) ...[const SizedBox(width: 8), chevron],
+              ],
+            ),
+    );
+  }
+
   Widget _sectionTitle(String text) => Padding(
         padding: const EdgeInsets.only(top: 8, bottom: 10),
         child: Text(
@@ -282,7 +334,7 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
       },
       child: Scaffold(
         backgroundColor: isDark ? AppleColors.pureBlack : AppleColors.lightBackground,
-        appBar: AppBar(title: const Text('Cleanup')),
+        appBar: AppBar(title: const Text('Storage Cleaner')),
         bottomNavigationBar: scan == null
             ? null
             : SafeArea(
@@ -308,6 +360,9 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
                 children: [
                   _sectionTitle('Cache & Temp Files'),
                   ...CleanupCategory.values.map(_categoryRow),
+                  const SizedBox(height: 16),
+                  _sectionTitle('Your Files'),
+                  for (final category in ReviewCategory.values) _reviewRow(category, chevron),
                   const SizedBox(height: 16),
                   _sectionTitle('Other Apps'),
                   _row(

@@ -23,6 +23,7 @@ import 'duplicate_finder_screen.dart';
 import '../library/category_browser_screen.dart';
 import 'recycle_bin_screen.dart';
 import 'storage_analysis_screen.dart';
+import 'storage_cleanup_screen.dart';
 
 class LocalTab extends StatefulWidget {
   final LocalVfs localVfs;
@@ -477,6 +478,26 @@ class _LocalTabState extends State<LocalTab> {
                       context,
                       CupertinoPageRoute(
                         builder: (_) => DuplicateFinderScreen(rootPath: widget.localVfs.rootPath),
+                      ),
+                    ).then((_) {
+                      if (mounted) setState(() {});
+                      _fetchStorage();
+                    });
+                  },
+                ),
+
+                const SizedBox(height: 10),
+                _buildTile(
+                  icon: CupertinoIcons.sparkles,
+                  iconColor: AppleColors.systemTeal,
+                  title: 'Storage Cleaner',
+                  subtitle: 'Large files, old downloads, APKs and more',
+                  isDark: isDark,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      CupertinoPageRoute(
+                        builder: (_) => StorageCleanupScreen(rootPath: widget.localVfs.rootPath),
                       ),
                     ).then((_) {
                       if (mounted) setState(() {});

@@ -7,7 +7,6 @@ import 'package:path/path.dart' as p;
 
 import '../../models/vfs_node.dart';
 import '../../services/duplicate_finder_service.dart';
-import '../../services/media/thumbnail_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../theme/apple_theme.dart';
@@ -15,6 +14,7 @@ import '../../widgets/aero_dialog.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/apple_card.dart';
 import '../../widgets/file_info_sheet.dart';
+import '../../widgets/file_thumb.dart';
 import '../viewer/file_opener.dart';
 
 String _size(int bytes) {
@@ -321,7 +321,7 @@ class _GroupCard extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Row(
                       children: [
-                        _Thumb(node: node, isDark: isDark),
+                        FileThumb(node: node, isDark: isDark),
                         const SizedBox(width: 10),
                         Expanded(
                           child: Column(
@@ -378,56 +378,6 @@ class _GroupCard extends StatelessWidget {
               }),
           ],
         ),
-      ),
-    );
-  }
-}
-
-/// A small picture of the file: the photo itself, a video frame, or an icon.
-class _Thumb extends StatelessWidget {
-  final VfsNode node;
-  final bool isDark;
-
-  const _Thumb({required this.node, required this.isDark});
-
-  @override
-  Widget build(BuildContext context) {
-    const size = 48.0;
-    final dpr = MediaQuery.of(context).devicePixelRatio;
-    Widget icon(IconData data) => Icon(data, size: 24, color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight);
-    Widget child;
-    if (node.isImage) {
-      child = Image.file(
-        File(node.path),
-        fit: BoxFit.cover,
-        cacheWidth: (size * dpr).round(),
-        errorBuilder: (_, _, _) => icon(CupertinoIcons.photo),
-      );
-    } else if (node.isVideo) {
-      child = FutureBuilder(
-        future: ThumbnailService.instance.getVideoThumbnail(node.path),
-        builder: (_, snap) => snap.data == null
-            ? icon(CupertinoIcons.play_rectangle)
-            : Stack(fit: StackFit.expand, children: [
-                Image.memory(snap.data!, fit: BoxFit.cover),
-                const Center(child: Icon(CupertinoIcons.play_circle_fill, color: Colors.white70, size: 20)),
-              ]),
-      );
-    } else if (node.isAudio) {
-      child = icon(CupertinoIcons.music_note);
-    } else if (node.extension == '.pdf' || node.isDocument) {
-      child = icon(CupertinoIcons.doc_text);
-    } else {
-      child = icon(CupertinoIcons.doc);
-    }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        width: size,
-        height: size,
-        color: isDark ? AppleColors.darkTertiary : AppleColors.lightBorderStroke,
-        alignment: Alignment.center,
-        child: child,
       ),
     );
   }

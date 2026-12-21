@@ -2,15 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
-import 'package:crypto/crypto.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart';
 import '../theme/apple_theme.dart';
 import '../widgets/aero_dialog.dart';
+import 'file_operation_service.dart';
 import 'settings_service.dart';
 
 class AppUpdateInfo {
@@ -20,9 +17,6 @@ class AppUpdateInfo {
   final String releaseNotes;
   final String apkUrl;
   final int apkSize;
-
-  /// SHA-256 GitHub reports for the APK, in hex. Empty if it reports none.
-  final String apkSha256;
   final bool hasUpdate;
   final DateTime? publishedAt;
   final bool isPrerelease;
@@ -36,7 +30,6 @@ class AppUpdateInfo {
     required this.releaseNotes,
     required this.apkUrl,
     required this.apkSize,
-    this.apkSha256 = '',
     required this.hasUpdate,
     this.publishedAt,
     this.isPrerelease = false,
@@ -311,7 +304,6 @@ class AppUpdateService {
     final targetAbi = _detectDeviceAbi();
     String apkUrl = '';
     int apkSize = 0;
-    String apkSha256 = '';
 
     // 1. Try matching target ABI (e.g. AeroFiles-arm64-v8a.apk)
     for (final asset in assets) {
@@ -319,7 +311,6 @@ class AppUpdateService {
       if (name.toLowerCase().endsWith('.apk') && name.toLowerCase().contains(targetAbi)) {
         apkUrl = (asset['browser_download_url'] as String?) ?? '';
         apkSize = (asset['size'] as int?) ?? 0;
-        apkSha256 = sha256Of(asset);
         break;
       }
     }
@@ -332,7 +323,6 @@ class AppUpdateService {
         if (lower.endsWith('.apk') && !lower.contains('armv7') && !lower.contains('x86')) {
           apkUrl = (asset['browser_download_url'] as String?) ?? '';
           apkSize = (asset['size'] as int?) ?? 0;
-          apkSha256 = sha256Of(asset);
           break;
         }
       }
@@ -345,7 +335,6 @@ class AppUpdateService {
         if (name.toLowerCase().endsWith('.apk')) {
           apkUrl = (asset['browser_download_url'] as String?) ?? '';
           apkSize = (asset['size'] as int?) ?? 0;
-          apkSha256 = sha256Of(asset);
           break;
         }
       }
@@ -374,51 +363,12 @@ class AppUpdateService {
       releaseNotes: releaseNotes,
       apkUrl: apkUrl,
       apkSize: apkSize,
-      apkSha256: apkSha256,
       hasUpdate: hasUpdate,
       publishedAt: publishedAt,
       isPrerelease: isPrerelease,
       remoteBuildNumber: remoteBuild,
       currentBuildNumber: normalizedCurrentBuild,
     );
-  }
-
-  /// The SHA-256 in a release asset's `digest` ("sha256:..."), or empty.
-  @visibleForTesting
-  static String sha256Of(dynamic asset) {
-    final digest = (asset is Map ? asset['digest'] as String? : null) ?? '';
-    return digest.startsWith('sha256:') ? digest.substring(7).toLowerCase() : '';
-  }
-
-  /// Null if [file] is the APK the release lists, otherwise what is wrong with it.
-  static Future<String?> checkDownload(File file, AppUpdateInfo info) async {
-    final size = await file.length();
-    if (info.apkSize > 0 && size != info.apkSize) {
-      return 'The download is incomplete (${(size / 1048576).toStringAsFixed(1)} of '
-          '${(info.apkSize / 1048576).toStringAsFixed(1)} MB). Try again.';
-    }
-    if (info.apkSha256.isNotEmpty) {
-      final actual = (await sha256.bind(file.openRead()).first).toString();
-      if (actual != info.apkSha256) return 'The download is damaged. Try again.';
-    }
-    return null;
-  }
-
-  Future<void> installApk(File apkFile) async {
-    try {
-      if (Platform.isAndroid) {
-        final status = await Permission.requestInstallPackages.status;
-        if (!status.isGranted) {
-          await Permission.requestInstallPackages.request();
-        }
-      }
-      await OpenFilex.open(
-        apkFile.path,
-        type: 'application/vnd.android.package-archive',
-      );
-    } catch (e) {
-      debugPrint('Error installing APK: $e');
-    }
   }
 
   void promptUpdate(BuildContext context, AppUpdateInfo info) {
@@ -529,6 +479,15 @@ class AppUpdateService {
                     fontSize: 12,
                   ),
                 ),
+              const SizedBox(height: 6),
+              Text(
+                'Your browser downloads the update. When it finishes, open the downloaded file to install it.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
+                  fontSize: 12,
+                ),
+              ),
               const SizedBox(height: 12),
               if (info.releaseNotes.isNotEmpty)
                 Container(
@@ -562,10 +521,12 @@ class AppUpdateService {
           ),
           AeroDialogAction(
             isDefaultAction: true,
-            child: Text(isBeta ? 'Install Beta' : 'Update Now'),
+            child: Text(isBeta ? 'Download Beta' : 'Download'),
             onPressed: () {
               Navigator.pop(ctx);
-              _startDownloadAndInstall(context, info);
+              // The browser downloads it and Android installs it: AeroFiles itself does not ask for
+              // the permission to install apps.
+              FileOperationService.instance.openUrl(context, info.apkUrl);
             },
           ),
         ],
@@ -637,14 +598,6 @@ class AppUpdateService {
     return confirmed == true;
   }
 
-  void _startDownloadAndInstall(BuildContext context, AppUpdateInfo info) {
-    showCupertinoDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => _DownloadProgressDialog(info: info),
-    );
-  }
-
   void showUpToDateDialog(BuildContext context, String version, {bool? betaEnrolled}) {
     final isBeta = betaEnrolled ?? SettingsService.instance.betaEnrolled;
     showCupertinoDialog(
@@ -673,184 +626,6 @@ class AppUpdateService {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _DownloadProgressDialog extends StatefulWidget {
-  final AppUpdateInfo info;
-
-  const _DownloadProgressDialog({required this.info});
-
-  @override
-  State<_DownloadProgressDialog> createState() => _DownloadProgressDialogState();
-}
-
-class _DownloadProgressDialogState extends State<_DownloadProgressDialog> {
-  double _progress = 0.0;
-  int _downloadedBytes = 0;
-  int _totalBytes = 0;
-  bool _isInstalling = false;
-  String? _errorMessage;
-  HttpClient? _client;
-  IOSink? _fileSink;
-  File? _targetFile;
-  bool _cancelled = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _startDownload();
-  }
-
-  Future<void> _startDownload() async {
-    try {
-      final tempDir = await getTemporaryDirectory();
-      final file = File('${tempDir.path}/AeroFiles_v${widget.info.latestVersion}.apk');
-      _targetFile = file;
-
-      if (await file.exists()) {
-        try {
-          await file.delete();
-        } catch (_) {}
-      }
-
-      _client = HttpClient();
-      _client!.autoUncompress = true;
-      final request = await _client!.getUrl(Uri.parse(widget.info.apkUrl));
-      request.headers.set('User-Agent', 'AeroFiles-Android-App');
-      final response = await request.close();
-
-      if (response.statusCode != 200 && response.statusCode != 206) {
-        if (mounted) {
-          setState(() => _errorMessage = 'Failed to download (HTTP ${response.statusCode})');
-        }
-        return;
-      }
-
-      _totalBytes = response.contentLength > 0 ? response.contentLength : widget.info.apkSize;
-      _fileSink = file.openWrite();
-
-      await for (final chunk in response) {
-        if (_cancelled) break;
-        _fileSink!.add(chunk);
-        _downloadedBytes += chunk.length;
-        if (mounted) {
-          setState(() {
-            _progress = _totalBytes > 0 ? (_downloadedBytes / _totalBytes).clamp(0.0, 1.0) : 0.0;
-          });
-        }
-      }
-
-      await _fileSink?.flush();
-      await _fileSink?.close();
-      _fileSink = null;
-
-      if (_cancelled) {
-        if (await file.exists()) await file.delete();
-        return;
-      }
-
-      final problem = await AppUpdateService.checkDownload(file, widget.info);
-      if (problem != null) {
-        await file.delete().catchError((_) => file);
-        if (mounted) setState(() => _errorMessage = problem);
-        return;
-      }
-
-      if (mounted) {
-        setState(() => _isInstalling = true);
-      }
-
-      await AppUpdateService.instance.installApk(file);
-
-      if (mounted) {
-        Navigator.pop(context);
-      }
-    } catch (e) {
-      if (!_cancelled && mounted) {
-        setState(() => _errorMessage = 'Download error: $e');
-      }
-    }
-  }
-
-  void _cancel() {
-    _cancelled = true;
-    _client?.close(force: true);
-    _fileSink?.close();
-    if (_targetFile != null && _targetFile!.existsSync()) {
-      try {
-        _targetFile!.deleteSync();
-      } catch (_) {}
-    }
-    Navigator.pop(context);
-  }
-
-  @override
-  void dispose() {
-    _client?.close(force: true);
-    _fileSink?.close();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    if (_errorMessage != null) {
-      return AeroDialog(
-        title: const Text('Download Failed'),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: Text(_errorMessage!, style: const TextStyle(fontSize: 12)),
-        ),
-        actions: [
-          AeroDialogAction(
-            isDefaultAction: true,
-            child: const Text('Close'),
-            onPressed: () => Navigator.pop(context),
-          ),
-        ],
-      );
-    }
-
-    return AeroDialog(
-      title: Text(_isInstalling ? 'Launching Installer' : 'Downloading Update'),
-      content: Padding(
-        padding: const EdgeInsets.only(top: 16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: _isInstalling ? null : _progress,
-                backgroundColor: isDark ? AppleColors.darkElevated : AppleColors.lightElevated,
-                valueColor: const AlwaysStoppedAnimation<Color>(AppleColors.systemBlue),
-                minHeight: 6,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              _isInstalling
-                  ? 'Please confirm the install prompt...'
-                  : '${(_downloadedBytes / (1024 * 1024)).toStringAsFixed(1)} MB / ${(_totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB (${(_progress * 100).toInt()}%)',
-              style: TextStyle(
-                color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        if (!_isInstalling)
-          AeroDialogAction(
-            onPressed: _cancel,
-            child: const Text('Cancel'),
-          ),
-      ],
     );
   }
 }
