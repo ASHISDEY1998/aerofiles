@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-arm64-v8a.apk">
-    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v2.14.2_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v2.15.0_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
   </a>
 </p>
 
@@ -27,7 +27,7 @@
 
 ---
 
-## 📲 Direct Downloads (v2.14.2 / Build 94)
+## 📲 Direct Downloads (v2.15.0 / Build 99)
 
 Download the official release for your device:
 
@@ -41,6 +41,7 @@ Download the official release for your device:
 
 * **Android Compatibility:** Android 8.0 (Oreo) to Android 15+
 * **Play Protect:** AeroFiles is installed from GitHub, not Google Play, so Android may show a Play Protect warning. Choose **More details → Install anyway**. Every release is signed with the same key.
+* **Updating:** tap **Download** in AeroFiles, then **Open Files App**, tap the AeroFiles file in Downloads, and tap **Install**.
 
 ---
 
@@ -69,6 +70,12 @@ Download the official release for your device:
 </p>
 
 ---
+
+## 🆕 What's New in v2.15.0
+
+* **Storage Cleaner:** large files, old downloads, APK files, WhatsApp media and empty folders on one screen, next to cache and temp files. You choose what goes.
+* **Lists stay up to date:** the Library and open folders show restored, deleted, renamed and new files right away, also files from other apps when you return.
+* **Safer updates:** AeroFiles downloads and checks updates itself, and your phone's Files app installs them. AeroFiles no longer has the permission to install other apps.
 
 ## 🆕 What's New in v2.14.0
 
