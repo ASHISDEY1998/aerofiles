@@ -206,6 +206,7 @@ void main() {
     final otherFolder = await EncryptedFolderCrypto.create('different');
     final otherVfs = EncryptedFolderVfs(inner: drive, innerRoot: '', keys: otherFolder.keys);
     expect(await otherVfs.listDirectory(''), isEmpty, reason: 'foreign names are not ours, so hidden');
+    expect(otherVfs.lastForeignCount, 1, reason: 'but the hidden foreign file is counted for the UI');
   });
 
   test('getPlaybackUri returns a decrypted temp file', () async {

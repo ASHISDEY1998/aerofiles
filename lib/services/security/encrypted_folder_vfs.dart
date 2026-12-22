@@ -39,6 +39,11 @@ class EncryptedFolderVfs with NetworkTransfers implements VfsProvider {
   /// Overhead each encrypted file adds on the server: 16-byte IV + 32-byte HMAC.
   static const _overhead = 16 + 32;
 
+  /// Number of non-encrypted ("foreign") files in the folder listed most recently — files that were
+  /// here before encryption, or written by something that bypassed the vault. They are hidden from
+  /// the normal listing because they cannot be decrypted; this lets the UI tell the user they exist.
+  int lastForeignCount = 0;
+
   @override
   final String providerId;
   @override
@@ -83,12 +88,17 @@ class EncryptedFolderVfs with NetworkTransfers implements VfsProvider {
   Future<List<VfsNode>> listDirectory(String path) async {
     final entries = await inner.listDirectory(_toInner(path));
     final out = <VfsNode>[];
+    var foreign = 0;
     for (final e in entries) {
       if (EncryptedFolderCrypto.isKeyfile(e.name)) continue;
       final name = EncryptedFolderCrypto.decryptName(e.name, keys);
-      if (name == null) continue; // not one of ours (e.g. a file added by another tool)
+      if (name == null) {
+        if (!e.isDirectory) foreign++; // not one of ours (added before encryption, or from outside)
+        continue;
+      }
       out.add(_decryptNode(e, path, name));
     }
+    lastForeignCount = foreign;
     return out;
   }
 

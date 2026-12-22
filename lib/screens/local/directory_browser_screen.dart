@@ -11,7 +11,6 @@ import 'offline_sync.dart';
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/recycle_bin_service.dart';
-import '../../services/security/biometric_service.dart';
 import '../../services/security/encrypted_folder_service.dart';
 import '../../services/security/encrypted_folder_vfs.dart';
 import '../../services/security/safe_vault_service.dart';
@@ -36,6 +35,7 @@ import '../player/video_merge_dialog.dart';
 import '../player/video_trim_screen.dart';
 import '../security/vault_pin_dialog.dart';
 import '../security/encrypted_folder_dialogs.dart';
+import '../security/encrypted_folder_unlock.dart';
 import '../../widgets/aero_dialog.dart';
 import '../../widgets/file_prompts.dart';
 import '../../widgets/aero_selection_bar.dart';
@@ -308,95 +308,13 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   /// Session cache → fingerprint (if remembered) → password → recovery code. Returns an open vault,
-  /// or null if cancelled / failed (a notice explains failures).
-  Future<VfsProvider?> _unlockFolder(String path, String label) async {
-    final inner = widget.vfs;
-    final svc = EncryptedFolderService.instance;
+  /// or null if cancelled / failed. Shared with the destination picker so both write through the
+  /// encrypting layer.
+  Future<VfsProvider?> _unlockFolder(String path, String label) =>
+      unlockEncryptedFolder(context, widget.vfs, path, label);
 
-    final cached = svc.openFromSession(inner, path, label: label);
-    if (cached != null) return cached;
-
-    final remembered = await svc.isRememberedOnDevice(inner, path);
-    final canBio = remembered && await BiometricService.instance.canAuthenticate();
-    if (!mounted) return null;
-
-    String? error;
-    while (true) {
-      final req = await promptUnlock(context, folderName: label, biometricAvailable: canBio, error: error);
-      if (req == null || !mounted) return null;
-      switch (req.action) {
-        case UnlockAction.biometric:
-          {
-            final ok = await BiometricService.instance.authenticate(reason: 'Unlock $label');
-            if (ok) {
-              final vfs = await svc.openFromDevice(inner, path, label: label);
-              if (vfs != null) return vfs;
-              error = 'Could not read the saved key — enter the password.';
-            } else {
-              error = 'Fingerprint not recognised.';
-            }
-            break;
-          }
-        case UnlockAction.recovery:
-          {
-            final code = await promptRecoveryCode(context);
-            if (code != null) {
-              final r = await svc.unlockWithRecovery(inner, path, code, label: label);
-              if (r.outcome == UnlockOutcome.opened) {
-                if (mounted) await _offerRemember(path, label);
-                return r.vfs;
-              }
-              error = 'That recovery code did not work.';
-            } else {
-              error = null;
-            }
-            break;
-          }
-        case UnlockAction.password:
-          {
-            final r = await svc.unlockWithPassword(inner, path, req.password!, label: label);
-            if (r.outcome == UnlockOutcome.opened) {
-              if (mounted) await _offerRemember(path, label);
-              return r.vfs;
-            }
-            if (r.outcome == UnlockOutcome.notEncrypted) {
-              _showNotice('This folder is not encrypted.');
-              return null;
-            }
-            error = 'Wrong password. Try again.';
-            break;
-          }
-      }
-      if (!mounted) return null;
-    }
-  }
-
-  /// After a first successful unlock, offers to remember the key behind the fingerprint.
-  Future<void> _offerRemember(String path, String label) async {
-    final svc = EncryptedFolderService.instance;
-    if (await svc.isRememberedOnDevice(widget.vfs, path)) return;
-    if (!await BiometricService.instance.canAuthenticate()) return;
-    if (!mounted) return;
-    final yes = await showCupertinoDialog<bool>(
-      context: context,
-      builder: (ctx) => AeroDialog(
-        title: const Text('Unlock with Fingerprint?'),
-        content: const Text(
-          'Remember this folder’s key on this phone so you can open it with your fingerprint next time. '
-          'The key is protected by the phone’s secure hardware.',
-          style: TextStyle(fontSize: 13),
-        ),
-        actions: [
-          AeroDialogAction(child: const Text('Not Now'), onPressed: () => Navigator.pop(ctx, false)),
-          AeroDialogAction(child: const Text('Remember'), isDefaultAction: true, onPressed: () => Navigator.pop(ctx, true)),
-        ],
-      ),
-    );
-    if (yes == true) {
-      final ok = await svc.rememberOnDevice(widget.vfs, path);
-      if (!ok && mounted) _showNotice('This phone cannot store the key securely.');
-    }
-  }
+  Future<void> _offerRemember(String path, String label) =>
+      offerRememberEncrypted(context, widget.vfs, path);
 
   /// Turns the current folder into an encrypted one.
   Future<void> _encryptCurrentFolder() async {
@@ -1710,6 +1628,17 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                                       ),
                                     ),
                                   ),
+                                  if ((widget.vfs as EncryptedFolderVfs).lastForeignCount > 0) ...[
+                                    const SizedBox(height: 10),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 36),
+                                      child: Text(
+                                        '${(widget.vfs as EncryptedFolderVfs).lastForeignCount} file(s) here are not encrypted and are hidden. They were added before encryption or from outside AeroFiles — open this folder on a computer to move them out.',
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(fontSize: 12, color: AppleColors.systemOrange),
+                                      ),
+                                    ),
+                                  ],
                                 ],
                                 if (_selectedCategoryFilter != null || _searchQuery.isNotEmpty) ...[
                                   const SizedBox(height: 12),

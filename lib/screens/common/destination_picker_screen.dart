@@ -5,7 +5,10 @@ import '../../models/aerolink_models.dart';
 import '../../models/network_connection.dart';
 import '../../models/usb_drive_info.dart';
 import '../../models/vfs_node.dart';
+import '../../services/security/encrypted_folder_service.dart';
+import '../../services/security/encrypted_folder_vfs.dart';
 import '../../services/settings_service.dart';
+import '../security/encrypted_folder_unlock.dart';
 import '../../services/usb_service.dart';
 import '../../services/network/aerolink_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
@@ -177,7 +180,10 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
   @override
   void dispose() {
     // Only dispose a network VFS created inside this screen that is not handed back for transfer.
-    final returningOwned = _isReturningTarget && identical(_currentVfs, _ownedNetworkVfs);
+    // An encrypted-folder wrapper handed back keeps its inner (the owned VFS) alive for the transfer.
+    final cur = _currentVfs;
+    final wrapsOwned = cur is EncryptedFolderVfs && identical(cur.inner, _ownedNetworkVfs);
+    final returningOwned = _isReturningTarget && (identical(cur, _ownedNetworkVfs) || wrapsOwned);
     if (!returningOwned) {
       _disposeOwnedNetworkVfs();
     }
@@ -192,6 +198,25 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
     try {
       final items = await _currentVfs.listDirectory(_currentPath);
       debugPrint('[DestinationPicker] Path: "$_currentPath", total items: ${items.length}');
+      // An encrypted folder as a destination: unlock it and switch to the encrypting layer so files
+      // chosen to go here are encrypted (never written as hidden plaintext).
+      if (_currentVfs is! EncryptedFolderVfs && EncryptedFolderService.instance.listingIsEncrypted(items)) {
+        if (!mounted) return;
+        final label = p.basename(_currentPath).isEmpty ? 'Encrypted folder' : p.basename(_currentPath);
+        final enc = await unlockEncryptedFolder(context, _currentVfs, _currentPath, label);
+        if (!mounted) return;
+        if (enc == null) {
+          _navigateUp(); // cancelled: step back out of the locked folder
+          return;
+        }
+        setState(() {
+          _currentVfs = enc;
+          _currentPath = enc.rootPath;
+          _lastNetworkPath = _currentPath;
+        });
+        await _loadDirectory();
+        return;
+      }
       if (mounted) {
         setState(() {
           _folders = items.where((e) {
