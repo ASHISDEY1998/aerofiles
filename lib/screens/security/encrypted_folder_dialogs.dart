@@ -270,35 +270,13 @@ class _UnlockDialogState extends State<_UnlockDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Unlock “${widget.folderName}”.',
+            widget.biometricAvailable
+                ? 'Confirm with your fingerprint, or enter the password for “${widget.folderName}”.'
+                : 'Enter the password for “${widget.folderName}”.',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 13, color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight),
           ),
-          if (widget.biometricAvailable) ...[
-            const SizedBox(height: 12),
-            CupertinoButton(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              color: AppleColors.systemBlue,
-              borderRadius: BorderRadius.circular(12),
-              onPressed: _busy ? null : _tryBiometric,
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(CupertinoIcons.lock_shield_fill, size: 22, color: CupertinoColors.white),
-                  SizedBox(width: 8),
-                  Text('Use Fingerprint',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: CupertinoColors.white)),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              'or enter the password',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight),
-            ),
-            const SizedBox(height: 4),
-          ],
+          const SizedBox(height: 8),
           AeroDialogField(controller: _pw, placeholder: 'Password', error: _error, onSubmitted: _submit),
           CupertinoButton(
             padding: EdgeInsets.zero,
