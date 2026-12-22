@@ -581,12 +581,69 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     }
   }
 
+  bool _opening = false;
+
   void _handleNodeTap(VfsNode node) async {
     if (_isSelectionMode) {
       _toggleSelection(node);
       return;
     }
-    await _openNode(node);
+    if (_opening) return; // ignore repeat taps while a file is being prepared/opened
+    _opening = true;
+    try {
+      await _openNode(node);
+    } finally {
+      _opening = false;
+    }
+  }
+
+  /// Resolves a playback URI, showing a "Decrypting…" dialog for encrypted media (which must be
+  /// downloaded and decrypted first, and can take a while for large videos). Returns null on failure.
+  Future<String?> _resolvePlaybackUri(VfsNode node) async {
+    final vfs = widget.vfs;
+    if (vfs is! EncryptedFolderVfs) {
+      try {
+        return await vfs.getPlaybackUri(node.path);
+      } catch (_) {
+        if (mounted) _showNotice('Could not open this file.');
+        return null;
+      }
+    }
+    var open = true;
+    showCupertinoDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AeroDialog(
+        title: const Text('Decrypting'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CupertinoActivityIndicator(),
+              const SizedBox(height: 10),
+              Text(
+                'Preparing “${node.name}” — large files take a moment.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 13),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    String? uri;
+    try {
+      uri = await vfs.getPlaybackUri(node.path);
+    } catch (_) {
+      uri = null;
+    }
+    if (mounted && open) {
+      open = false;
+      Navigator.pop(context); // close the decrypting dialog
+    }
+    if (uri == null && mounted) _showNotice('Could not decrypt this file.');
+    return uri;
   }
 
   Future<void> _openNode(VfsNode node) async {
@@ -596,8 +653,8 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     } else if (node.isVideo) {
       final videoItems = _filteredAndSortedItems.where((e) => e.isVideo).toList();
       final index = videoItems.indexWhere((e) => e.path == node.path);
-      final playbackUri = await widget.vfs.getPlaybackUri(node.path);
-      if (!mounted) return;
+      final playbackUri = await _resolvePlaybackUri(node);
+      if (playbackUri == null || !mounted) return;
       final deleted = await Navigator.push<bool>(
         context,
         CupertinoPageRoute(
@@ -1680,13 +1737,23 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                                         style: const TextStyle(fontSize: 12, color: AppleColors.systemOrange),
                                       ),
                                     ),
-                                    const SizedBox(height: 8),
-                                    CupertinoButton(
-                                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                                      color: AppleColors.systemBlue,
-                                      borderRadius: BorderRadius.circular(10),
-                                      onPressed: _encryptExistingHere,
-                                      child: Text('Encrypt ${(widget.vfs as EncryptedFolderVfs).lastForeignCount} hidden file(s)'),
+                                    const SizedBox(height: 10),
+                                    Center(
+                                      child: CupertinoButton(
+                                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                                        color: AppleColors.systemBlue,
+                                        borderRadius: BorderRadius.circular(10),
+                                        minSize: 0,
+                                        onPressed: _encryptExistingHere,
+                                        child: Text(
+                                          'Encrypt ${(widget.vfs as EncryptedFolderVfs).lastForeignCount} hidden file(s)',
+                                          style: const TextStyle(
+                                            color: CupertinoColors.white,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
                                     ),
                                   ],
                                 ],
