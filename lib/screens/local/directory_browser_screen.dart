@@ -11,6 +11,9 @@ import 'offline_sync.dart';
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/recycle_bin_service.dart';
+import '../../services/security/biometric_service.dart';
+import '../../services/security/encrypted_folder_service.dart';
+import '../../services/security/encrypted_folder_vfs.dart';
 import '../../services/security/safe_vault_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/transfer_manager_service.dart';
@@ -32,6 +35,7 @@ import '../player/universal_video_player_screen.dart';
 import '../player/video_merge_dialog.dart';
 import '../player/video_trim_screen.dart';
 import '../security/vault_pin_dialog.dart';
+import '../security/encrypted_folder_dialogs.dart';
 import '../../widgets/aero_dialog.dart';
 import '../../widgets/file_prompts.dart';
 import '../../widgets/aero_selection_bar.dart';
@@ -108,6 +112,8 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   late String _currentPath;
   List<VfsNode> _items = [];
   bool _isLoading = true;
+  // True while the current folder is an encrypted one waiting to be unlocked.
+  bool _lockedHere = false;
   late bool _isGrid;
   String _searchQuery = '';
   bool _showSearch = false;
@@ -181,8 +187,9 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     _isReloading = false;
   }
 
-  /// With [quiet], what is on screen stays until the new list is there.
-  Future<void> _loadDirectory({bool quiet = false}) async {
+  /// With [quiet], what is on screen stays until the new list is there. [preloaded] skips the
+  /// listing call when the caller already has it (e.g. from the encryption peek).
+  Future<void> _loadDirectory({bool quiet = false, List<VfsNode>? preloaded}) async {
     // Only the latest load counts: an earlier one may be for another folder, or out of date
     final load = ++_lastLoad;
     widget.pathOut?.value = _currentPath;
@@ -193,9 +200,23 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       });
     }
     try {
-      final list = await widget.vfs.listDirectory(_currentPath);
+      final list = preloaded ?? await widget.vfs.listDirectory(_currentPath);
+      // A folder with the vault marker is encrypted: never show its scrambled contents — unlock it.
+      if (widget.vfs is! EncryptedFolderVfs && EncryptedFolderService.instance.listingIsEncrypted(list)) {
+        if (mounted && load == _lastLoad) {
+          setState(() {
+            _items = [];
+            _errorMessage = null;
+            _isLoading = false;
+            _lockedHere = true;
+          });
+          unawaited(_unlockHere());
+        }
+        return;
+      }
       if (mounted && load == _lastLoad) {
         setState(() {
+          _lockedHere = false;
           _items = list;
           if (_selectedPaths.isNotEmpty) {
             _selectedPaths.retainAll({for (final e in list) e.path});
@@ -216,7 +237,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     }
   }
 
-  void _navigateTo(String path, {bool recordHistory = true}) {
+  void _navigateTo(String path, {bool recordHistory = true, List<VfsNode>? preloaded}) {
     if (recordHistory && _currentPath != path) {
       _navigationHistory.add(_currentPath);
     }
@@ -228,7 +249,184 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       _selectedPaths.clear();
       _isSelectionMode = false;
     });
-    _loadDirectory();
+    _loadDirectory(preloaded: preloaded);
+  }
+
+  // ---- encrypted folders ----
+
+  /// Opening a folder: peek once to see if it is encrypted. If so, unlock and open the decrypted
+  /// view; otherwise navigate normally, reusing the listing we just fetched (no extra round trip).
+  Future<void> _enterFolder(VfsNode node) async {
+    if (widget.vfs is EncryptedFolderVfs) {
+      _navigateTo(node.path, recordHistory: true); // already inside a vault; no nested vaults
+      return;
+    }
+    List<VfsNode> peek;
+    try {
+      peek = await widget.vfs.listDirectory(node.path);
+    } catch (_) {
+      _navigateTo(node.path, recordHistory: true); // let the normal path surface the error
+      return;
+    }
+    if (!mounted) return;
+    if (EncryptedFolderService.instance.listingIsEncrypted(peek)) {
+      await _openEncryptedFolder(node.path, node.name.isEmpty ? widget.title : node.name);
+    } else {
+      _navigateTo(node.path, recordHistory: true, preloaded: peek);
+    }
+  }
+
+  Future<void> _openEncryptedFolder(String path, String label) async {
+    final vfs = await _unlockFolder(path, label);
+    if (vfs == null || !mounted) return;
+    await Navigator.push(
+      context,
+      CupertinoPageRoute(
+        builder: (_) => DirectoryBrowserScreen(vfs: vfs, initialPath: '', title: label, showSplitButton: false),
+      ),
+    );
+  }
+
+  /// When the browser lands directly on an encrypted folder (e.g. a favourite): unlock and push the
+  /// decrypted view; on cancel, step back out so the scrambled names are never shown.
+  Future<void> _unlockHere() async {
+    final label = p.basename(_currentPath).isEmpty ? widget.title : p.basename(_currentPath);
+    final vfs = await _unlockFolder(_currentPath, label);
+    if (!mounted) return;
+    if (vfs == null) {
+      if (_navigateUp()) await Navigator.maybePop(context);
+      return;
+    }
+    await Navigator.push(
+      context,
+      CupertinoPageRoute(
+        builder: (_) => DirectoryBrowserScreen(vfs: vfs, initialPath: '', title: label, showSplitButton: false),
+      ),
+    );
+    if (!mounted) return;
+    if (_navigateUp()) await Navigator.maybePop(context);
+  }
+
+  /// Session cache → fingerprint (if remembered) → password → recovery code. Returns an open vault,
+  /// or null if cancelled / failed (a notice explains failures).
+  Future<VfsProvider?> _unlockFolder(String path, String label) async {
+    final inner = widget.vfs;
+    final svc = EncryptedFolderService.instance;
+
+    final cached = svc.openFromSession(inner, path, label: label);
+    if (cached != null) return cached;
+
+    final remembered = await svc.isRememberedOnDevice(inner, path);
+    final canBio = remembered && await BiometricService.instance.canAuthenticate();
+    if (!mounted) return null;
+
+    String? error;
+    while (true) {
+      final req = await promptUnlock(context, folderName: label, biometricAvailable: canBio, error: error);
+      if (req == null || !mounted) return null;
+      switch (req.action) {
+        case UnlockAction.biometric:
+          {
+            final ok = await BiometricService.instance.authenticate(reason: 'Unlock $label');
+            if (ok) {
+              final vfs = await svc.openFromDevice(inner, path, label: label);
+              if (vfs != null) return vfs;
+              error = 'Could not read the saved key — enter the password.';
+            } else {
+              error = 'Fingerprint not recognised.';
+            }
+            break;
+          }
+        case UnlockAction.recovery:
+          {
+            final code = await promptRecoveryCode(context);
+            if (code != null) {
+              final r = await svc.unlockWithRecovery(inner, path, code, label: label);
+              if (r.outcome == UnlockOutcome.opened) {
+                if (mounted) await _offerRemember(path, label);
+                return r.vfs;
+              }
+              error = 'That recovery code did not work.';
+            } else {
+              error = null;
+            }
+            break;
+          }
+        case UnlockAction.password:
+          {
+            final r = await svc.unlockWithPassword(inner, path, req.password!, label: label);
+            if (r.outcome == UnlockOutcome.opened) {
+              if (mounted) await _offerRemember(path, label);
+              return r.vfs;
+            }
+            if (r.outcome == UnlockOutcome.notEncrypted) {
+              _showNotice('This folder is not encrypted.');
+              return null;
+            }
+            error = 'Wrong password. Try again.';
+            break;
+          }
+      }
+      if (!mounted) return null;
+    }
+  }
+
+  /// After a first successful unlock, offers to remember the key behind the fingerprint.
+  Future<void> _offerRemember(String path, String label) async {
+    final svc = EncryptedFolderService.instance;
+    if (await svc.isRememberedOnDevice(widget.vfs, path)) return;
+    if (!await BiometricService.instance.canAuthenticate()) return;
+    if (!mounted) return;
+    final yes = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => AeroDialog(
+        title: const Text('Unlock with Fingerprint?'),
+        content: const Text(
+          'Remember this folder’s key on this phone so you can open it with your fingerprint next time. '
+          'The key is protected by the phone’s secure hardware.',
+          style: TextStyle(fontSize: 13),
+        ),
+        actions: [
+          AeroDialogAction(child: const Text('Not Now'), onPressed: () => Navigator.pop(ctx, false)),
+          AeroDialogAction(child: const Text('Remember'), isDefaultAction: true, onPressed: () => Navigator.pop(ctx, true)),
+        ],
+      ),
+    );
+    if (yes == true) {
+      final ok = await svc.rememberOnDevice(widget.vfs, path);
+      if (!ok && mounted) _showNotice('This phone cannot store the key securely.');
+    }
+  }
+
+  /// Turns the current folder into an encrypted one.
+  Future<void> _encryptCurrentFolder() async {
+    if (_isReadOnly) {
+      _showReadOnlyAlert();
+      return;
+    }
+    final label = p.basename(_currentPath).isEmpty ? widget.title : p.basename(_currentPath);
+    final hasExisting = _items.any((e) => !e.name.startsWith('.'));
+    final pw = await promptNewEncryptionPassword(context, folderName: label);
+    if (pw == null || !mounted) return;
+    final res = await EncryptedFolderService.instance.create(widget.vfs, _currentPath, pw, label: label);
+    if (res == null) {
+      if (mounted) _showNotice('Could not set up encryption in this folder.');
+      return;
+    }
+    if (!mounted) return;
+    await showEncryptedRecoveryCode(context, res.recoveryCode);
+    if (mounted && hasExisting) {
+      _showNotice('Files already here are not encrypted and stay hidden inside the folder. Move them in again to encrypt them.');
+    }
+    if (mounted) await _offerRemember(_currentPath, label);
+    if (!mounted) return;
+    await Navigator.push(
+      context,
+      CupertinoPageRoute(
+        builder: (_) => DirectoryBrowserScreen(vfs: res.vfs, initialPath: '', title: label, showSplitButton: false),
+      ),
+    );
+    if (mounted) _loadDirectory();
   }
 
   bool _navigateUp() {
@@ -418,7 +616,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   Future<void> _openNode(VfsNode node) async {
     if (!node.isDirectory) QuickAccessService.instance.addRecent(node);
     if (node.isDirectory) {
-      _navigateTo(node.path, recordHistory: true);
+      await _enterFolder(node);
     } else if (node.isVideo) {
       final videoItems = _filteredAndSortedItems.where((e) => e.isVideo).toList();
       final index = videoItems.indexWhere((e) => e.path == node.path);
@@ -1323,6 +1521,12 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                 icon: const Icon(CupertinoIcons.folder_badge_plus),
                 onPressed: _showCreateFolderDialog,
               ),
+              if (_isNetwork && !_isReadOnly && widget.vfs is! EncryptedFolderVfs)
+                IconButton(
+                  icon: const Icon(CupertinoIcons.lock_shield),
+                  tooltip: 'Encrypt this folder',
+                  onPressed: _encryptCurrentFolder,
+                ),
               if (_inOfflineCopies)
                 ValueListenableBuilder<bool>(
                   valueListenable: OfflineService.syncing,
@@ -1391,7 +1595,20 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
 
           // Content
           Expanded(
-            child: _isLoading
+            child: _lockedHere
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(CupertinoIcons.lock_shield_fill, size: 56, color: AppleColors.systemBlue),
+                        const SizedBox(height: 14),
+                        const Text('Locked folder', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 6),
+                        CupertinoButton(onPressed: _unlockHere, child: const Text('Unlock')),
+                      ],
+                    ),
+                  )
+                : _isLoading
                 ? const Center(child: CupertinoActivityIndicator())
                 : _errorMessage != null
                     ? Center(

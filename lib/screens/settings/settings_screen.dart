@@ -23,6 +23,7 @@ import '../security/vault_pin_dialog.dart';
 import '../security/vault_recovery_dialogs.dart';
 import '../../widgets/aero_dialog.dart';
 import '../local/offline_sync.dart';
+import 'encrypted_folders_screen.dart';
 import 'legal_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -524,6 +525,18 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                         isDark: isDark,
                       ),
                       _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.checkmark_shield_fill, AppleColors.systemGreen),
+                        title: 'Verify Copies',
+                        subtitle: 'Check a file copied to or from a server is complete before finishing',
+                        trailing: CupertinoSwitch(
+                          key: const ValueKey('verify_copies_switch'),
+                          value: _settings.verifyCopies,
+                          activeTrackColor: AppleColors.systemBlue,
+                          onChanged: (val) => _settings.setVerifyCopies(val),
+                        ),
+                        isDark: isDark,
+                      ),
+                      _buildRowItem(
                         icon: _buildSquircleIcon(CupertinoIcons.arrow_down_circle_fill, AppleColors.systemTeal),
                         title: 'Offline Copies',
                         subtitle: 'Keep server files on this phone with "Make Available Offline"',
@@ -787,6 +800,31 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                           isDark: isDark,
                         ),
                       ],
+                    ],
+                  ),
+
+                  const SizedBox(height: 22),
+
+                  _buildSectionHeader('ENCRYPTED FOLDERS', isDark),
+                  _buildGroupCard(
+                    isDark: isDark,
+                    children: [
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.lock_shield, AppleColors.systemBlue),
+                        title: 'Encrypted Folders',
+                        subtitle: 'Folders you locked on your drives, and fingerprint unlock',
+                        trailing: const Icon(CupertinoIcons.chevron_right, size: 14, color: AppleColors.textTertiary),
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            CupertinoPageRoute(builder: (_) => const EncryptedFoldersScreen()),
+                          ).then((_) {
+                            if (mounted) setState(() {});
+                          });
+                        },
+                        showDivider: false,
+                        isDark: isDark,
+                      ),
                     ],
                   ),
 

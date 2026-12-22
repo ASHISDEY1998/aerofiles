@@ -31,6 +31,7 @@ class SettingsService extends ChangeNotifier {
   bool _miniPlayer = true;
   bool _backgroundPlay = false;
   bool _offlineCopies = false;
+  bool _verifyCopies = true;
   final List<NetworkConnection> _savedConnections = [];
 
   ThemeMode get themeMode => _themeMode;
@@ -86,6 +87,16 @@ class SettingsService extends ChangeNotifier {
     _offlineCopies = on;
     notifyListeners();
     if (_initialized) await _prefs.setBool('offline_copies', on);
+  }
+
+  /// After copying a file to or from a server, check the copy is the expected size before counting it
+  /// done. Catches transfers cut short by a dropped connection. On by default.
+  bool get verifyCopies => _verifyCopies;
+
+  Future<void> setVerifyCopies(bool on) async {
+    _verifyCopies = on;
+    notifyListeners();
+    if (_initialized) await _prefs.setBool('verify_copies', on);
   }
 
   /// A video's sound keeps playing with the screen off or the app in the background.
@@ -162,6 +173,7 @@ class SettingsService extends ChangeNotifier {
     _miniPlayer = _prefs.getBool('mini_player') ?? true;
     _backgroundPlay = _prefs.getBool('background_play') ?? false;
     _offlineCopies = _prefs.getBool('offline_copies') ?? false;
+    _verifyCopies = _prefs.getBool('verify_copies') ?? true;
     _offlineAutoSync = _prefs.getBool('offline_auto_sync') ?? true;
     _folderSort = _prefs.getString('folder_sort') ?? 'name';
     _folderSortAscending = _prefs.getBool('folder_sort_ascending') ?? true;

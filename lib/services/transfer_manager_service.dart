@@ -8,6 +8,7 @@ import 'background_transfer_service.dart';
 import 'log_service.dart';
 import 'recycle_bin_service.dart';
 import 'safe_files.dart';
+import 'settings_service.dart';
 import 'vfs/aerolink_vfs.dart';
 import 'vfs/folder_error.dart';
 import 'vfs/local_vfs.dart';
@@ -919,8 +920,10 @@ class TransferManagerService {
         task.errorMessage = 'Local source file not found';
         return false;
       }
-      return await (targetVfs as NetworkTransfers)
+      final ok = await (targetVfs as NetworkTransfers)
           .writeLocalFile(task.destPath, localFile, onProgress: onProgress, isCanceled: isCanceled);
+      if (!ok) return false;
+      return _verifySize(task, targetVfs as NetworkTransfers, await localFile.length());
     }
 
     // Network -> phone
@@ -952,6 +955,23 @@ class TransferManagerService {
     return false;
   }
 
+  /// When "Verify copies" is on, confirms the file that landed on the server is the size we sent.
+  /// Catches transfers cut short by a dropped connection. A verification that cannot run (size
+  /// unavailable, or an error) does not fail an otherwise-finished copy.
+  Future<bool> _verifySize(TransferTask task, NetworkTransfers target, int expected) async {
+    if (!SettingsService.instance.verifyCopies || task.isDirectory) return true;
+    try {
+      final actual = await target.remoteFileSize(task.destPath).timeout(const Duration(seconds: 20));
+      if (actual != null && actual != expected) {
+        task.errorMessage = 'The copy did not finish correctly (expected $expected bytes, found $actual). Please try again.';
+        return false;
+      }
+    } catch (_) {
+      // Verification itself failed to run — leave the copy as it is.
+    }
+    return true;
+  }
+
   /// Downloads to a temporary file, uploads it, and deletes it. Progress counts both halves.
   Future<bool> _relay(
     TransferTask task,
@@ -981,8 +1001,11 @@ class TransferManagerService {
         onProgress: (sent, all) => _onChunkTransferred(task, size ~/ 2 + sent ~/ 2, total),
         isCanceled: isCanceled,
       );
-      if (!written) task.errorMessage ??= _describeError(target.lastTransferError);
-      return written;
+      if (!written) {
+        task.errorMessage ??= _describeError(target.lastTransferError);
+        return false;
+      }
+      return _verifySize(task, target, size);
     } catch (e) {
       task.errorMessage ??= e.toString().replaceFirst('Exception: ', '');
       return false;
