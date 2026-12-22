@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart' show Material, MaterialType;
 
 import '../../services/security/encrypted_folder_service.dart';
 import '../../theme/apple_theme.dart';
@@ -76,7 +77,9 @@ class _EncryptedFoldersScreenState extends State<EncryptedFoldersScreen> {
         middle: const Text('Encrypted Folders'),
         backgroundColor: isDark ? AppleColors.darkCard : AppleColors.lightCard,
       ),
-      child: SafeArea(
+      child: Material(
+        type: MaterialType.transparency,
+        child: SafeArea(
         child: _loading
             ? const Center(child: CupertinoActivityIndicator())
             : _folders.isEmpty
@@ -136,6 +139,7 @@ class _EncryptedFoldersScreenState extends State<EncryptedFoldersScreen> {
                       );
                     },
                   ),
+        ),
       ),
     );
   }

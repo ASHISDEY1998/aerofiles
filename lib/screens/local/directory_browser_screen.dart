@@ -406,6 +406,25 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     }
     final label = p.basename(_currentPath).isEmpty ? widget.title : p.basename(_currentPath);
     final hasExisting = _items.any((e) => !e.name.startsWith('.'));
+    if (hasExisting) {
+      final proceed = await showCupertinoDialog<bool>(
+        context: context,
+        builder: (ctx) => AeroDialog(
+          title: const Text('Folder Not Empty'),
+          content: const Text(
+            'Files already in this folder will NOT be encrypted, and they will be hidden while the '
+            'folder is locked. To keep them, move them somewhere else first, or add them again after '
+            'encrypting. Encrypt this folder anyway?',
+            style: TextStyle(fontSize: 13),
+          ),
+          actions: [
+            AeroDialogAction(child: const Text('Cancel'), onPressed: () => Navigator.pop(ctx, false)),
+            AeroDialogAction(child: const Text('Encrypt'), isDestructiveAction: true, onPressed: () => Navigator.pop(ctx, true)),
+          ],
+        ),
+      );
+      if (proceed != true || !mounted) return;
+    }
     final pw = await promptNewEncryptionPassword(context, folderName: label);
     if (pw == null || !mounted) return;
     final res = await EncryptedFolderService.instance.create(widget.vfs, _currentPath, pw, label: label);
@@ -415,9 +434,6 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     }
     if (!mounted) return;
     await showEncryptedRecoveryCode(context, res.recoveryCode);
-    if (mounted && hasExisting) {
-      _showNotice('Files already here are not encrypted and stay hidden inside the folder. Move them in again to encrypt them.');
-    }
     if (mounted) await _offerRemember(_currentPath, label);
     if (!mounted) return;
     await Navigator.push(
@@ -1660,9 +1676,13 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                                       ? _categorySpecs
                                           .firstWhere((s) => s.category == _selectedCategoryFilter)
                                           .icon
-                                      : CupertinoIcons.folder,
+                                      : (widget.vfs is EncryptedFolderVfs && _searchQuery.isEmpty
+                                          ? CupertinoIcons.lock_shield
+                                          : CupertinoIcons.folder),
                                   size: 44,
-                                  color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
+                                  color: widget.vfs is EncryptedFolderVfs && _selectedCategoryFilter == null && _searchQuery.isEmpty
+                                      ? AppleColors.systemBlue
+                                      : (isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight),
                                 ),
                                 const SizedBox(height: 12),
                                 Text(
@@ -1670,11 +1690,27 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                                       ? 'No ${_categorySpecs.firstWhere((s) => s.category == _selectedCategoryFilter).label.toLowerCase()} in this folder'
                                       : (_searchQuery.isNotEmpty
                                           ? 'No matching files for "$_searchQuery"'
-                                          : 'This folder is empty'),
+                                          : (widget.vfs is EncryptedFolderVfs
+                                              ? 'Encrypted folder is ready'
+                                              : 'This folder is empty')),
                                   style: TextStyle(
                                     color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
                                   ),
                                 ),
+                                if (widget.vfs is EncryptedFolderVfs && _selectedCategoryFilter == null && _searchQuery.isEmpty) ...[
+                                  const SizedBox(height: 6),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 36),
+                                    child: Text(
+                                      'Add files here and they are encrypted automatically. Only your password or recovery code can open them.',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                                 if (_selectedCategoryFilter != null || _searchQuery.isNotEmpty) ...[
                                   const SizedBox(height: 12),
                                   CupertinoButton(
