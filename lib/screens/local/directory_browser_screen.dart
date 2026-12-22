@@ -317,6 +317,48 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       offerRememberEncrypted(context, widget.vfs, path);
 
   /// Turns the current folder into an encrypted one.
+  /// Encrypts the non-encrypted ("foreign") files already in this encrypted folder, in place.
+  Future<void> _encryptExistingHere() async {
+    final vfs = widget.vfs;
+    if (vfs is! EncryptedFolderVfs) return;
+    final total = vfs.lastForeignCount;
+    final progress = ValueNotifier<int>(0);
+    showCupertinoDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => ValueListenableBuilder<int>(
+        valueListenable: progress,
+        builder: (_, done, _) => AeroDialog(
+          title: const Text('Encrypting Files'),
+          content: Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CupertinoActivityIndicator(),
+                const SizedBox(height: 10),
+                Text('$done of $total…', style: const TextStyle(fontSize: 13)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    var encrypted = 0;
+    try {
+      encrypted = await vfs.encryptExistingFiles(onProgress: (d, _) => progress.value = d);
+    } catch (_) {
+      // fall through to the notice below
+    }
+    progress.dispose();
+    if (!mounted) return;
+    Navigator.pop(context); // close the progress dialog
+    _showNotice(encrypted > 0
+        ? 'Encrypted $encrypted file(s). They are now protected.'
+        : 'Could not encrypt those files — try from a computer instead.');
+    await _loadDirectory();
+  }
+
   Future<void> _encryptCurrentFolder() async {
     if (_isReadOnly) {
       _showReadOnlyAlert();
@@ -1633,10 +1675,18 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                                     Padding(
                                       padding: const EdgeInsets.symmetric(horizontal: 36),
                                       child: Text(
-                                        '${(widget.vfs as EncryptedFolderVfs).lastForeignCount} file(s) here are not encrypted and are hidden. They were added before encryption or from outside AeroFiles — open this folder on a computer to move them out.',
+                                        '${(widget.vfs as EncryptedFolderVfs).lastForeignCount} file(s) here are not encrypted and are hidden — added before encryption or from outside AeroFiles. Encrypt them now, or open this folder on a computer to move them out.',
                                         textAlign: TextAlign.center,
                                         style: const TextStyle(fontSize: 12, color: AppleColors.systemOrange),
                                       ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    CupertinoButton(
+                                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                                      color: AppleColors.systemBlue,
+                                      borderRadius: BorderRadius.circular(10),
+                                      onPressed: _encryptExistingHere,
+                                      child: Text('Encrypt ${(widget.vfs as EncryptedFolderVfs).lastForeignCount} hidden file(s)'),
                                     ),
                                   ],
                                 ],

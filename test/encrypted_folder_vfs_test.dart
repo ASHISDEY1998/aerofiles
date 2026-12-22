@@ -209,6 +209,30 @@ void main() {
     expect(otherVfs.lastForeignCount, 1, reason: 'but the hidden foreign file is counted for the UI');
   });
 
+  test('encryptExistingFiles encrypts plaintext files already on the drive, in place', () async {
+    // A plaintext file dropped straight onto the "server" (e.g. saved before encryption).
+    final plain = Uint8List.fromList(List.generate(30000, (i) => (i * 13) % 256));
+    File(p.join(root.path, 'clip.mp4')).writeAsBytesSync(plain);
+
+    // It is foreign → hidden but counted.
+    expect(await vfs.listDirectory(''), isEmpty);
+    expect(vfs.lastForeignCount, 1);
+
+    final n = await vfs.encryptExistingFiles();
+    expect(n, 1);
+
+    // Now it is a normal, decryptable entry; the plaintext name is gone from the drive.
+    final listing = await vfs.listDirectory('');
+    expect(listing.map((e) => e.name), ['clip.mp4']);
+    expect(vfs.lastForeignCount, 0);
+    expect(File(p.join(root.path, 'clip.mp4')).existsSync(), isFalse);
+
+    // Reads back byte-for-byte.
+    final out = File(p.join(work.path, 'clip_out.mp4'));
+    expect(await vfs.readToLocalFile('/clip.mp4', out), isTrue);
+    expect(out.readAsBytesSync(), equals(plain));
+  });
+
   test('getPlaybackUri returns a decrypted temp file', () async {
     final plain = List.generate(2048, (i) => (i * 7) % 256);
     await vfs.writeLocalFile('/clip.bin', localWith('clip.bin', plain));

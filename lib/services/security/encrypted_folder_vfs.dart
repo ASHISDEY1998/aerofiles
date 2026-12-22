@@ -184,6 +184,40 @@ class EncryptedFolderVfs with NetworkTransfers implements VfsProvider {
     }
   }
 
+  /// Encrypts files already sitting in the folder that are not yet encrypted — plaintext added
+  /// before the folder was encrypted, or written by something outside the vault. Each is read,
+  /// rewritten encrypted under its own name, and the plaintext original removed. Top level only
+  /// (system folders like `lost+found` are left alone). Returns how many were encrypted; skips any
+  /// that fail. Best-effort and safe to run again.
+  Future<int> encryptExistingFiles({void Function(int done, int total)? onProgress}) async {
+    final entries = await inner.listDirectory(innerRoot);
+    final foreign = entries
+        .where((e) =>
+            !e.isDirectory &&
+            !EncryptedFolderCrypto.isKeyfile(e.name) &&
+            EncryptedFolderCrypto.decryptName(e.name, keys) == null)
+        .toList();
+    var done = 0;
+    for (final e in foreign) {
+      final plain = await _temp('reenc');
+      try {
+        final rawInner = _joinInner(innerRoot, e.name);
+        if (await _innerRead(rawInner, plain)) {
+          if (await writeLocalFile('/${e.name}', plain)) {
+            await inner.delete(rawInner, moveToTrash: false);
+            done++;
+          }
+        }
+      } catch (_) {
+        // leave this file as it is and carry on
+      } finally {
+        _cleanup(plain);
+      }
+      onProgress?.call(done, foreign.length);
+    }
+    return done;
+  }
+
   @override
   Future<String> getPlaybackUri(String path) async {
     // Encrypted media cannot be streamed in place; decrypt a temporary copy and play that.

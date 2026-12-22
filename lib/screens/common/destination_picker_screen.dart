@@ -203,7 +203,8 @@ class _DestinationPickerScreenState extends State<DestinationPickerScreen> {
       if (_currentVfs is! EncryptedFolderVfs && EncryptedFolderService.instance.listingIsEncrypted(items)) {
         if (!mounted) return;
         final label = p.basename(_currentPath).isEmpty ? 'Encrypted folder' : p.basename(_currentPath);
-        final enc = await unlockEncryptedFolder(context, _currentVfs, _currentPath, label);
+        // Saving into the vault is a write: require a fresh fingerprint/password confirmation.
+        final enc = await unlockEncryptedFolder(context, _currentVfs, _currentPath, label, requireFreshAuth: true);
         if (!mounted) return;
         if (enc == null) {
           _navigateUp(); // cancelled: step back out of the locked folder

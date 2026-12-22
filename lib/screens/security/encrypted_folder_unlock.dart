@@ -17,12 +17,29 @@ Future<VfsProvider?> unlockEncryptedFolder(
   BuildContext context,
   VfsProvider inner,
   String path,
-  String label,
-) async {
+  String label, {
+  bool requireFreshAuth = false,
+}) async {
   final svc = EncryptedFolderService.instance;
 
-  final cached = svc.openFromSession(inner, path, label: label);
-  if (cached != null) return cached;
+  // Reads reuse the session key silently for convenience. Writes ask for a fresh fingerprint (or
+  // password) confirmation so saving into the vault is always an explicit, authenticated action.
+  if (!requireFreshAuth) {
+    final cached = svc.openFromSession(inner, path, label: label);
+    if (cached != null) return cached;
+  } else {
+    final haveKeys = svc.openFromSession(inner, path, label: label) != null || await svc.isRememberedOnDevice(inner, path);
+    if (haveKeys && await BiometricService.instance.canAuthenticate()) {
+      if (!context.mounted) return null;
+      final ok = await BiometricService.instance.authenticate(reason: 'Confirm to save to $label');
+      if (!ok) return null;
+      final cached = svc.openFromSession(inner, path, label: label);
+      if (cached != null) return cached;
+      final dev = await svc.openFromDevice(inner, path, label: label);
+      if (dev != null) return dev;
+      // Not readable from device: fall through to the password prompt below.
+    }
+  }
 
   final remembered = await svc.isRememberedOnDevice(inner, path);
   final canBio = remembered && await BiometricService.instance.canAuthenticate();
