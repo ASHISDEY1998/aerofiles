@@ -432,6 +432,35 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       _showReadOnlyAlert();
       return;
     }
+    // Don't nest: if a subfolder here is already encrypted, wrapping this folder would hide that
+    // vault (it would become a "foreign" item) and stack one encryption on top of another.
+    final svc = EncryptedFolderService.instance;
+    for (final d in _items.where((e) => e.isDirectory)) {
+      List<VfsNode> sub;
+      try {
+        sub = await widget.vfs.listDirectory(d.path);
+      } catch (_) {
+        continue;
+      }
+      if (!mounted) return;
+      if (svc.listingIsEncrypted(sub)) {
+        await showCupertinoDialog<void>(
+          context: context,
+          builder: (ctx) => AeroDialog(
+            title: const Text('Already Encrypted Inside'),
+            content: Text(
+              '“${d.name}” inside this folder is already an encrypted folder. Encrypting this level '
+              'would hide it and stack two layers of encryption. Open “${d.name}” directly instead.',
+              style: const TextStyle(fontSize: 13),
+            ),
+            actions: [
+              AeroDialogAction(child: const Text('OK'), isDefaultAction: true, onPressed: () => Navigator.pop(ctx)),
+            ],
+          ),
+        );
+        return;
+      }
+    }
     final label = p.basename(_currentPath).isEmpty ? widget.title : p.basename(_currentPath);
     final hasExisting = _items.any((e) => !e.name.startsWith('.'));
     if (hasExisting) {
