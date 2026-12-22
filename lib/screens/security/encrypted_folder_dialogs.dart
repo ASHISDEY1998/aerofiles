@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show SelectableText;
 import 'package:flutter/services.dart';
 
+import '../../services/security/biometric_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_dialog.dart';
 
@@ -30,10 +31,16 @@ Future<UnlockRequest?> promptUnlock(
   required String folderName,
   required bool biometricAvailable,
   String? error,
+  bool autoPrompt = false,
 }) =>
     showCupertinoDialog<UnlockRequest>(
       context: context,
-      builder: (_) => _UnlockDialog(folderName: folderName, biometricAvailable: biometricAvailable, initialError: error),
+      builder: (_) => _UnlockDialog(
+        folderName: folderName,
+        biometricAvailable: biometricAvailable,
+        initialError: error,
+        autoPrompt: autoPrompt,
+      ),
     );
 
 /// Asks for the recovery code. Null if canceled.
@@ -189,10 +196,16 @@ class _RecoveryDialogState extends State<_RecoveryDialog> {
 }
 
 class _UnlockDialog extends StatefulWidget {
-  const _UnlockDialog({required this.folderName, required this.biometricAvailable, this.initialError});
+  const _UnlockDialog({
+    required this.folderName,
+    required this.biometricAvailable,
+    this.initialError,
+    this.autoPrompt = false,
+  });
   final String folderName;
   final bool biometricAvailable;
   final String? initialError;
+  final bool autoPrompt;
 
   @override
   State<_UnlockDialog> createState() => _UnlockDialogState();
@@ -201,11 +214,42 @@ class _UnlockDialog extends StatefulWidget {
 class _UnlockDialogState extends State<_UnlockDialog> {
   final _pw = TextEditingController();
   late String? _error = widget.initialError;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Fingerprint-first: try it once as soon as the dialog opens, but keep the password field right
+    // here on screen. If the fingerprint is cancelled or fails, the user simply types the password.
+    if (widget.autoPrompt && widget.biometricAvailable) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _tryBiometric());
+    }
+  }
 
   @override
   void dispose() {
     _pw.dispose();
     super.dispose();
+  }
+
+  /// Runs the fingerprint prompt from within the dialog so the dialog stays underneath. On success
+  /// the caller just reads the remembered key; on cancel/fail the password field is still here.
+  Future<void> _tryBiometric() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final ok = await BiometricService.instance.authenticate(reason: 'Unlock “${widget.folderName}”');
+    if (!mounted) return;
+    if (ok) {
+      Navigator.pop(context, const UnlockRequest(UnlockAction.biometric));
+      return;
+    }
+    setState(() {
+      _busy = false;
+      _error = 'Fingerprint not recognised — enter your password instead.';
+    });
   }
 
   void _submit() {
@@ -236,7 +280,7 @@ class _UnlockDialogState extends State<_UnlockDialog> {
               padding: const EdgeInsets.symmetric(vertical: 12),
               color: AppleColors.systemBlue,
               borderRadius: BorderRadius.circular(12),
-              onPressed: () => Navigator.pop(context, const UnlockRequest(UnlockAction.biometric)),
+              onPressed: _busy ? null : _tryBiometric,
               child: const Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [

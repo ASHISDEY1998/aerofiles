@@ -22,55 +22,32 @@ Future<VfsProvider?> unlockEncryptedFolder(
 }) async {
   final svc = EncryptedFolderService.instance;
 
-  // Reads reuse the session key silently for convenience. Writes ask for a fresh fingerprint (or
-  // password) confirmation so saving into the vault is always an explicit, authenticated action.
+  // Reads reuse the session key silently for convenience. Writes (requireFreshAuth) always go through
+  // the dialog, so saving into the vault is an explicit, authenticated action (fingerprint or password).
   if (!requireFreshAuth) {
     final cached = svc.openFromSession(inner, path, label: label);
     if (cached != null) return cached;
-  } else {
-    final haveKeys = svc.openFromSession(inner, path, label: label) != null || await svc.isRememberedOnDevice(inner, path);
-    if (haveKeys && await BiometricService.instance.canAuthenticate()) {
-      if (!context.mounted) return null;
-      final ok = await BiometricService.instance.authenticate(reason: 'Confirm to save to $label');
-      if (!ok) return null;
-      final cached = svc.openFromSession(inner, path, label: label);
-      if (cached != null) return cached;
-      final dev = await svc.openFromDevice(inner, path, label: label);
-      if (dev != null) return dev;
-      // Not readable from device: fall through to the password prompt below.
-    }
   }
 
   final remembered = await svc.isRememberedOnDevice(inner, path);
   final canBio = remembered && await BiometricService.instance.canAuthenticate();
   if (!context.mounted) return null;
 
-  // Fingerprint-first: for a remembered folder, prompt the fingerprint straight away. Only if it
-  // fails or is cancelled do we fall through to the password dialog (which still offers a retry).
-  if (!requireFreshAuth && canBio) {
-    final ok = await BiometricService.instance.authenticate(reason: 'Unlock $label');
-    if (ok) {
-      final vfs = await svc.openFromDevice(inner, path, label: label);
-      if (vfs != null) return vfs;
-    }
-    if (!context.mounted) return null;
-  }
-
+  // The unlock dialog itself runs the fingerprint (auto on first show) while keeping the password
+  // field on screen, so cancelling the fingerprint always leaves the password right there.
+  var autoPrompt = canBio;
   String? error;
   while (true) {
-    final req = await promptUnlock(context, folderName: label, biometricAvailable: canBio, error: error);
+    final req = await promptUnlock(context, folderName: label, biometricAvailable: canBio, error: error, autoPrompt: autoPrompt);
+    autoPrompt = false;
     if (req == null || !context.mounted) return null;
     switch (req.action) {
       case UnlockAction.biometric:
         {
-          final ok = await BiometricService.instance.authenticate(reason: 'Unlock $label');
-          if (ok) {
-            final vfs = await svc.openFromDevice(inner, path, label: label);
-            if (vfs != null) return vfs;
-            error = 'Could not read the saved key — enter the password.';
-          } else {
-            error = 'Fingerprint not recognised.';
-          }
+          // The dialog already verified the fingerprint — just read the remembered key.
+          final vfs = await svc.openFromDevice(inner, path, label: label);
+          if (vfs != null) return vfs;
+          error = 'Could not read the saved key — enter the password.';
           break;
         }
       case UnlockAction.recovery:
