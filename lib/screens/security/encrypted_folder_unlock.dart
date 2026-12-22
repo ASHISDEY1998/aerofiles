@@ -45,6 +45,17 @@ Future<VfsProvider?> unlockEncryptedFolder(
   final canBio = remembered && await BiometricService.instance.canAuthenticate();
   if (!context.mounted) return null;
 
+  // Fingerprint-first: for a remembered folder, prompt the fingerprint straight away. Only if it
+  // fails or is cancelled do we fall through to the password dialog (which still offers a retry).
+  if (!requireFreshAuth && canBio) {
+    final ok = await BiometricService.instance.authenticate(reason: 'Unlock $label');
+    if (ok) {
+      final vfs = await svc.openFromDevice(inner, path, label: label);
+      if (vfs != null) return vfs;
+    }
+    if (!context.mounted) return null;
+  }
+
   String? error;
   while (true) {
     final req = await promptUnlock(context, folderName: label, biometricAvailable: canBio, error: error);

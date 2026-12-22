@@ -119,12 +119,38 @@ class EncryptedFolderService {
   }) async {
     final json = await _readKeyfile(inner, folderPath);
     if (json == null) return const UnlockResult(UnlockOutcome.notEncrypted);
-    final keys = await EncryptedFolderCrypto.unlockWithPassword(json, password);
-    if (keys == null) return const UnlockResult(UnlockOutcome.wrongPassword);
+    final opened = await EncryptedFolderCrypto.unlockAny(json, password);
+    if (opened == null) return const UnlockResult(UnlockOutcome.wrongPassword);
+    if (opened.isDecoy) {
+      // Decoy: a separate empty space. Never cache it, never index it, never remember it — so it
+      // leaves no trace and the real folder is untouched.
+      return UnlockResult(
+        UnlockOutcome.opened,
+        EncryptedFolderVfs(inner: inner, innerRoot: folderPath, keys: opened.keys, label: label, isDecoy: true),
+      );
+    }
     final id = folderId(inner, folderPath);
-    _session[id] = keys;
+    _session[id] = opened.keys;
     await _addToIndex(id, label);
-    return UnlockResult(UnlockOutcome.opened, EncryptedFolderVfs(inner: inner, innerRoot: folderPath, keys: keys, label: label));
+    return UnlockResult(
+        UnlockOutcome.opened, EncryptedFolderVfs(inner: inner, innerRoot: folderPath, keys: opened.keys, label: label));
+  }
+
+  /// Adds (or replaces) a decoy password for a folder that is open this session. Entering it later
+  /// opens an empty, separate space instead of the real files.
+  Future<bool> setDecoyPassword(VfsProvider inner, String folderPath, String decoyPassword) async {
+    final keys = _session[folderId(inner, folderPath)];
+    if (keys == null) return false; // must be unlocked with the real password first
+    final json = await _readKeyfile(inner, folderPath);
+    if (json == null) return false;
+    final updated = await EncryptedFolderCrypto.setDecoyPassword(json, decoyPassword);
+    return _writeKeyfile(inner, folderPath, updated);
+  }
+
+  /// True if a decoy password is configured (folder must be open this session to check meaningfully).
+  Future<bool> hasDecoy(VfsProvider inner, String folderPath) async {
+    final json = await _readKeyfile(inner, folderPath);
+    return json != null && EncryptedFolderCrypto.hasDecoy(json);
   }
 
   Future<UnlockResult> unlockWithRecovery(

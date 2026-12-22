@@ -822,6 +822,18 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                             if (mounted) setState(() {});
                           });
                         },
+                        isDark: isDark,
+                      ),
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.lock_rotation, AppleColors.systemIndigo),
+                        title: 'Lock on Leaving',
+                        subtitle: 'Re-lock an encrypted folder when you leave it, so it asks again next time',
+                        trailing: CupertinoSwitch(
+                          key: const ValueKey('lock_on_exit_switch'),
+                          value: _settings.lockEncryptedOnExit,
+                          activeTrackColor: AppleColors.systemBlue,
+                          onChanged: (val) => _settings.setLockEncryptedOnExit(val),
+                        ),
                         showDivider: false,
                         isDark: isDark,
                       ),

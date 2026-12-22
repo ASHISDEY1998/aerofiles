@@ -32,6 +32,7 @@ class SettingsService extends ChangeNotifier {
   bool _backgroundPlay = false;
   bool _offlineCopies = false;
   bool _verifyCopies = true;
+  bool _lockEncryptedOnExit = true;
   final List<NetworkConnection> _savedConnections = [];
 
   ThemeMode get themeMode => _themeMode;
@@ -97,6 +98,16 @@ class SettingsService extends ChangeNotifier {
     _verifyCopies = on;
     notifyListeners();
     if (_initialized) await _prefs.setBool('verify_copies', on);
+  }
+
+  bool get lockEncryptedOnExit => _lockEncryptedOnExit;
+
+  /// When true, an encrypted folder re-locks the moment you leave it, so it asks again next time.
+  /// When false, it stays unlocked until AeroFiles is closed.
+  Future<void> setLockEncryptedOnExit(bool on) async {
+    _lockEncryptedOnExit = on;
+    notifyListeners();
+    if (_initialized) await _prefs.setBool('enc_lock_on_exit', on);
   }
 
   /// A video's sound keeps playing with the screen off or the app in the background.
@@ -174,6 +185,7 @@ class SettingsService extends ChangeNotifier {
     _backgroundPlay = _prefs.getBool('background_play') ?? false;
     _offlineCopies = _prefs.getBool('offline_copies') ?? false;
     _verifyCopies = _prefs.getBool('verify_copies') ?? true;
+    _lockEncryptedOnExit = _prefs.getBool('enc_lock_on_exit') ?? true;
     _offlineAutoSync = _prefs.getBool('offline_auto_sync') ?? true;
     _folderSort = _prefs.getString('folder_sort') ?? 'name';
     _folderSortAscending = _prefs.getBool('folder_sort_ascending') ?? true;

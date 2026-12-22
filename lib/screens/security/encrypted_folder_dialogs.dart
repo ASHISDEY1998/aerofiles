@@ -44,12 +44,17 @@ Future<String?> promptRecoveryCode(BuildContext context, {String? error}) =>
 Future<String?> promptChangePassword(BuildContext context) =>
     showCupertinoDialog<String>(context: context, builder: (_) => const _NewPasswordDialog(folderName: '', isChange: true));
 
+/// Asks for a decoy password. Null if canceled.
+Future<String?> promptDecoyPassword(BuildContext context) =>
+    showCupertinoDialog<String>(context: context, builder: (_) => const _NewPasswordDialog(folderName: '', decoy: true));
+
 // ---- dialogs ----
 
 class _NewPasswordDialog extends StatefulWidget {
-  const _NewPasswordDialog({required this.folderName, this.isChange = false});
+  const _NewPasswordDialog({required this.folderName, this.isChange = false, this.decoy = false});
   final String folderName;
   final bool isChange;
+  final bool decoy;
 
   @override
   State<_NewPasswordDialog> createState() => _NewPasswordDialogState();
@@ -83,23 +88,40 @@ class _NewPasswordDialogState extends State<_NewPasswordDialog> {
   @override
   Widget build(BuildContext context) {
     final isDark = MediaQuery.of(context).platformBrightness == Brightness.dark;
+    final title = widget.decoy
+        ? 'Decoy Password'
+        : widget.isChange
+            ? 'New Password'
+            : 'Encrypt Folder';
+    final desc = widget.decoy
+        ? 'Set a second, different password. Entering it opens an empty folder instead of your real files — useful if you are ever forced to unlock it. Your real files stay hidden and are never shown or mentioned.'
+        : widget.isChange
+            ? 'Choose a new password for this folder. The recovery code stays the same.'
+            : 'Files you add to this folder are encrypted on your phone before they are uploaded. Only this password (or the recovery code) can open them — no one else, not even the server.';
+    final button = widget.decoy
+        ? 'Set Decoy'
+        : widget.isChange
+            ? 'Save'
+            : 'Encrypt';
     return AeroDialog(
-      title: Text(widget.isChange ? 'New Password' : 'Encrypt Folder'),
+      title: Text(title),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            widget.isChange
-                ? 'Choose a new password for this folder. The recovery code stays the same.'
-                : 'Files you add to this folder are encrypted on your phone before they are uploaded. Only this password (or the recovery code) can open them — no one else, not even the server.',
+            desc,
             style: TextStyle(fontSize: 13, color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight),
           ),
           const SizedBox(height: 4),
-          AeroDialogField(controller: _pw, placeholder: 'Password', onChanged: (_) => setState(() => _error = null)),
+          AeroDialogField(
+            controller: _pw,
+            placeholder: widget.decoy ? 'Decoy password' : 'Password',
+            onChanged: (_) => setState(() => _error = null),
+          ),
           AeroDialogField(
             controller: _confirm,
-            placeholder: 'Confirm password',
+            placeholder: widget.decoy ? 'Confirm decoy password' : 'Confirm password',
             error: _error,
             onSubmitted: _submit,
           ),
@@ -107,7 +129,7 @@ class _NewPasswordDialogState extends State<_NewPasswordDialog> {
       ),
       actions: [
         AeroDialogAction(child: const Text('Cancel'), onPressed: () => Navigator.pop(context)),
-        AeroDialogAction(child: Text(widget.isChange ? 'Save' : 'Encrypt'), isDefaultAction: true, onPressed: _submit),
+        AeroDialogAction(child: Text(button), isDefaultAction: true, onPressed: _submit),
       ],
     );
   }
@@ -204,19 +226,36 @@ class _UnlockDialogState extends State<_UnlockDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Enter the password for “${widget.folderName}”.',
+            'Unlock “${widget.folderName}”.',
+            textAlign: TextAlign.center,
             style: TextStyle(fontSize: 13, color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight),
           ),
-          AeroDialogField(controller: _pw, placeholder: 'Password', error: _error, onSubmitted: _submit),
-          if (widget.biometricAvailable)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: CupertinoButton(
-                padding: EdgeInsets.zero,
-                onPressed: () => Navigator.pop(context, const UnlockRequest(UnlockAction.biometric)),
-                child: const Text('Unlock with fingerprint', style: TextStyle(fontSize: 14)),
+          if (widget.biometricAvailable) ...[
+            const SizedBox(height: 12),
+            CupertinoButton(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              color: AppleColors.systemBlue,
+              borderRadius: BorderRadius.circular(12),
+              onPressed: () => Navigator.pop(context, const UnlockRequest(UnlockAction.biometric)),
+              child: const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(CupertinoIcons.lock_shield_fill, size: 22, color: CupertinoColors.white),
+                  SizedBox(width: 8),
+                  Text('Use Fingerprint',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: CupertinoColors.white)),
+                ],
               ),
             ),
+            const SizedBox(height: 14),
+            Text(
+              'or enter the password',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight),
+            ),
+            const SizedBox(height: 4),
+          ],
+          AeroDialogField(controller: _pw, placeholder: 'Password', error: _error, onSubmitted: _submit),
           CupertinoButton(
             padding: EdgeInsets.zero,
             onPressed: () => Navigator.pop(context, const UnlockRequest(UnlockAction.recovery)),

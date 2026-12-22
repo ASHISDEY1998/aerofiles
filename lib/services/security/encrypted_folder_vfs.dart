@@ -22,8 +22,10 @@ class EncryptedFolderVfs with NetworkTransfers implements VfsProvider {
     required this.innerRoot,
     required this.keys,
     String? label,
+    this.isDecoy = false,
   })  : _label = label ?? 'Encrypted',
-        providerId = 'enc:${inner.providerId}:${innerRoot.hashCode.toUnsigned(32).toRadixString(16)}' {
+        providerId = 'enc:${inner.providerId}:${innerRoot.hashCode.toUnsigned(32).toRadixString(16)}'
+            '${isDecoy ? ':decoy' : ''}' {
     RemoteFiles.instance.register(this);
   }
 
@@ -35,6 +37,10 @@ class EncryptedFolderVfs with NetworkTransfers implements VfsProvider {
 
   final EncryptedFolderKeys keys;
   final String _label;
+
+  /// A decoy view, opened with the decoy password: an empty, separate space. It must never hint that
+  /// real (foreign-to-it) files exist, so the foreign count is always reported as zero here.
+  final bool isDecoy;
 
   /// Overhead each encrypted file adds on the server: 16-byte IV + 32-byte HMAC.
   static const _overhead = 16 + 32;
@@ -98,7 +104,7 @@ class EncryptedFolderVfs with NetworkTransfers implements VfsProvider {
       }
       out.add(_decryptNode(e, path, name));
     }
-    lastForeignCount = foreign;
+    lastForeignCount = isDecoy ? 0 : foreign; // a decoy must never reveal that real files exist
     return out;
   }
 

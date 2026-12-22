@@ -169,6 +169,12 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
 
   @override
   void dispose() {
+    // Leaving an encrypted folder re-locks it (unless the user chose to hold it open), so re-entering
+    // asks for the fingerprint/password again. A vault is exactly one screen, so this fires on exit.
+    final vfs = widget.vfs;
+    if (vfs is EncryptedFolderVfs && SettingsService.instance.lockEncryptedOnExit) {
+      EncryptedFolderService.instance.lockSession(vfs.inner, vfs.innerRoot);
+    }
     _transferSub?.cancel();
     _binSub?.cancel();
     _lifecycle?.dispose();
@@ -317,6 +323,68 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       offerRememberEncrypted(context, widget.vfs, path);
 
   /// Turns the current folder into an encrypted one.
+  /// Security menu for an open encrypted folder: change password, set/change a decoy password, or
+  /// lock it now. A decoy view only offers "Lock Now" (its session has no real key).
+  Future<void> _showVaultOptions() async {
+    final vfs = widget.vfs;
+    if (vfs is! EncryptedFolderVfs) return;
+    final isDecoy = vfs.isDecoy;
+    final hasDecoy = isDecoy ? false : await EncryptedFolderService.instance.hasDecoy(vfs.inner, vfs.innerRoot);
+    if (!mounted) return;
+    showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => AeroActionSheet(
+        title: const Text('Folder Security'),
+        closeLabel: 'Cancel',
+        actions: [
+          if (!isDecoy)
+            AeroSheetAction(
+              icon: CupertinoIcons.lock,
+              label: 'Change Password',
+              onPressed: () {
+                Navigator.pop(ctx);
+                _changeVaultPassword(vfs);
+              },
+            ),
+          if (!isDecoy)
+            AeroSheetAction(
+              icon: CupertinoIcons.eye_slash,
+              label: hasDecoy ? 'Change Decoy Password' : 'Set Decoy Password',
+              onPressed: () {
+                Navigator.pop(ctx);
+                _setVaultDecoy(vfs);
+              },
+            ),
+          AeroSheetAction(
+            icon: CupertinoIcons.lock_fill,
+            label: 'Lock Now',
+            onPressed: () {
+              Navigator.pop(ctx);
+              EncryptedFolderService.instance.lockSession(vfs.inner, vfs.innerRoot);
+              if (mounted) Navigator.pop(context); // leave the vault; it asks again next time
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _changeVaultPassword(EncryptedFolderVfs vfs) async {
+    final pw = await promptChangePassword(context);
+    if (pw == null || !mounted) return;
+    final ok = await EncryptedFolderService.instance.changePassword(vfs.inner, vfs.innerRoot, pw);
+    if (mounted) _showNotice(ok ? 'Password changed.' : 'Could not change the password.');
+  }
+
+  Future<void> _setVaultDecoy(EncryptedFolderVfs vfs) async {
+    final pw = await promptDecoyPassword(context);
+    if (pw == null || !mounted) return;
+    final ok = await EncryptedFolderService.instance.setDecoyPassword(vfs.inner, vfs.innerRoot, pw);
+    if (mounted) {
+      _showNotice(ok ? 'Decoy password set. Entering it opens an empty folder.' : 'Could not set the decoy password.');
+    }
+  }
+
   /// Encrypts the non-encrypted ("foreign") files already in this encrypted folder, in place.
   Future<void> _encryptExistingHere() async {
     final vfs = widget.vfs;
@@ -1559,6 +1627,12 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                   icon: const Icon(CupertinoIcons.lock_shield),
                   tooltip: 'Encrypt this folder',
                   onPressed: _encryptCurrentFolder,
+                ),
+              if (widget.vfs is EncryptedFolderVfs)
+                IconButton(
+                  icon: const Icon(CupertinoIcons.lock_fill),
+                  tooltip: 'Folder security',
+                  onPressed: _showVaultOptions,
                 ),
               if (_inOfflineCopies)
                 ValueListenableBuilder<bool>(

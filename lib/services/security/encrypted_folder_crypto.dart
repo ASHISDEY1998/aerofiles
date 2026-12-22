@@ -85,6 +85,51 @@ class EncryptedFolderCrypto {
     return const JsonEncoder.withIndent('  ').convert(json);
   }
 
+  /// Adds (or replaces) a decoy password. Entering it later opens a *separate*, empty space in the
+  /// same folder — the real files stay invisible and unmentioned, like the Safe Vault's hidden mode.
+  /// The decoy has its own random key wrapped by [decoyPassword]; it never exposes the real key.
+  static Future<String> setDecoyPassword(String keyfileJson, String decoyPassword) async {
+    final json = _parse(keyfileJson) ?? <String, dynamic>{'version': _keyfileVersion, 'app': 'aerofiles-encrypted-folder'};
+    final decoyKey = randomBytes(32);
+    final salt = randomBytes(16);
+    final pk = await _passwordKey(decoyPassword, salt);
+    json['decoy'] = <String, dynamic>{
+      'salt': base64Encode(salt),
+      'pwd': sealBytes(pk, decoyKey),
+      'check': sealBytes(decoyKey, _canary),
+    };
+    return const JsonEncoder.withIndent('  ').convert(json);
+  }
+
+  /// True if a decoy password has been configured for this folder.
+  static bool hasDecoy(String keyfileJson) => _parse(keyfileJson)?['decoy'] is Map<String, dynamic>;
+
+  /// Opens the folder with [password], trying the real password first and then the decoy. Returns the
+  /// keys and whether the decoy was the match (so the caller can show an empty, separate space). Null
+  /// if neither matches.
+  static Future<({EncryptedFolderKeys keys, bool isDecoy})?> unlockAny(String keyfileJson, String password) async {
+    final real = await unlockWithPassword(keyfileJson, password);
+    if (real != null) return (keys: real, isDecoy: false);
+    final json = _parse(keyfileJson);
+    final decoy = json?['decoy'];
+    if (decoy is Map<String, dynamic>) {
+      final salt = _bytes(decoy['salt']);
+      final wrapped = decoy['pwd'];
+      if (salt != null && wrapped is String) {
+        final pk = await _passwordKey(password, salt);
+        final dk = openSealed(pk, wrapped);
+        final check = decoy['check'];
+        if (dk != null && check is String) {
+          final opened = openSealed(dk, check);
+          if (opened != null && _sameBytes(opened, _canary)) {
+            return (keys: EncryptedFolderKeys._(dk), isDecoy: true);
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   /// True if [name] is the folder's own marker file, which must stay hidden from the user.
   static bool isKeyfile(String name) => name == keyfileName;
 

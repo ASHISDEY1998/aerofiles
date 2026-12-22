@@ -148,4 +148,32 @@ void main() {
     expect(EncryptedFolderCrypto.isKeyfile('video.mp4'), isFalse);
     expect(utf8.encode(EncryptedFolderCrypto.keyfileName), isNotEmpty);
   });
+
+  group('decoy password', () {
+    test('real and decoy passwords open different keys; decoy is flagged', () async {
+      final folder = await EncryptedFolderCrypto.create('real-pass');
+      expect(EncryptedFolderCrypto.hasDecoy(folder.keyfileJson), isFalse);
+
+      final json = await EncryptedFolderCrypto.setDecoyPassword(folder.keyfileJson, 'decoy-pass');
+      expect(EncryptedFolderCrypto.hasDecoy(json), isTrue);
+
+      final real = await EncryptedFolderCrypto.unlockAny(json, 'real-pass');
+      final decoy = await EncryptedFolderCrypto.unlockAny(json, 'decoy-pass');
+      expect(real, isNotNull);
+      expect(decoy, isNotNull);
+      expect(real!.isDecoy, isFalse);
+      expect(decoy!.isDecoy, isTrue);
+
+      // The two keys are different: a name written by the real key is foreign to the decoy key.
+      final stored = EncryptedFolderCrypto.encryptName('secret.txt', real.keys);
+      expect(EncryptedFolderCrypto.decryptName(stored, decoy.keys), isNull);
+      expect(EncryptedFolderCrypto.decryptName(stored, real.keys), 'secret.txt');
+    });
+
+    test('a wrong password opens neither', () async {
+      final folder = await EncryptedFolderCrypto.create('real-pass');
+      final json = await EncryptedFolderCrypto.setDecoyPassword(folder.keyfileJson, 'decoy-pass');
+      expect(await EncryptedFolderCrypto.unlockAny(json, 'nope'), isNull);
+    });
+  });
 }
