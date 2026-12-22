@@ -73,11 +73,17 @@ class BiometricService {
     }
   }
 
-  /// Prompts user to authenticate using Fingerprint, Face ID, or Device PIN.
-  /// Coalesces concurrent calls so Android BiometricPrompt never throws auth_in_progress.
-  Future<bool> authenticate({String reason = 'Authenticate to access AeroFiles'}) {
+  /// Prompts the user to authenticate with Fingerprint, Face, or device PIN.
+  ///
+  /// If a previous prompt is still pending — e.g. the user dismissed the system sheet without it
+  /// resolving — it is stopped first so a fresh prompt appears. Without this, a cancelled prompt
+  /// left the request pending and tapping "Use Fingerprint" again did nothing.
+  Future<bool> authenticate({String reason = 'Authenticate to access AeroFiles'}) async {
     if (_inFlightAuth != null) {
-      return _inFlightAuth!;
+      try {
+        await _auth.stopAuthentication();
+      } catch (_) {}
+      _inFlightAuth = null;
     }
     final future = _performAuthenticate(reason);
     _inFlightAuth = future;
@@ -89,20 +95,32 @@ class BiometricService {
     return future;
   }
 
-  Future<bool> _performAuthenticate(String reason) async {
-    try {
-      final authenticated = await _auth.authenticate(
+  Future<bool> _authOnce(String reason) => _auth.authenticate(
         localizedReason: reason,
         biometricOnly: false,
         persistAcrossBackgrounding: true,
       );
 
+  Future<bool> _performAuthenticate(String reason) async {
+    try {
+      final authenticated = await _authOnce(reason);
       if (authenticated) {
         isAppLocked.value = false;
         LogService.instance.info('BIOMETRIC', 'Authentication successful, app unlocked');
       }
       return authenticated;
     } on PlatformException catch (e) {
+      // A lingering prompt can report auth_in_progress — stop it and try once more.
+      if (e.code == 'auth_in_progress') {
+        try {
+          await _auth.stopAuthentication();
+          final retry = await _authOnce(reason);
+          if (retry) isAppLocked.value = false;
+          return retry;
+        } catch (_) {
+          return false;
+        }
+      }
       LogService.instance.error('BIOMETRIC', 'Authentication failed with error: $e');
       return false;
     }
