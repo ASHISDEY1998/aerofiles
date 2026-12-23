@@ -436,8 +436,45 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
 
                   const SizedBox(height: 22),
 
-                  // Section 2: File Management & Trash
-                  _buildSectionHeader('FILE MANAGEMENT & TRASH', isDark),
+                  // Software Updates
+                  _buildSectionHeader('SOFTWARE UPDATES', isDark),
+                  _buildGroupCard(
+                    isDark: isDark,
+                    children: [
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.arrow_clockwise_circle_fill, AppleColors.systemBlue),
+                        title: 'Check for Updates',
+                        subtitle: _settings.betaEnrolled
+                            ? 'Beta Program enabled — checks Beta & Stable builds'
+                            : 'Check for latest Stable release',
+                        trailing: _isCheckingUpdate
+                            ? const CupertinoActivityIndicator(radius: 8)
+                            : const Icon(CupertinoIcons.chevron_right, size: 14, color: AppleColors.textTertiary),
+                        onTap: _isCheckingUpdate ? null : _handleCheckUpdate,
+                        isDark: isDark,
+                      ),
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.lab_flask_solid, AppleColors.systemOrange),
+                        title: 'Beta Program (Dev Builds)',
+                        subtitle: _settings.betaEnrolled
+                            ? 'Enrolled — receives dev beta updates'
+                            : 'Off — Stable releases only',
+                        trailing: CupertinoSwitch(
+                          value: _settings.betaEnrolled,
+                          activeTrackColor: AppleColors.systemOrange,
+                          onChanged: _handleToggleBeta,
+                        ),
+                        onTap: () => _handleToggleBeta(!_settings.betaEnrolled),
+                        showDivider: false,
+                        isDark: isDark,
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 22),
+
+                  // Section: Files & Trash
+                  _buildSectionHeader('FILES & TRASH', isDark),
                   _buildGroupCard(
                     isDark: isDark,
                     children: [
@@ -469,22 +506,6 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                           activeTrackColor: AppleColors.systemBlue,
                           onChanged: (val) => _settings.setShowHiddenFiles(val),
                         ),
-                        isDark: isDark,
-                      ),
-                      _buildRowItem(
-                        icon: _buildSquircleIcon(CupertinoIcons.battery_full, AppleColors.systemGreen),
-                        title: 'Background Transfers',
-                        subtitle: _batteryUnrestricted
-                            ? 'Allowed. If transfers still stop, tap and set Battery to No restrictions'
-                            : 'Tap to allow, so the phone does not stop transfers',
-                        trailing: Icon(
-                          _batteryUnrestricted
-                              ? CupertinoIcons.checkmark_circle_fill
-                              : CupertinoIcons.exclamationmark_circle_fill,
-                          size: 20,
-                          color: _batteryUnrestricted ? AppleColors.systemGreen : AppleColors.systemOrange,
-                        ),
-                        onTap: _handleBatteryTap,
                         showDivider: false,
                         isDark: isDark,
                       ),
@@ -573,6 +594,22 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                           activeTrackColor: AppleColors.systemBlue,
                           onChanged: (val) => _settings.setVerifyCopies(val),
                         ),
+                        isDark: isDark,
+                      ),
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.battery_full, AppleColors.systemGreen),
+                        title: 'Background Transfers',
+                        subtitle: _batteryUnrestricted
+                            ? 'Allowed. If transfers still stop, tap and set Battery to No restrictions'
+                            : 'Tap to allow, so the phone does not stop transfers',
+                        trailing: Icon(
+                          _batteryUnrestricted
+                              ? CupertinoIcons.checkmark_circle_fill
+                              : CupertinoIcons.exclamationmark_circle_fill,
+                          size: 20,
+                          color: _batteryUnrestricted ? AppleColors.systemGreen : AppleColors.systemOrange,
+                        ),
+                        onTap: _handleBatteryTap,
                         isDark: isDark,
                       ),
                       _buildRowItem(
@@ -974,32 +1011,6 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                   _buildGroupCard(
                     isDark: isDark,
                     children: [
-                      _buildRowItem(
-                        icon: _buildSquircleIcon(CupertinoIcons.arrow_clockwise_circle_fill, AppleColors.systemBlue),
-                        title: 'Check for Updates',
-                        subtitle: _settings.betaEnrolled
-                            ? 'Beta Program enabled — checks Beta & Stable builds'
-                            : 'Check for latest Stable release',
-                        trailing: _isCheckingUpdate
-                            ? const CupertinoActivityIndicator(radius: 8)
-                            : const Icon(CupertinoIcons.chevron_right, size: 14, color: AppleColors.textTertiary),
-                        onTap: _isCheckingUpdate ? null : _handleCheckUpdate,
-                        isDark: isDark,
-                      ),
-                      _buildRowItem(
-                        icon: _buildSquircleIcon(CupertinoIcons.lab_flask_solid, AppleColors.systemOrange),
-                        title: 'Beta Program (Dev Builds)',
-                        subtitle: _settings.betaEnrolled
-                            ? 'Enrolled — receives dev beta updates'
-                            : 'Off — Stable releases only',
-                        trailing: CupertinoSwitch(
-                          value: _settings.betaEnrolled,
-                          activeTrackColor: AppleColors.systemOrange,
-                          onChanged: _handleToggleBeta,
-                        ),
-                        onTap: () => _handleToggleBeta(!_settings.betaEnrolled),
-                        isDark: isDark,
-                      ),
                       _buildRowItem(
                         icon: _buildSquircleIcon(CupertinoIcons.doc_plaintext, AppleColors.catSystem),
                         title: 'License Agreement (EULA)',
