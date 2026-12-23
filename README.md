@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-arm64-v8a.apk">
-    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v2.16.0_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v3.0.0_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
   </a>
 </p>
 
@@ -27,7 +27,7 @@
 
 ---
 
-## 📲 Direct Downloads (v2.16.0 / Build 112)
+## 📲 Direct Downloads (v3.0.0 / Build 116)
 
 Download the official release for your device:
 
@@ -70,6 +70,14 @@ Download the official release for your device:
 </p>
 
 ---
+
+## 🆕 What's New in v3.0.0
+
+* **Refreshed, modern interface:** files animate in as folders load, lists pull down to refresh, and loading shows a skeleton placeholder instead of a bare spinner — all with built-in motion, so the app size is unchanged. Everything honours the system **Reduce Motion** setting.
+* **Swipe gestures:** swipe a file row right to **Share**, left to **Delete**.
+* **Vibration & Sound controls:** new **Feedback** settings let you turn haptics and the soft tap sound on or off, app-wide.
+* **Reorganised Settings:** a dedicated **Software Updates** section near the top, Background Transfers grouped under Network, and tidier section names.
+* **Fixes:** the video player's zoom indicator no longer gets stuck on screen.
 
 ## 🆕 What's New in v2.16.0
 
