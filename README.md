@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-arm64-v8a.apk">
-    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v2.15.2_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v2.16.0_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
   </a>
 </p>
 
@@ -27,7 +27,7 @@
 
 ---
 
-## 📲 Direct Downloads (v2.15.2 / Build 101)
+## 📲 Direct Downloads (v2.16.0 / Build 112)
 
 Download the official release for your device:
 
@@ -70,6 +70,13 @@ Download the official release for your device:
 </p>
 
 ---
+
+## 🆕 What's New in v2.16.0
+
+* **Encrypted Remote Folder:** turn any folder on a network drive (SMB/SFTP/WebDAV/USB on a server) into an encrypted folder. Files are encrypted on your phone *before* they're uploaded, so the server only ever stores scrambled file names and contents — anyone opening the drive elsewhere sees nothing readable.
+* **Per-folder password + recovery code**, like the Safe Vault. Unlock with your **fingerprint** (password is the fallback), set a **decoy password** that opens an empty view, and the folder **re-locks when you leave** it.
+* **Encrypt files already on the drive** in place — no reformatting needed.
+* **Verify copies:** optional size check after a transfer confirms the server copy arrived complete.
 
 ## 🆕 What's New in v2.15.0
 
