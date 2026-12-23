@@ -953,11 +953,17 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       });
     }
 
-    if (mode == _PlayerGestureMode.pinchZoom) {
+    // The zoom HUD is shown the moment two fingers touch down. If the gesture
+    // ends in any other mode (e.g. a finger was lifted into a pan/seek, or no
+    // real pinch happened), always arm its auto-hide so it can never get stuck.
+    if (_showZoomHud) {
       _zoomHudTimer?.cancel();
       _zoomHudTimer = Timer(const Duration(milliseconds: 1500), () {
         if (mounted) setState(() => _showZoomHud = false);
       });
+    }
+
+    if (mode == _PlayerGestureMode.pinchZoom) {
       _startHideTimer();
       return true;
     } else if (mode == _PlayerGestureMode.panZoomed) {
