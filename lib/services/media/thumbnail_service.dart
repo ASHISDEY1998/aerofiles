@@ -26,26 +26,32 @@ class ThumbnailService {
       _getThumbnail('img::$maxDim::$path', 'getImageThumbnail', filePath: path, extraArgs: {'maxDim': maxDim});
 
   Future<Uint8List?> _getThumbnail(String key, String method, {String? filePath, Map<String, dynamic>? extraArgs}) async {
-    // Nothing to decode for a local file that isn't there. Also avoids a
-    // dangling native call (and its timeout timer) for the fake paths widget
-    // tests use. Remote thumbnails pass a URL, which we leave to the channel.
+    var cacheKey = key;
     final localPath = filePath;
-    if (localPath != null && localPath.startsWith('/') && !File(localPath).existsSync()) {
-      return null;
+    if (localPath != null && localPath.startsWith('/')) {
+      final stat = FileStat.statSync(localPath);
+      // Nothing to decode for a local file that isn't there. Also avoids a
+      // dangling native call (and its timeout timer) for the fake paths widget
+      // tests use.
+      if (stat.type == FileSystemEntityType.notFound) return null;
+      // Fold the modified-time into the cache key so a file replaced at the same
+      // path (e.g. a new download reusing a name) gets a fresh thumbnail instead
+      // of the previous file's cached one.
+      cacheKey = '$key::${stat.modified.millisecondsSinceEpoch}';
     }
 
     // 1. Fast L1 In-Memory Cache Hit
-    if (_l1Cache.containsKey(key)) {
-      return _l1Cache[key];
+    if (_l1Cache.containsKey(cacheKey)) {
+      return _l1Cache[cacheKey];
     }
 
     // 2. Request Deduplication: Reuse ongoing fetch if already in flight
-    if (_inFlight.containsKey(key)) {
-      return _inFlight[key]!;
+    if (_inFlight.containsKey(cacheKey)) {
+      return _inFlight[cacheKey]!;
     }
 
-    final future = _fetchThumbnail(key, method, filePath ?? key, extraArgs);
-    _inFlight[key] = future;
+    final future = _fetchThumbnail(cacheKey, method, filePath ?? key, extraArgs);
+    _inFlight[cacheKey] = future;
     return future;
   }
 
@@ -83,11 +89,11 @@ class ThumbnailService {
 
   /// Evicts a specific path from in-memory cache so a fresh thumbnail is generated
   void evict(String path) {
-    for (final key in [path, 'img::$path']) {
-      _l1Cache.remove(key);
-      _l1Keys.remove(key);
-      _inFlight.remove(key);
-    }
+    // Keys embed the path plus a size prefix and/or a modified-time suffix, so
+    // clear every entry that mentions this path rather than one exact key.
+    _l1Keys.removeWhere((k) => k.contains(path));
+    _l1Cache.removeWhere((k, _) => k.contains(path));
+    _inFlight.removeWhere((k, _) => k.contains(path));
   }
 
   /// Clears both in-memory L1 and persistent L2 disk cache.

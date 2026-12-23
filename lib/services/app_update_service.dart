@@ -392,6 +392,11 @@ class AppUpdateService {
 
   /// Null if [file] is the APK the release lists, otherwise what is wrong with it.
   static Future<String?> checkDownload(File file, AppUpdateInfo info) async {
+    // Refuse to hand an unverifiable file to the installer: we need at least an
+    // expected size or a hash to check against.
+    if (info.apkSize <= 0 && info.apkSha256.isEmpty) {
+      return 'Could not verify the download. Try again.';
+    }
     final size = await file.length();
     if (info.apkSize > 0 && size != info.apkSize) {
       return 'The download is incomplete (${(size / 1048576).toStringAsFixed(1)} of '
@@ -400,6 +405,8 @@ class AppUpdateService {
     if (info.apkSha256.isNotEmpty) {
       final actual = (await sha256.bind(file.openRead()).first).toString();
       if (actual != info.apkSha256) return 'The download is damaged. Try again.';
+    } else {
+      debugPrint('Update: release asset has no SHA-256; verified by size only');
     }
     return null;
   }

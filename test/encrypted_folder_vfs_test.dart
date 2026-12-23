@@ -131,6 +131,22 @@ class FakeDrive with NetworkTransfers implements VfsProvider {
   }
 }
 
+/// A drive that accepts a write and reports success but persists one byte short,
+/// standing in for a server that drops part of an upload (disk full, flaky share).
+class TruncatingDrive extends FakeDrive {
+  TruncatingDrive(super.base);
+
+  @override
+  Future<bool> writeLocalFile(String remotePath, File localFile,
+      {void Function(int, int)? onProgress, bool Function()? isCanceled}) async {
+    final dest = File(_abs(remotePath));
+    dest.parent.createSync(recursive: true);
+    final bytes = localFile.readAsBytesSync();
+    dest.writeAsBytesSync(bytes.sublist(0, bytes.length - 1));
+    return true;
+  }
+}
+
 void main() {
   late Directory root; // the "server" storage
   late Directory work; // local scratch
@@ -231,6 +247,21 @@ void main() {
     final out = File(p.join(work.path, 'clip_out.mp4'));
     expect(await vfs.readToLocalFile('/clip.mp4', out), isTrue);
     expect(out.readAsBytesSync(), equals(plain));
+  });
+
+  test('encryptExistingFiles keeps the plaintext original if the encrypted copy lands short', () async {
+    final badDrive = TruncatingDrive(root);
+    final folder = await EncryptedFolderCrypto.create('pass2');
+    final badVfs = EncryptedFolderVfs(inner: badDrive, innerRoot: '', keys: folder.keys);
+
+    final plain = Uint8List.fromList(List.generate(5000, (i) => (i * 7) % 256));
+    File(p.join(root.path, 'important.mp4')).writeAsBytesSync(plain);
+
+    final n = await badVfs.encryptExistingFiles();
+    expect(n, 0, reason: 'a short write must not count as encrypted');
+    // The original must still be on the drive, intact — not deleted after a bad write.
+    expect(File(p.join(root.path, 'important.mp4')).existsSync(), isTrue);
+    expect(File(p.join(root.path, 'important.mp4')).readAsBytesSync(), equals(plain));
   });
 
   test('getPlaybackUri returns a decrypted temp file', () async {

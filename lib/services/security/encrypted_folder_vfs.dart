@@ -148,6 +148,18 @@ class EncryptedFolderVfs with NetworkTransfers implements VfsProvider {
     return size > _overhead ? size - _overhead : 0;
   }
 
+  /// The raw (still-encrypted) size of a file at its already-scrambled inner path,
+  /// or null if the drive can't say. Used to verify a write before deleting an original.
+  Future<int?> _rawInnerSize(String innerPath) async {
+    try {
+      return inner is NetworkTransfers
+          ? await (inner as NetworkTransfers).remoteFileSize(innerPath)
+          : (await inner.getMetadata(innerPath))?.size;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Encrypts [localFile] to a temp file, then uploads the scrambled version.
   @override
   Future<bool> writeLocalFile(
@@ -210,8 +222,17 @@ class EncryptedFolderVfs with NetworkTransfers implements VfsProvider {
         final rawInner = _joinInner(innerRoot, e.name);
         if (await _innerRead(rawInner, plain)) {
           if (await writeLocalFile('/${e.name}', plain)) {
-            await inner.delete(rawInner, moveToTrash: false);
-            done++;
+            // Before permanently deleting the plaintext original, confirm the
+            // encrypted copy actually landed at full size on the drive — the
+            // same safety check a move makes. If the drive accepted the write
+            // but did not persist it fully (disk full, a share that drops
+            // writes), keep the original instead of losing the file.
+            final expected = await plain.length() + _overhead;
+            final actual = await _rawInnerSize(_toInner('/${e.name}'));
+            if (actual == null || actual == expected) {
+              await inner.delete(rawInner, moveToTrash: false);
+              done++;
+            }
           }
         }
       } catch (_) {
