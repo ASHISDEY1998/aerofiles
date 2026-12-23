@@ -33,6 +33,8 @@ class SettingsService extends ChangeNotifier {
   bool _offlineCopies = false;
   bool _verifyCopies = true;
   bool _lockEncryptedOnExit = true;
+  bool _hapticsEnabled = true;
+  bool _soundEnabled = false;
   final List<NetworkConnection> _savedConnections = [];
 
   ThemeMode get themeMode => _themeMode;
@@ -108,6 +110,24 @@ class SettingsService extends ChangeNotifier {
     _lockEncryptedOnExit = on;
     notifyListeners();
     if (_initialized) await _prefs.setBool('enc_lock_on_exit', on);
+  }
+
+  /// Vibration (haptic) feedback on taps, selection and confirmations. Uses the OS haptic engine.
+  bool get hapticsEnabled => _hapticsEnabled;
+
+  Future<void> setHapticsEnabled(bool on) async {
+    _hapticsEnabled = on;
+    notifyListeners();
+    if (_initialized) await _prefs.setBool('haptics_enabled', on);
+  }
+
+  /// System click/alert sounds on taps and confirmations. Uses the OS sounds (no bundled audio).
+  bool get soundEnabled => _soundEnabled;
+
+  Future<void> setSoundEnabled(bool on) async {
+    _soundEnabled = on;
+    notifyListeners();
+    if (_initialized) await _prefs.setBool('sound_enabled', on);
   }
 
   /// A video's sound keeps playing with the screen off or the app in the background.
@@ -186,6 +206,8 @@ class SettingsService extends ChangeNotifier {
     _offlineCopies = _prefs.getBool('offline_copies') ?? false;
     _verifyCopies = _prefs.getBool('verify_copies') ?? true;
     _lockEncryptedOnExit = _prefs.getBool('enc_lock_on_exit') ?? true;
+    _hapticsEnabled = _prefs.getBool('haptics_enabled') ?? true;
+    _soundEnabled = _prefs.getBool('sound_enabled') ?? false;
     _offlineAutoSync = _prefs.getBool('offline_auto_sync') ?? true;
     _folderSort = _prefs.getString('folder_sort') ?? 'name';
     _folderSortAscending = _prefs.getBool('folder_sort_ascending') ?? true;

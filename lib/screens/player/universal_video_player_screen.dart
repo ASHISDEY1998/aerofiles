@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:path/path.dart' as p;
 import '../../models/vfs_node.dart';
+import '../../services/feedback_service.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/log_service.dart';
 import '../../services/media/media_player_service.dart';
@@ -565,7 +566,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
           visualDensity: VisualDensity.compact,
           icon: Icon(icon, color: Colors.white, size: 22),
           onPressed: () {
-            HapticFeedback.selectionClick();
+            AppFeedback.vibrateSelect();
             onTap();
           },
         );
@@ -604,7 +605,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
                   TextButton(
                     key: const ValueKey('ab_loop'),
                     onPressed: () {
-                      HapticFeedback.selectionClick();
+                      AppFeedback.vibrateSelect();
                       _mediaService.stepAbLoop();
                     },
                     style: TextButton.styleFrom(
@@ -1373,7 +1374,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     _resumeBannerTimer?.cancel();
     if (_savedResumeSeconds > 0) {
       _mediaService.seek(Duration(seconds: _savedResumeSeconds));
-      HapticFeedback.mediumImpact();
+      AppFeedback.vibrateMedium();
     }
     setState(() => _showResumeBanner = false);
   }
@@ -1402,7 +1403,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       _zoomHudTimer = Timer(const Duration(milliseconds: 1200), () {
         if (mounted) setState(() => _showZoomHud = false);
       });
-      HapticFeedback.mediumImpact();
+      AppFeedback.vibrateMedium();
       return;
     }
 
@@ -1410,7 +1411,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       // Seek Backward 10s
       final target = currentPos - const Duration(seconds: 10);
       _mediaService.seek(target < Duration.zero ? Duration.zero : target);
-      HapticFeedback.lightImpact();
+      AppFeedback.vibrateLight();
 
       _seekRippleTimer?.cancel();
       setState(() {
@@ -1424,7 +1425,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
       // Seek Forward 10s
       final target = currentPos + const Duration(seconds: 10);
       _mediaService.seek(totalDuration.inSeconds > 0 && target > totalDuration ? totalDuration : target);
-      HapticFeedback.lightImpact();
+      AppFeedback.vibrateLight();
 
       _seekRippleTimer?.cancel();
       setState(() {
@@ -1437,7 +1438,7 @@ class _UniversalVideoPlayerScreenState extends State<UniversalVideoPlayerScreen>
     } else {
       // Center Double-Tap: Play/Pause Toggle
       _mediaService.playOrPause();
-      HapticFeedback.mediumImpact();
+      AppFeedback.vibrateMedium();
     }
   }
 

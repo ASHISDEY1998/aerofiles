@@ -9,6 +9,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../services/app_update_service.dart';
 import '../../services/background_transfer_service.dart';
+import '../../services/feedback_service.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/log_service.dart';
 import '../../services/offline_service.dart';
@@ -391,6 +392,44 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                             ),
                           ],
                         ),
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 22),
+
+                  _buildSectionHeader('FEEDBACK', isDark),
+                  _buildGroupCard(
+                    isDark: isDark,
+                    children: [
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.hand_draw_fill, AppleColors.systemPink),
+                        title: 'Vibration',
+                        subtitle: 'Haptic feedback on taps, selection and confirmations',
+                        trailing: CupertinoSwitch(
+                          value: _settings.hapticsEnabled,
+                          activeTrackColor: AppleColors.systemBlue,
+                          onChanged: (val) {
+                            _settings.setHapticsEnabled(val);
+                            if (val) AppFeedback.select();
+                          },
+                        ),
+                        isDark: isDark,
+                      ),
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.speaker_2_fill, AppleColors.systemTeal),
+                        title: 'Sound',
+                        subtitle: 'Soft system click on taps and confirmations',
+                        trailing: CupertinoSwitch(
+                          value: _settings.soundEnabled,
+                          activeTrackColor: AppleColors.systemBlue,
+                          onChanged: (val) {
+                            _settings.setSoundEnabled(val);
+                            if (val) AppFeedback.tap();
+                          },
+                        ),
+                        showDivider: false,
+                        isDark: isDark,
                       ),
                     ],
                   ),

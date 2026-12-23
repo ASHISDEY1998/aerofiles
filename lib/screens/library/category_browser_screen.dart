@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import '../../models/vfs_node.dart';
+import '../../services/feedback_service.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/library_files.dart';
 import '../../services/media/thumbnail_service.dart';
@@ -501,7 +502,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
   }
 
   Future<void> _handleNodeLongPress(VfsNode node) async {
-    HapticFeedback.mediumImpact();
+    AppFeedback.vibrateMedium();
     if ((node.isImage || node.isVideo) && !node.isRemote) {
       final isSelected = _selectedPaths.contains(node.path);
       final action = await MediaQuickPreviewModal.show(

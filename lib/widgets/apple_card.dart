@@ -2,6 +2,7 @@ import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import '../theme/apple_theme.dart';
+import 'motion.dart';
 
 class AppleCard extends StatelessWidget {
   final Widget child;
@@ -59,10 +60,11 @@ class AppleCard extends StatelessWidget {
     }
 
     if (onTap != null || onLongPress != null) {
-      return CupertinoButton(
-        padding: EdgeInsets.zero,
-        pressedOpacity: 0.75,
-        onPressed: onTap,
+      return Pressable(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        pressedScale: 0.97,
+        borderRadius: BorderRadius.circular(borderRadius),
         child: content,
       );
     }

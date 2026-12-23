@@ -20,10 +20,13 @@ import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/remote_files.dart';
 import '../../services/vfs/vfs_provider.dart';
+import '../../services/feedback_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/breadcrumb_bar.dart';
 import '../../widgets/file_tile.dart';
+import '../../widgets/motion.dart';
+import '../../widgets/skeleton_list.dart';
 import '../../widgets/media_quick_preview_modal.dart';
 import '../common/archive_unpack_dialog.dart';
 import '../common/destination_picker_screen.dart';
@@ -111,6 +114,8 @@ class DirectoryBrowserScreen extends StatefulWidget {
 class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   late String _currentPath;
   List<VfsNode> _items = [];
+  // When the current list's items were set — drives the staggered entrance animation.
+  DateTime _listEpoch = DateTime.now();
   bool _isLoading = true;
   // True while the current folder is an encrypted one waiting to be unlocked.
   bool _lockedHere = false;
@@ -224,6 +229,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
         setState(() {
           _lockedHere = false;
           _items = list;
+          _listEpoch = DateTime.now();
           if (_selectedPaths.isNotEmpty) {
             _selectedPaths.retainAll({for (final e in list) e.path});
             if (_selectedPaths.isEmpty) _isSelectionMode = false;
@@ -568,6 +574,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   void _toggleSelection(VfsNode node) {
+    AppFeedback.select();
     setState(() {
       if (_selectedPaths.contains(node.path)) {
         _selectedPaths.remove(node.path);
@@ -831,7 +838,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
   }
 
   Future<void> _handleNodeLongPress(VfsNode node) async {
-    HapticFeedback.mediumImpact();
+    AppFeedback.select();
     if (node.isImage || node.isVideo) {
       final isSelected = _selectedPaths.contains(node.path);
       final action = await MediaQuickPreviewModal.show(
@@ -1471,6 +1478,51 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     );
   }
 
+  /// Wraps a list row with swipe actions: swipe right to Share, swipe left to Delete. The actions
+  /// run through the existing flows (share sheet, delete confirmation) and reload the list, so the
+  /// row always snaps back rather than vanishing out of sync.
+  Widget _swipeable({
+    required VfsNode node,
+    required bool enabled,
+    required bool isDark,
+    required Widget child,
+  }) {
+    if (!enabled) return child;
+    return Dismissible(
+      key: ValueKey('sw_${node.path}'),
+      background: _swipeBg(Alignment.centerLeft, AppleColors.systemTeal, CupertinoIcons.share, 'Share'),
+      secondaryBackground: _swipeBg(Alignment.centerRight, AppleColors.systemRed, CupertinoIcons.trash_fill, 'Delete'),
+      confirmDismiss: (dir) async {
+        if (dir == DismissDirection.startToEnd) {
+          AppFeedback.tap();
+          await FileOperationService.instance.shareItems(context, [node], vfs: widget.vfs);
+        } else {
+          AppFeedback.impact();
+          final moveToTrash = await askHowToDelete(context, [node], isNetwork: _isNetwork);
+          if (moveToTrash != null && mounted) await _executeBatchDelete([node], moveToTrash: moveToTrash);
+        }
+        return false;
+      },
+      child: child,
+    );
+  }
+
+  Widget _swipeBg(Alignment align, Color color, IconData icon, String label) {
+    return Container(
+      color: color.withValues(alpha: 0.16),
+      alignment: align,
+      padding: const EdgeInsets.symmetric(horizontal: 22),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: color, size: 22),
+          const SizedBox(width: 8),
+          Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w600, fontSize: 14)),
+        ],
+      ),
+    );
+  }
+
   Future<void> _promptRename(VfsNode node) async {
     if (_isReadOnly) {
       _showReadOnlyAlert();
@@ -1745,7 +1797,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                     ),
                   )
                 : _isLoading
-                ? const Center(child: CupertinoActivityIndicator())
+                ? const SkeletonList()
                 : _errorMessage != null
                     ? Center(
                         child: Padding(
@@ -1882,9 +1934,13 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                               ],
                             ),
                           )
-                        : _isGrid
+                        : RefreshIndicator.adaptive(
+                            color: AppleColors.systemBlue,
+                            onRefresh: () => _loadDirectory(quiet: true),
+                            child: _isGrid
                             ? GridView.builder(
                                 padding: const EdgeInsets.all(16),
+                                physics: const AlwaysScrollableScrollPhysics(),
                                 gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                                   maxCrossAxisExtent: 130,
                                   childAspectRatio: 0.82,
@@ -1896,34 +1952,51 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
                               final node = displayedItems[index];
                               final isSelected = _selectedPaths.contains(node.path);
 
-                                return FileTile(
-                                  node: node,
-                                  isGrid: true,
-                                  isSelectable: _isSelectionMode,
-                                  isSelected: isSelected,
-                                  vfs: widget.vfs,
-                                  onTap: () => _handleNodeTap(node),
-                                  onLongPress: () => _handleNodeLongPress(node),
+                                return AnimatedEntrance(
+                                  key: ValueKey('ent_${node.path}'),
+                                  index: index,
+                                  epoch: _listEpoch,
+                                  child: FileTile(
+                                    node: node,
+                                    isGrid: true,
+                                    isSelectable: _isSelectionMode,
+                                    isSelected: isSelected,
+                                    vfs: widget.vfs,
+                                    onTap: () => _handleNodeTap(node),
+                                    onLongPress: () => _handleNodeLongPress(node),
+                                  ),
                                 );
                               },
                             )
                           : ListView.builder(
+                              physics: const AlwaysScrollableScrollPhysics(),
                               itemCount: displayedItems.length,
                               itemBuilder: (context, index) {
                                 final node = displayedItems[index];
                                 final isSelected = _selectedPaths.contains(node.path);
 
-                                return FileTile(
-                                  node: node,
-                                  isGrid: false,
-                                  isSelectable: _isSelectionMode,
-                                  isSelected: isSelected,
-                                  vfs: widget.vfs,
-                                  onTap: () => _handleNodeTap(node),
-                                  onLongPress: () => _handleNodeLongPress(node),
-                                  onMenuPressed: () => _showNodeOptions(node),
+                                return AnimatedEntrance(
+                                  key: ValueKey('ent_${node.path}'),
+                                  index: index,
+                                  epoch: _listEpoch,
+                                  child: _swipeable(
+                                    node: node,
+                                    enabled: !_isSelectionMode && !_isReadOnly,
+                                    isDark: isDark,
+                                    child: FileTile(
+                                      node: node,
+                                      isGrid: false,
+                                      isSelectable: _isSelectionMode,
+                                      isSelected: isSelected,
+                                      vfs: widget.vfs,
+                                      onTap: () => _handleNodeTap(node),
+                                      onLongPress: () => _handleNodeLongPress(node),
+                                      onMenuPressed: () => _showNodeOptions(node),
+                                    ),
+                                  ),
                                 );
                             },
+                          ),
                           ),
           ),
 

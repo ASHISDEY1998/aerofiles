@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 import '../../models/vfs_node.dart';
+import '../../services/feedback_service.dart';
 import '../../services/log_service.dart';
 import '../../services/security/safe_vault_service.dart';
 import '../../services/security/vault_item_vfs.dart';
@@ -79,7 +80,7 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
   }
 
   Future<void> _lockVault() async {
-    HapticFeedback.mediumImpact();
+    AppFeedback.vibrateMedium();
     _vaultService.lock();
     if (mounted) {
       Navigator.of(context).pop();
@@ -175,7 +176,7 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
   }
 
   void _toggleSelection(String id) {
-    HapticFeedback.selectionClick();
+    AppFeedback.vibrateSelect();
     setState(() {
       if (_selectedIds.contains(id)) {
         _selectedIds.remove(id);
@@ -189,7 +190,7 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
   }
 
   void _selectAll() {
-    HapticFeedback.selectionClick();
+    AppFeedback.vibrateSelect();
     setState(() {
       if (_selectedIds.length == _vaultService.items.length) {
         _selectedIds.clear();
@@ -646,7 +647,7 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
                   _isSelectionMode = true;
                   _selectedIds.add(item.id);
                 });
-                HapticFeedback.heavyImpact();
+                AppFeedback.vibrateHeavy();
               } else {
                 _showItemOptions(item);
               }

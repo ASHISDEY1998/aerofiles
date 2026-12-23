@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../services/security/safe_vault_service.dart';
+import '../../services/feedback_service.dart';
 import '../../theme/apple_theme.dart';
 import 'vault_recovery_dialogs.dart';
 
@@ -125,7 +126,7 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
   Future<void> _tryBiometricUnlock() async {
     final success = await _vaultService.authenticateBiometrics();
     if (success && mounted) {
-      HapticFeedback.mediumImpact();
+      AppFeedback.vibrateMedium();
       Navigator.of(context).pop(_PinResult.done);
     }
   }
@@ -141,7 +142,7 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
 
   void _onDigitPressed(String digit) {
     if (_currentInput.length >= _digits) return;
-    HapticFeedback.lightImpact();
+    AppFeedback.vibrateLight();
     setState(() {
       _currentInput += digit;
       _errorMessage = null;
@@ -154,7 +155,7 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
 
   void _onDeletePressed() {
     if (_currentInput.isEmpty) return;
-    HapticFeedback.selectionClick();
+    AppFeedback.vibrateSelect();
     setState(() {
       _currentInput = _currentInput.substring(0, _currentInput.length - 1);
       _errorMessage = null;
@@ -162,7 +163,7 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
   }
 
   void _shakeAndReset({String? error}) {
-    HapticFeedback.heavyImpact();
+    AppFeedback.vibrateHeavy();
     _shakeController.forward(from: 0.0);
     setState(() {
       _currentInput = '';
@@ -182,7 +183,7 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
       final ok = await _vaultService.verifyPin(pin);
       if (!mounted) return;
       if (ok) {
-        HapticFeedback.mediumImpact();
+        AppFeedback.vibrateMedium();
         Navigator.of(context).pop(_PinResult.done);
       } else {
         _shakeAndReset(error: _pinError('Incorrect Vault PIN'));
@@ -198,7 +199,7 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
         if (pin == _stagedNewPin) {
           final ok = await _vaultService.setVaultPin(pin);
           if (ok && mounted) {
-            HapticFeedback.mediumImpact();
+            AppFeedback.vibrateMedium();
             Navigator.of(context).pop(_PinResult.done);
           } else {
             _shakeAndReset(error: 'Failed to save PIN. Try again.');
@@ -226,7 +227,7 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
         });
       } else if (await _vaultService.setDecoyPin(pin)) {
         if (!mounted) return;
-        HapticFeedback.mediumImpact();
+        AppFeedback.vibrateMedium();
         Navigator.of(context).pop(_PinResult.done);
       } else {
         _shakeAndReset(error: 'Use a PIN different from your Vault PIN');
@@ -257,7 +258,7 @@ class _VaultPinDialogState extends State<VaultPinDialog> with SingleTickerProvid
         if (pin == _stagedNewPin) {
           final ok = await _vaultService.setVaultPin(pin);
           if (ok && mounted) {
-            HapticFeedback.mediumImpact();
+            AppFeedback.vibrateMedium();
             Navigator.of(context).pop(_PinResult.done);
           } else {
             _shakeAndReset(error: 'Failed to update PIN');

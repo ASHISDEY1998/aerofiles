@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/storage_info.dart';
+import '../../services/feedback_service.dart';
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/recycle_bin_service.dart';
@@ -85,7 +86,7 @@ class _WhatsAppSentScreenState extends State<WhatsAppSentScreen> {
 
   Future<void> _preview(VfsNode node) async {
     if (_busy) return;
-    HapticFeedback.mediumImpact();
+    AppFeedback.vibrateMedium();
     if (!node.isImage && !node.isVideo) {
       await _open(node);
       return;

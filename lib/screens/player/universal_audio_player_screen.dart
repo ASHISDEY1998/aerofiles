@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../../models/vfs_node.dart';
+import '../../services/feedback_service.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/log_service.dart';
 import '../../services/media/media_player_service.dart';
@@ -188,13 +189,13 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
   }
 
   void _togglePlayPause() {
-    HapticFeedback.lightImpact();
+    AppFeedback.vibrateLight();
     _mediaService.playOrPause();
   }
 
   void _playNext() {
     if (_playlist.isEmpty) return;
-    HapticFeedback.selectionClick();
+    AppFeedback.vibrateSelect();
 
     int nextIndex;
     if (_isShuffle && _playlist.length > 1) {
@@ -218,7 +219,7 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
 
   void _playPrevious() {
     if (_playlist.isEmpty) return;
-    HapticFeedback.selectionClick();
+    AppFeedback.vibrateSelect();
 
     // If more than 3 seconds into song, restart track
     if (_position.inSeconds > 3) {
@@ -232,12 +233,12 @@ class _UniversalAudioPlayerScreenState extends State<UniversalAudioPlayerScreen>
   }
 
   void _toggleShuffle() {
-    HapticFeedback.lightImpact();
+    AppFeedback.vibrateLight();
     setState(() => _isShuffle = !_isShuffle);
   }
 
   void _cycleRepeatMode() {
-    HapticFeedback.lightImpact();
+    AppFeedback.vibrateLight();
     setState(() {
       _repeatMode = (_repeatMode + 1) % 3; // 0 = off, 1 = all, 2 = one
     });
