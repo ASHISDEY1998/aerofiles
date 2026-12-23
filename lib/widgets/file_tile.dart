@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +5,7 @@ import '../models/vfs_node.dart';
 import '../services/media/thumbnail_service.dart';
 import '../services/vfs/vfs_provider.dart';
 import '../theme/apple_theme.dart';
+import 'local_image_thumb.dart';
 
 class FileTile extends StatelessWidget {
   final VfsNode node;
@@ -65,17 +65,15 @@ class FileTile extends StatelessWidget {
           },
         );
       } else if (!node.path.startsWith('http')) {
-        final file = File(node.path);
         return ClipRRect(
           borderRadius: BorderRadius.circular(isGridMode ? 10 : 6),
-          child: Image.file(
-            file,
+          child: LocalImageThumb(
+            path: node.path,
             width: isGridMode ? double.infinity : size,
             height: isGridMode ? double.infinity : size,
-            fit: BoxFit.cover,
             cacheWidth: 240,
             cacheHeight: 240,
-            errorBuilder: (_, _, _) => _fallbackIcon(size, isDark),
+            fallback: _fallbackIcon(size, isDark),
           ),
         );
       }

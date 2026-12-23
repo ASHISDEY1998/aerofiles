@@ -718,8 +718,8 @@ void main() {
       expect(find.text('clip.mp4'), findsOneWidget);
       expect(find.text('SubFolder'), findsOneWidget);
 
-      // Drain ThumbnailService's 4-second timeout timer created by clip.mp4's FileTile
-      await tester.pump(const Duration(seconds: 5));
+      // Drain ThumbnailService's 8-second timeout timer created by clip.mp4's FileTile
+      await tester.pump(const Duration(seconds: 9));
     });
   });
 

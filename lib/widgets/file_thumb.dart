@@ -1,11 +1,10 @@
-import 'dart:io';
-
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../models/vfs_node.dart';
 import '../services/media/thumbnail_service.dart';
 import '../theme/apple_theme.dart';
+import 'local_image_thumb.dart';
 
 /// A small picture of the file: the photo itself, a video frame, or an icon.
 class FileThumb extends StatelessWidget {
@@ -21,11 +20,10 @@ class FileThumb extends StatelessWidget {
     Widget icon(IconData data) => Icon(data, size: 24, color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight);
     Widget child;
     if (node.isImage) {
-      child = Image.file(
-        File(node.path),
-        fit: BoxFit.cover,
+      child = LocalImageThumb(
+        path: node.path,
         cacheWidth: (size * dpr).round(),
-        errorBuilder: (_, _, _) => icon(CupertinoIcons.photo),
+        fallback: icon(CupertinoIcons.photo),
       );
     } else if (node.isVideo) {
       child = FutureBuilder(

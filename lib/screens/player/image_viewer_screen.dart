@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
 import '../../services/image_tools_service.dart';
 import '../../services/log_service.dart';
+import '../../services/media/thumbnail_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/vfs/aerolink_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
@@ -304,11 +306,24 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> with SingleTicker
       );
     }
 
-    // Local device image
+    // Local device image. Flutter's codec can't decode HEIC/HEIF/TIFF, so on
+    // failure fall back to a high-resolution native decode.
     return Image.file(
       File(node.path),
       fit: BoxFit.contain,
-      errorBuilder: (_, _, _) => _buildFallback(),
+      errorBuilder: (_, _, _) => FutureBuilder<Uint8List?>(
+        future: ThumbnailService.instance.getImageThumbnail(node.path, maxDim: 2048),
+        builder: (context, snap) {
+          if (snap.connectionState != ConnectionState.done) {
+            return const Center(
+              child: CupertinoActivityIndicator(radius: 14, color: Colors.white),
+            );
+          }
+          final bytes = snap.data;
+          if (bytes == null) return _buildFallback();
+          return Image.memory(bytes, fit: BoxFit.contain, errorBuilder: (_, _, _) => _buildFallback());
+        },
+      ),
     );
   }
 

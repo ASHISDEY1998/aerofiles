@@ -1278,6 +1278,99 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                     }
                 }
+                "getImageThumbnail" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrEmpty()) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    val maxDim = (call.argument<Int>("maxDim") ?: 320).coerceIn(64, 4096)
+
+                    val file = File(path)
+                    if (!file.exists() || !file.canRead()) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+
+                    thumbnailExecutor.execute {
+                        val thumbDir = File(applicationContext.cacheDir, "thumbnails").apply {
+                            if (!exists()) mkdirs()
+                        }
+                        val lastModified = file.lastModified()
+                        val cacheKey = "img_${maxDim}_${md5(file.absolutePath)}_${lastModified}.jpg"
+                        val cacheFile = File(thumbDir, cacheKey)
+
+                        // ⚡ Instant disk-cache hit
+                        if (cacheFile.exists() && cacheFile.length() > 0) {
+                            try {
+                                val cachedBytes = cacheFile.readBytes()
+                                cacheFile.setLastModified(System.currentTimeMillis())
+                                runOnUiThread { result.success(cachedBytes) }
+                                return@execute
+                            } catch (_: Throwable) {}
+                        }
+
+                        var bitmap: Bitmap? = null
+                        try {
+                            // Android's native decoders handle HEIC/HEIF, TIFF and more,
+                            // which Flutter's built-in image codec cannot.
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                try {
+                                    bitmap = ThumbnailUtils.createImageThumbnail(file, Size(maxDim, maxDim), null)
+                                } catch (_: Throwable) {}
+                            }
+
+                            // Fallback: downsampled BitmapFactory decode (also covers HEIC on API 28).
+                            if (bitmap == null) {
+                                try {
+                                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                    android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
+                                    var sample = 1
+                                    val longest = maxOf(bounds.outWidth, bounds.outHeight)
+                                    while (longest / sample > maxDim * 2) sample *= 2
+                                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                                    bitmap = android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+                                } catch (_: Throwable) {}
+                            }
+
+                            if (bitmap != null) {
+                                val width = bitmap.width
+                                val height = bitmap.height
+                                val scale = if (width > height) maxDim.toFloat() / width else maxDim.toFloat() / height
+                                val scaledBitmap = if (scale < 1.0f) {
+                                    Bitmap.createScaledBitmap(
+                                        bitmap,
+                                        (width * scale).toInt().coerceAtLeast(1),
+                                        (height * scale).toInt().coerceAtLeast(1),
+                                        true
+                                    )
+                                } else {
+                                    bitmap
+                                }
+
+                                val stream = ByteArrayOutputStream()
+                                scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 80, stream)
+                                val bytes = stream.toByteArray()
+                                if (scaledBitmap != bitmap) {
+                                    scaledBitmap.recycle()
+                                }
+                                bitmap.recycle()
+
+                                try {
+                                    cacheFile.writeBytes(bytes)
+                                    trimThumbnailDiskCache(thumbDir)
+                                } catch (_: Throwable) {}
+
+                                runOnUiThread { result.success(bytes) }
+                            } else {
+                                runOnUiThread { result.success(null) }
+                            }
+                        } catch (_: Throwable) {
+                            try { bitmap?.recycle() } catch (_: Throwable) {}
+                            runOnUiThread { result.success(null) }
+                        }
+                    }
+                }
                 "openStorageSettings" -> {
                     try {
                         startActivity(Intent(android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
