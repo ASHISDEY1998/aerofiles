@@ -11,6 +11,8 @@ import '../../models/vfs_node.dart';
 import '../archive_service.dart';
 import '../background_transfer_service.dart';
 import '../log_service.dart';
+import '../security/encrypted_folder_vfs.dart';
+import '../vfs/remote_files.dart';
 import '../recycle_bin_service.dart';
 import '../safe_files.dart';
 import '../transfer_manager_service.dart';
@@ -31,6 +33,8 @@ class WebDownload {
     this.userAgent,
     this.hls = false,
     this.forServer = false,
+    this.serverId,
+    this.serverFolder,
     this.estimate = -1,
     this.status = DownloadStatus.queued,
   });
@@ -45,6 +49,10 @@ class WebDownload {
   final String? userAgent;
   final bool hls;
   final bool forServer;
+
+  /// The saved server the file goes to, and the folder on it.
+  final String? serverId;
+  final String? serverFolder;
 
   /// Roughly how big a stream will be, or -1. A stream does not say its size.
   final int estimate;
@@ -62,6 +70,10 @@ class WebDownload {
   /// While there are any, the length of the .part file says nothing about what has arrived.
   List<List<int>> parts = [];
 
+  /// A stream fetched over several connections, each taking a stretch of its segments:
+  /// [first segment, one past the last, segments done, bytes done].
+  List<List<int>> lanes = [];
+
   /// The server would not serve pieces, so this one comes over a single connection.
   bool noSplit = false;
 
@@ -78,11 +90,15 @@ class WebDownload {
     if (parts.isNotEmpty && total > 0) {
       return [for (final part in parts) (part[0] / total, (part[0] + part[2]) / total)];
     }
+    if (lanes.isNotEmpty && segments > 0) {
+      return [for (final lane in lanes) (lane[0] / segments, (lane[0] + lane[2]) / segments)];
+    }
     return [(0, progress ?? 0)];
   }
 
   String get path => p.join(folder, name);
   String get partPath => '$path.part';
+  String lanePath(int i) => '$partPath.$i';
   bool get isActive => status == DownloadStatus.queued || status == DownloadStatus.running;
 
   double? get progress {
@@ -99,6 +115,9 @@ class WebDownload {
     'userAgent': userAgent,
     'hls': hls,
     'forServer': forServer,
+    'serverId': serverId,
+    'serverFolder': serverFolder,
+    'lanes': lanes,
     'estimate': estimate,
     'status': status.name,
     'received': received,
@@ -124,6 +143,8 @@ class WebDownload {
         userAgent: j['userAgent'] as String?,
         hls: j['hls'] == true,
         forServer: j['forServer'] == true,
+        serverId: j['serverId'] as String?,
+        serverFolder: j['serverFolder'] as String?,
         estimate: j['estimate'] as int? ?? -1,
         status: status,
       )
@@ -134,6 +155,7 @@ class WebDownload {
       ..validator = j['validator'] as String?
       ..error = j['error'] as String?
       ..parts = [for (final part in j['parts'] as List? ?? const []) List<int>.from(part as List)]
+      ..lanes = [for (final lane in j['lanes'] as List? ?? const []) List<int>.from(lane as List)]
       ..noSplit = j['noSplit'] == true;
   }
 }
@@ -191,7 +213,7 @@ class DownloadService extends ChangeNotifier {
 
   final List<WebDownload> items = [];
   final Map<String, HttpClient> _clients = {};
-  final Map<String, (VfsProvider, String)> _servers = {};
+  final Map<String, VfsProvider> _servers = {}; // The open drive, while the app lives
   DateTime _lastNotify = DateTime(0);
   DateTime _lastSave = DateTime(0);
   Future<void>? _loading;
@@ -222,8 +244,8 @@ class DownloadService extends ChangeNotifier {
     await (await SharedPreferences.getInstance()).setString(_key, jsonEncode([for (final d in items) d.toJson()]));
   }
 
-  /// Adds a download. With [server] it is fetched to the phone first and then moved to
-  /// [serverFolder] through the normal transfer queue.
+  /// Adds a download. With [server] or a saved [serverId] it is fetched to the phone first and
+  /// then moved to [serverFolder] through the normal transfer queue.
   Future<WebDownload> add({
     required String url,
     required String name,
@@ -233,11 +255,13 @@ class DownloadService extends ChangeNotifier {
     bool hls = false,
     int estimate = -1,
     VfsProvider? server,
+    String? serverId,
     String? serverFolder,
   }) async {
     await load();
     final id = '${DateTime.now().microsecondsSinceEpoch}';
-    final dir = server == null ? folder : p.join((await getApplicationSupportDirectory()).path, 'web', id);
+    final toServer = server != null || serverId != null;
+    final dir = !toServer ? folder : p.join((await getApplicationSupportDirectory()).path, 'web', id);
     await Directory(dir).create(recursive: true);
     final free = await freePath(
       p.join(dir, name),
@@ -252,10 +276,13 @@ class DownloadService extends ChangeNotifier {
       referer: referer,
       userAgent: userAgent,
       hls: hls,
-      forServer: server != null,
+      forServer: toServer,
+      // An encrypted folder is only kept open in memory: saved by id it would get the plain file
+      serverId: server == null || server is EncryptedFolderVfs ? serverId : server.providerId,
+      serverFolder: serverFolder,
       estimate: estimate,
     );
-    if (server != null) _servers[id] = (server, serverFolder!);
+    if (server != null) _servers[id] = server;
     items.insert(0, d);
     _changed();
     _pump();
@@ -287,8 +314,10 @@ class DownloadService extends ChangeNotifier {
     _servers.remove(d.id);
     _changed();
     try {
-      final part = File(d.partPath);
-      if (await part.exists()) await part.delete();
+      for (final path in [d.partPath, for (var i = 0; i < d.lanes.length; i++) d.lanePath(i)]) {
+        final part = File(path);
+        if (await part.exists()) await part.delete();
+      }
       // A private copy that was never handed over to the transfer queue
       if (d.forServer && await File(d.path).exists() && !_queuedForServer(d.path)) await File(d.path).delete();
     } catch (_) {}
@@ -300,6 +329,21 @@ class DownloadService extends ChangeNotifier {
   );
 
   /// Sends a fetched file to [folder] on [server], under a name that is free there.
+  /// Sends to the folder chosen when it was added. False if there is none or it is not there.
+  Future<bool> sendToChosenServer(WebDownload d) async {
+    final folder = d.serverFolder;
+    if (folder == null) return false;
+    VfsProvider? server = _servers[d.id];
+    try {
+      server ??= await RemoteFiles.instance.vfsFor(d.serverId);
+    } catch (e) {
+      LogService.instance.warn('DOWNLOAD', 'Could not connect for ${d.name}: $e');
+    }
+    if (server == null) return false;
+    await sendToServer(d, server, folder);
+    return d.status == DownloadStatus.sent;
+  }
+
   Future<void> sendToServer(WebDownload d, VfsProvider server, String folder) async {
     try {
       final taken = {for (final e in await server.listDirectory(folder)) e.name.toLowerCase()};
@@ -699,55 +743,119 @@ class DownloadService extends ChangeNotifier {
     return response.transform(utf8.decoder).join().timeout(const Duration(seconds: 30));
   }
 
-  /// Saves an HLS stream piece by piece into one file.
+  /// Saves an HLS stream. Each connection takes its own stretch of the segments and writes its
+  /// own file; the files are joined at the end.
   Future<void> _fetchStream(WebDownload d, HttpClient client, bool Function() current) async {
     final media = hlsMedia(await _text(client, d, d.url), d.url);
     if (media.isMp4 && d.name.endsWith('.ts')) d.name = '${p.basenameWithoutExtension(d.name)}.mp4';
-    final part = File(d.partPath);
-    // Continue only with the same list of pieces, cut back to the last whole one
-    final resume = d.segments == media.segments.length && await part.exists() && await part.length() >= d.received;
-    if (!resume) {
-      d.segmentsDone = 0;
+    final count = media.segments.length;
+    // Continue only with the same list of pieces
+    if (d.lanes.isEmpty || d.segments != count) {
+      final lanes = connections.clamp(1, count);
+      d.segments = count;
+      d.lanes = [
+        for (var i = 0; i < lanes; i++) [count * i ~/ lanes, count * (i + 1) ~/ lanes, 0, 0],
+      ];
       d.received = 0;
+      d.segmentsDone = 0;
+      for (var i = 0; i < lanes; i++) {
+        final old = File(d.lanePath(i));
+        if (await old.exists()) await old.delete();
+      }
+      await _save();
     }
-    d.segments = media.segments.length;
-    final out = await part.open(mode: resume ? FileMode.append : FileMode.write);
-    try {
-      await out.truncate(d.received);
-      await out.setPosition(d.received);
-      Future<List<int>> piece(String url) async {
-        final response = await _open(client, d, url);
-        if (response.statusCode != HttpStatus.ok) {
-          response.listen(null).cancel().ignore();
-          throw _Failure('A part of the video is missing (${response.statusCode})');
+    bool complete(List<int> lane) => lane[2] == lane[1] - lane[0];
+
+    Future<List<int>> piece(String url) async {
+      final response = await _open(client, d, url);
+      if (response.statusCode != HttpStatus.ok) {
+        response.listen(null).cancel().ignore();
+        throw _Failure('A part of the video is missing (${response.statusCode})');
+      }
+      final bytes = <int>[];
+      await for (final chunk in response.timeout(const Duration(seconds: 60))) {
+        bytes.addAll(chunk);
+      }
+      return bytes;
+    }
+
+    if (!d.lanes.every(complete)) {
+      for (var i = 0; i < d.lanes.length; i++) {
+        final lane = d.lanes[i];
+        final file = File(d.lanePath(i));
+        if (lane[3] > 0 && (!await file.exists() || await file.length() < lane[3])) {
+          lane[2] = 0;
+          lane[3] = 0;
         }
-        final bytes = <int>[];
-        await for (final chunk in response.timeout(const Duration(seconds: 60))) {
-          bytes.addAll(chunk);
+      }
+      d.received = d.lanes.fold(0, (sum, lane) => sum + lane[3]);
+      d.segmentsDone = d.lanes.fold(0, (sum, lane) => sum + lane[2]);
+      Object? failure;
+
+      Future<void> fetch(int i) async {
+        final lane = d.lanes[i];
+        if (complete(lane)) return;
+        final out = await File(d.lanePath(i)).open(mode: FileMode.append);
+        d.openConnections++;
+        try {
+          await out.truncate(lane[3]);
+          await out.setPosition(lane[3]);
+          while (!complete(lane) && current() && failure == null) {
+            final bytes = await piece(media.segments[lane[0] + lane[2]]);
+            if (!current() || failure != null) return;
+            final free = await ArchiveService.freeBytes(d.folder);
+            if (free != null && bytes.length > free - _keepFree) throw _Failure('Not enough free space on this phone');
+            await out.writeFrom(bytes);
+            lane[2]++;
+            lane[3] += bytes.length;
+            d.segmentsDone++;
+            d.received += bytes.length;
+            _tick(d);
+          }
+        } finally {
+          d.openConnections--;
+          await out.close();
         }
-        return bytes;
       }
 
-      final running = <Future<List<int>>>[];
-      var next = d.segmentsDone;
-      while (d.segmentsDone < d.segments) {
-        // Several on the way at once, written in their order
-        while (running.length < connections && next < d.segments) {
-          running.add(piece(media.segments[next++])..ignore());
-        }
-        d.openConnections = running.length;
-        final bytes = await running.removeAt(0);
-        if (!current()) return;
-        final free = await ArchiveService.freeBytes(d.folder);
-        if (free != null && bytes.length > free - _keepFree) throw _Failure('Not enough free space on this phone');
-        await out.writeFrom(bytes);
-        d.received += bytes.length;
-        d.segmentsDone++;
-        _tick(d);
-      }
-    } finally {
       d.openConnections = 0;
-      await out.close();
+      await Future.wait([
+        for (var i = 0; i < d.lanes.length; i++)
+          fetch(i).catchError((Object e) {
+            failure ??= e;
+          }),
+      ]);
+      if (failure != null) throw failure!;
+    }
+    if (!current()) return;
+
+    // Join them. Each step can be repeated, in case the app closes halfway
+    final joined = File(d.partPath);
+    var offset = 0;
+    for (var i = 0; i < d.lanes.length; i++) {
+      final file = File(d.lanePath(i));
+      final length = d.lanes[i][3];
+      if (await file.exists()) {
+        if (i == 0) {
+          await file.rename(d.partPath);
+        } else {
+          final out = await joined.open(mode: FileMode.append);
+          try {
+            await out.truncate(offset);
+            await out.setPosition(offset);
+            await for (final chunk in file.openRead()) {
+              await out.writeFrom(chunk);
+            }
+          } finally {
+            await out.close();
+          }
+          await file.delete();
+        }
+      } else if (!await joined.exists() || await joined.length() < offset + length) {
+        d.lanes = [];
+        throw const HttpException('A part of the download was lost');
+      }
+      offset += length;
     }
   }
 
@@ -762,8 +870,7 @@ class DownloadService extends ChangeNotifier {
       return;
     }
     d.status = DownloadStatus.ready;
-    final server = _servers[d.id];
-    if (server != null) await sendToServer(d, server.$1, server.$2);
+    if (!await sendToChosenServer(d)) d.error ??= 'Could not reach the server. Tap the cloud to choose a folder';
   }
 
   void _tick(WebDownload d) {

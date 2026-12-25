@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/vfs_node.dart';
 import '../../services/vfs/local_vfs.dart';
+import '../../services/vfs/remote_files.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../services/web/browser_store.dart';
 import '../../services/web/download_service.dart';
@@ -39,6 +40,13 @@ Future<bool> askAndDownload(
   final nameField = TextEditingController(text: name);
   VfsProvider vfs = LocalVfs();
   var folder = BrowserStore.downloadFolder;
+  // The chosen server, if it answers now
+  final chosen = BrowserStore.downloadServer;
+  if (chosen != null) {
+    final server = await RemoteFiles.instance.vfsFor(chosen.id, turnOnTailscale: false);
+    if (server != null) (vfs, folder) = (server, chosen.path);
+    if (!context.mounted) return false;
+  }
 
   final start = await showModalBottomSheet<bool>(
     context: context,

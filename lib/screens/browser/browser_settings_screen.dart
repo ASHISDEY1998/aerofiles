@@ -1,7 +1,9 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import '../../services/security/encrypted_folder_vfs.dart';
 import '../../services/vfs/local_vfs.dart';
+import '../../services/vfs/vfs_provider.dart';
 import '../../services/web/browser_store.dart';
 import '../../services/web/download_service.dart';
 import '../../services/web/web_links.dart';
@@ -68,12 +70,23 @@ class _BrowserSettingsScreenState extends State<BrowserSettingsScreen> {
             VfsNode(path: '/download', name: 'download', size: 0, isDirectory: false, modified: DateTime.now()),
           ],
           localVfs: LocalVfs(),
-          localOnly: true,
         ),
       ),
     );
     if (result == null) return;
-    await BrowserStore.setDownloadFolder(result['path'] as String);
+    final vfs = result['vfs'] as VfsProvider;
+    final path = result['path'] as String;
+    if (vfs is EncryptedFolderVfs) {
+      if (mounted) {
+        AeroToast.show(context, message: 'An encrypted folder cannot be the download folder', tone: AeroToastTone.warning);
+      }
+      return;
+    }
+    if (vfs is LocalVfs) {
+      await BrowserStore.setDownloadFolder(path);
+    } else {
+      await BrowserStore.setDownloadServer(vfs.providerId, path, vfs.displayName);
+    }
     if (mounted) setState(() {});
   }
 
@@ -87,7 +100,7 @@ class _BrowserSettingsScreenState extends State<BrowserSettingsScreen> {
           ListTile(
             leading: const Icon(CupertinoIcons.folder),
             title: const Text('Download folder'),
-            subtitle: Text(BrowserStore.downloadFolder),
+            subtitle: Text(BrowserStore.downloadPlace),
             onTap: _pickFolder,
           ),
           ListTile(

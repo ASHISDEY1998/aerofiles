@@ -17,6 +17,12 @@ class BrowserStore {
   static bool blockAds = true;
   static String? _downloadFolder;
 
+  /// A folder on a saved server that downloads go to, instead of this phone.
+  static ({String id, String path, String name})? downloadServer;
+
+  static String get downloadPlace =>
+      downloadServer == null ? downloadFolder : '${downloadServer!.name}: ${downloadServer!.path}';
+
   static String get downloadFolder => _downloadFolder ?? '${LocalVfs().rootPath}/Download';
 
   static Future<void> loadSettings() async {
@@ -24,6 +30,8 @@ class BrowserStore {
     searchEngine = prefs.getString('web_search_engine') ?? 'Brave';
     blockAds = prefs.getBool('web_block_ads') ?? true;
     _downloadFolder = prefs.getString('web_download_folder');
+    final server = prefs.getStringList('web_download_server');
+    downloadServer = server == null || server.length != 3 ? null : (id: server[0], path: server[1], name: server[2]);
     DownloadService.instance.connections = prefs.getInt('web_connections') ?? 4;
   }
 
@@ -39,7 +47,15 @@ class BrowserStore {
 
   static Future<void> setDownloadFolder(String path) async {
     _downloadFolder = path;
-    await (await SharedPreferences.getInstance()).setString('web_download_folder', path);
+    downloadServer = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('web_download_folder', path);
+    await prefs.remove('web_download_server');
+  }
+
+  static Future<void> setDownloadServer(String id, String path, String name) async {
+    downloadServer = (id: id, path: path, name: name);
+    await (await SharedPreferences.getInstance()).setStringList('web_download_server', [id, path, name]);
   }
 
   static Future<void> setConnections(int count) async {

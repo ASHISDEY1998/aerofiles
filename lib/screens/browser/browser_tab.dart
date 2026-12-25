@@ -306,6 +306,8 @@ class _BrowserTabState extends State<BrowserTab> {
         url: video.url,
         name: safeFileName(pick.name),
         folder: BrowserStore.downloadFolder,
+        serverId: BrowserStore.downloadServer?.id,
+        serverFolder: BrowserStore.downloadServer?.path,
         referer: tab.url,
         userAgent: tab.userAgent,
         hls: video.hls,
@@ -603,7 +605,12 @@ class _BrowserTabState extends State<BrowserTab> {
                 SizedBox(
                   width: 28,
                   height: 28,
-                  child: CircularProgressIndicator(value: active.first.progress, strokeWidth: 2.5),
+                  child: CircularProgressIndicator(
+                    value: active.first.progress,
+                    strokeWidth: 2.5,
+                    color: AppleColors.systemBlue,
+                    backgroundColor: Colors.transparent,
+                  ),
                 ),
               Icon(CupertinoIcons.arrow_down_to_line, size: active.isNotEmpty ? 15 : 22),
             ],
@@ -725,7 +732,12 @@ class _BrowserTabState extends State<BrowserTab> {
               SizedBox(
                 height: 2,
                 child: tab.url != null && tab.progress < 1
-                    ? LinearProgressIndicator(value: tab.progress, minHeight: 2)
+                    ? LinearProgressIndicator(
+                        value: tab.progress,
+                        minHeight: 2,
+                        color: AppleColors.systemBlue,
+                        backgroundColor: Colors.transparent,
+                      )
                     : null,
               ),
               Expanded(

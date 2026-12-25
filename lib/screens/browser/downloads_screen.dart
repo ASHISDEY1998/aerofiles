@@ -1,9 +1,14 @@
+import 'dart:io';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:open_filex/open_filex.dart';
 
+import '../../models/vfs_node.dart';
+import '../../services/vfs/local_vfs.dart';
 import '../../services/web/download_service.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_toast.dart';
+import '../viewer/file_opener.dart';
 import 'save_download_sheet.dart';
 
 String sizeText(int bytes) =>
@@ -82,6 +87,24 @@ class _DownloadRow extends StatelessWidget {
   const _DownloadRow(this.d);
   final WebDownload d;
 
+  /// Opens in AeroFiles' own player or viewer.
+  Future<void> _open(BuildContext context) async {
+    final file = File(d.path);
+    if (!await file.exists()) {
+      if (context.mounted) {
+        AeroToast.show(context, message: 'This file was moved or deleted', tone: AeroToastTone.warning);
+      }
+      return;
+    }
+    final stat = await file.stat();
+    if (!context.mounted) return;
+    await openSingleFile(
+      context,
+      VfsNode(path: d.path, name: d.name, size: stat.size, isDirectory: false, modified: stat.modified),
+      LocalVfs(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final service = DownloadService.instance;
@@ -89,7 +112,7 @@ class _DownloadRow extends StatelessWidget {
     final small = theme.textTheme.bodySmall?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
     final unfinished = d.status != DownloadStatus.done && d.status != DownloadStatus.sent;
     return InkWell(
-      onTap: d.status == DownloadStatus.done ? () => OpenFilex.open(d.path) : null,
+      onTap: d.status == DownloadStatus.done ? () => _open(context) : null,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 4, 12),
         child: Row(
@@ -143,6 +166,7 @@ class _DownloadRow extends StatelessWidget {
                     tooltip: 'Send to server',
                     icon: const Icon(CupertinoIcons.cloud_upload),
                     onPressed: () async {
+                      if (await service.sendToChosenServer(d) || !context.mounted) return;
                       final picked = await pickDownloadFolder(context, d.name);
                       if (picked != null) await service.sendToServer(d, picked.$1, picked.$2);
                     },

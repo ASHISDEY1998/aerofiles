@@ -201,6 +201,17 @@ void main() {
       expect(File(d.path).readAsBytesSync(), data);
     });
 
+    test('a stream is fetched over several connections and joined in order', () async {
+      DownloadService.instance.connections = 2;
+      final d = await add('/v.m3u8', name: 'v.ts', hls: true);
+      await settle(d);
+      expect(d.status, DownloadStatus.done, reason: d.error);
+      expect(d.lanes.length, 2);
+      expect(File(d.path).readAsBytesSync(), [1, 2, 3]);
+      expect(File(d.lanePath(1)).existsSync(), isFalse);
+      DownloadService.instance.connections = 4;
+    });
+
     test('every quality of the video is listed with its size, best first', () async {
       final base = 'http://127.0.0.1:${server.port}';
       final videos = await DownloadService.instance.findVideos([
