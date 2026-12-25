@@ -17,9 +17,6 @@ class BrowserStore {
   static bool blockAds = true;
   static String? _downloadFolder;
 
-  /// Ask for name and folder before saving a video, instead of saving straight away.
-  static bool askBeforeSaving = false;
-
   static String get downloadFolder => _downloadFolder ?? '${LocalVfs().rootPath}/Download';
 
   static Future<void> loadSettings() async {
@@ -27,7 +24,6 @@ class BrowserStore {
     searchEngine = prefs.getString('web_search_engine') ?? 'Brave';
     blockAds = prefs.getBool('web_block_ads') ?? true;
     _downloadFolder = prefs.getString('web_download_folder');
-    askBeforeSaving = prefs.getBool('web_ask_before_saving') ?? false;
     DownloadService.instance.connections = prefs.getInt('web_connections') ?? 4;
   }
 
@@ -44,11 +40,6 @@ class BrowserStore {
   static Future<void> setDownloadFolder(String path) async {
     _downloadFolder = path;
     await (await SharedPreferences.getInstance()).setString('web_download_folder', path);
-  }
-
-  static Future<void> setAskBeforeSaving(bool ask) async {
-    askBeforeSaving = ask;
-    await (await SharedPreferences.getInstance()).setBool('web_ask_before_saving', ask);
   }
 
   static Future<void> setConnections(int count) async {

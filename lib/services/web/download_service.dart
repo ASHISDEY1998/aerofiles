@@ -70,6 +70,17 @@ class WebDownload {
   int _speedBytes = 0;
   DateTime _speedAt = DateTime.now();
 
+  /// Connections fetching this file right now.
+  int openConnections = 0;
+
+  /// The stretches of the file that have arrived, as fractions of the whole.
+  List<(double, double)> get filled {
+    if (parts.isNotEmpty && total > 0) {
+      return [for (final part in parts) (part[0] / total, (part[0] + part[2]) / total)];
+    }
+    return [(0, progress ?? 0)];
+  }
+
   String get path => p.join(folder, name);
   String get partPath => '$path.part';
   bool get isActive => status == DownloadStatus.queued || status == DownloadStatus.running;
@@ -135,13 +146,22 @@ class _Failure implements Exception {
   final String message;
 }
 
-/// What [DownloadService.pickVideo] settled on. [size] is -1 if unknown, and a guess for a stream.
+/// One quality [DownloadService.findVideos] found. [size] is -1 if unknown, and a guess for a stream.
 class VideoChoice {
-  VideoChoice(this.url, {this.hls = false, this.size = -1, this.seconds = 0});
+  VideoChoice(this.url, {this.label = 'Video', this.hls = false, this.size = -1, this.seconds = 0});
   final String url;
+
+  /// "1080p", or the kind of file when the quality is not known.
+  final String label;
   final bool hls;
   final int size;
   final double seconds;
+}
+
+/// "720p" from an address such as .../film_720p.mp4, or null.
+String? _qualityIn(String url) {
+  final found = RegExp(r'(?<![0-9])(2160|1440|1080|720|480|360|240|144)[pP]?(?![0-9a-zA-Z])').firstMatch(url);
+  return found == null ? null : '${found.group(1)}p';
 }
 
 /// Downloads from the web: a few at once, with pause, resume and retry.
@@ -458,9 +478,8 @@ class DownloadService extends ChangeNotifier {
     if (have == 0 &&
         !d.noSplit &&
         connections > 1 &&
-        d.validator != null &&
         d.total >= splitAbove &&
-        response.headers.value(HttpHeaders.acceptRangesHeader) == 'bytes') {
+        response.headers.value(HttpHeaders.acceptRangesHeader) != 'none') {
       response.listen(null).cancel().ignore();
       final size = d.total ~/ connections;
       d.parts = [
@@ -504,14 +523,18 @@ class DownloadService extends ChangeNotifier {
       if (from > piece[1]) return;
       final response = await _open(client, d, d.url, {
         HttpHeaders.rangeHeader: 'bytes=$from-${piece[1]}',
-        HttpHeaders.ifRangeHeader: d.validator!,
+        if (d.validator != null) HttpHeaders.ifRangeHeader: d.validator!,
       });
       final range = response.headers.value(HttpHeaders.contentRangeHeader) ?? '';
-      if (response.statusCode != HttpStatus.partialContent || !range.startsWith('bytes $from-')) {
+      // The total must match too, so two different files are never joined
+      if (response.statusCode != HttpStatus.partialContent ||
+          !range.startsWith('bytes $from-') ||
+          !range.endsWith('/${d.total}')) {
         response.listen(null).cancel().ignore();
         if (response.statusCode >= 500) throw HttpException('Server error ${response.statusCode}');
         throw _NoSplit();
       }
+      d.openConnections++;
       await for (final chunk in response.timeout(const Duration(seconds: 60))) {
         if (!current() || failure != null) return;
         final left = piece[1] - piece[0] + 1 - piece[2];
@@ -532,6 +555,7 @@ class DownloadService extends ChangeNotifier {
       }
     }
 
+    d.openConnections = 0;
     try {
       await Future.wait([
         for (final piece in d.parts)
@@ -541,15 +565,21 @@ class DownloadService extends ChangeNotifier {
           }),
       ]);
     } finally {
+      d.openConnections = 0;
       await writing.catchError((_) {});
       await out.close();
     }
     if (failure != null) throw failure!;
   }
 
-  /// The one video to save out of everything a page asked for: playlists of each quality, the
-  /// sound, previews and ads. Null if none of them can be reached.
-  Future<VideoChoice?> pickVideo(List<String> urls, {String? referer, String? userAgent}) async {
+  /// Every quality of the page's video, best first, out of everything the page asked for.
+  /// [labels] are qualities the page itself names for an address.
+  Future<List<VideoChoice>> findVideos(
+    List<String> urls, {
+    String? referer,
+    String? userAgent,
+    Map<String, String> labels = const {},
+  }) async {
     final client = HttpClient()
       ..autoUncompress = false
       ..connectionTimeout = const Duration(seconds: 10);
@@ -573,15 +603,14 @@ class DownloadService extends ChangeNotifier {
       } catch (_) {}
     }
 
-    Future<VideoChoice?> stream(String url, {int bandwidth = 0}) async {
+    /// Length of a stream that can be saved, or null.
+    Future<double?> length(String url) async {
       try {
         final text = await read(url);
         hlsMedia(text, url);
-        final seconds = RegExp(
+        return RegExp(
           r'#EXTINF:([\d.]+)',
-        ).allMatches(text).fold(0.0, (sum, m) => sum + (double.tryParse(m.group(1)!) ?? 0));
-        final size = bandwidth > 0 ? (bandwidth / 8 * seconds).round() : -1;
-        return VideoChoice(url, hls: true, size: size, seconds: seconds);
+        ).allMatches(text).fold<double>(0, (sum, m) => sum + (double.tryParse(m.group(1)!) ?? 0));
       } on HlsError catch (e) {
         refused = e;
       } catch (_) {}
@@ -599,7 +628,8 @@ class DownloadService extends ChangeNotifier {
         final page = response.headers.contentType?.mimeType == 'text/html';
         response.listen(null).cancel().ignore();
         if (page || (code != HttpStatus.ok && code != HttpStatus.partialContent)) return null;
-        return VideoChoice(url, size: size);
+        final ending = p.extension(Uri.parse(url).path).replaceFirst('.', '').toUpperCase();
+        return VideoChoice(url, size: size, label: labels[url] ?? _qualityIn(url) ?? ending);
       } catch (_) {
         return null;
       }
@@ -607,31 +637,55 @@ class DownloadService extends ChangeNotifier {
 
     try {
       await Future.wait(urls.where(isHlsUrl).map(look));
-      final streams = <VideoChoice>[];
+      // The longest master is the video; shorter ones are ads and previews
+      var streams = <VideoChoice>[];
       for (final variants in masters.values) {
-        final usable = variants.where((v) => !v.separateAudio);
+        final usable = variants.where((v) => !v.separateAudio).toList();
         if (usable.isEmpty) {
           refused = HlsError('This stream keeps sound and picture apart, which is not supported yet');
           continue;
         }
-        final best = await stream(usable.first.url, bandwidth: usable.first.bandwidth);
-        if (best != null) streams.add(best);
+        final seconds = await length(usable.first.url);
+        if (seconds == null || (streams.isNotEmpty && seconds <= streams.first.seconds)) continue;
+        streams = [
+          for (final v in usable)
+            VideoChoice(
+              v.url,
+              label: v.label,
+              hls: true,
+              size: v.bandwidth > 0 ? (v.bandwidth / 8 * seconds).round() : -1,
+              seconds: seconds,
+            ),
+        ];
       }
-      final fromMaster = streams.isNotEmpty;
-      for (final url in urls.where((u) => isHlsUrl(u) && !masters.containsKey(u) && !children.contains(u))) {
-        final found = await stream(url);
-        if (found != null && !fromMaster) streams.add(found);
+      if (streams.isEmpty) {
+        for (final url in urls.where((u) => isHlsUrl(u) && !masters.containsKey(u) && !children.contains(u))) {
+          final seconds = await length(url);
+          if (seconds == null) continue;
+          streams.add(
+            VideoChoice(url, hls: true, seconds: seconds, label: labels[url] ?? _qualityIn(url) ?? 'Stream'),
+          );
+        }
+        streams.sort((a, b) => b.seconds.compareTo(a.seconds));
       }
-      final files = (await Future.wait(urls.where((u) => !isHlsUrl(u)).map(file))).nonNulls.toList();
-      // Ads and previews are short and small: the longest stream and the largest file are the video
-      streams.sort((a, b) => b.seconds.compareTo(a.seconds));
+      var files = (await Future.wait(urls.where((u) => !isHlsUrl(u)).map(file))).nonNulls.toList();
+      // Previews and ads are tiny beside the video
+      if (files.any((f) => f.size > 2 * 1024 * 1024)) {
+        files.removeWhere((f) => f.size >= 0 && f.size <= 2 * 1024 * 1024);
+      }
       files.sort((a, b) => b.size.compareTo(a.size));
-      if (files.isNotEmpty && (streams.isEmpty || (!fromMaster && files.first.size > 20 * 1024 * 1024))) {
-        return files.first;
-      }
-      if (streams.isNotEmpty) return streams.first;
-      if (refused != null) throw refused!;
-      return null;
+      // With the stream's own list of qualities, only files big enough to matter are added
+      if (masters.isNotEmpty) files.removeWhere((f) => f.size <= 20 * 1024 * 1024);
+      final seen = <String>{};
+      final all = [...streams, ...files].where((v) => seen.add('${v.label} ${v.size}')).toList();
+      all.sort((a, b) {
+        final quality = (int.tryParse(b.label.replaceAll('p', '')) ?? 0).compareTo(
+          int.tryParse(a.label.replaceAll('p', '')) ?? 0,
+        );
+        return quality != 0 ? quality : b.size.compareTo(a.size);
+      });
+      if (all.isEmpty && refused != null) throw refused!;
+      return all.take(9).toList();
     } finally {
       client.close(force: true);
     }
@@ -674,20 +728,25 @@ class DownloadService extends ChangeNotifier {
         return bytes;
       }
 
+      final running = <Future<List<int>>>[];
+      var next = d.segmentsDone;
       while (d.segmentsDone < d.segments) {
-        // A few are fetched together and written in their order
-        final batch = await Future.wait(media.segments.skip(d.segmentsDone).take(connections).map(piece));
-        for (final bytes in batch) {
-          if (!current()) return;
-          final free = await ArchiveService.freeBytes(d.folder);
-          if (free != null && bytes.length > free - _keepFree) throw _Failure('Not enough free space on this phone');
-          await out.writeFrom(bytes);
-          d.received += bytes.length;
-          d.segmentsDone++;
-          _tick(d);
+        // Several on the way at once, written in their order
+        while (running.length < connections && next < d.segments) {
+          running.add(piece(media.segments[next++])..ignore());
         }
+        d.openConnections = running.length;
+        final bytes = await running.removeAt(0);
+        if (!current()) return;
+        final free = await ArchiveService.freeBytes(d.folder);
+        if (free != null && bytes.length > free - _keepFree) throw _Failure('Not enough free space on this phone');
+        await out.writeFrom(bytes);
+        d.received += bytes.length;
+        d.segmentsDone++;
+        _tick(d);
       }
     } finally {
+      d.openConnections = 0;
       await out.close();
     }
   }

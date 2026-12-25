@@ -90,16 +90,6 @@ class _BrowserSettingsScreenState extends State<BrowserSettingsScreen> {
             subtitle: Text(BrowserStore.downloadFolder),
             onTap: _pickFolder,
           ),
-          SwitchListTile(
-            secondary: const Icon(CupertinoIcons.question_circle),
-            title: const Text('Ask before saving a video'),
-            subtitle: const Text('Change the name or pick a server folder each time'),
-            value: BrowserStore.askBeforeSaving,
-            onChanged: (ask) async {
-              await BrowserStore.setAskBeforeSaving(ask);
-              if (mounted) setState(() {});
-            },
-          ),
           ListTile(
             leading: const Icon(CupertinoIcons.bolt),
             title: const Text('Connections per download'),

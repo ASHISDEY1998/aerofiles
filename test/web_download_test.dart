@@ -93,7 +93,8 @@ void main() {
           response.add(path.endsWith('a.ts') ? [1, 2] : [3]);
         } else {
           response.headers.set(HttpHeaders.etagHeader, '"v1"');
-          if (path != '/noranges') response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+          if (path == '/noranges') response.headers.set(HttpHeaders.acceptRangesHeader, 'none');
+          if (path != '/noranges' && path != '/quiet') response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
           var to = data.length - 1;
           final range = request.headers.value(HttpHeaders.rangeHeader);
           var from = 0;
@@ -162,6 +163,15 @@ void main() {
       expect(File(d.path).readAsBytesSync(), data);
     });
 
+    test('a server that takes ranges without saying so is still split', () async {
+      DownloadService.instance.splitAbove = 1000;
+      final d = await add('/quiet');
+      await settle(d);
+      expect(d.status, DownloadStatus.done, reason: d.error);
+      expect(ranges.toSet().length, 4);
+      expect(File(d.path).readAsBytesSync(), data);
+    });
+
     test('a resumed split download keeps what it has and fetches the rest', () async {
       DownloadService.instance.splitAbove = 1000;
       final d = await add('/f');
@@ -191,24 +201,23 @@ void main() {
       expect(File(d.path).readAsBytesSync(), data);
     });
 
-    test('of everything a video page asks for, only the best quality is picked', () async {
+    test('every quality of the video is listed with its size, best first', () async {
       final base = 'http://127.0.0.1:${server.port}';
-      final video = await DownloadService.instance.pickVideo([
+      final videos = await DownloadService.instance.findVideos([
         '$base/low.m3u8',
         '$base/master.m3u8',
         '$base/high.m3u8',
-        '$base/f',
       ]);
-      expect(video!.url, '$base/high.m3u8');
-      expect(video.hls, isTrue);
-      expect(video.size, 1000000 ~/ 8 * 2); // bitrate over two seconds
+      expect(videos.map((v) => v.url), ['$base/high.m3u8', '$base/low.m3u8']);
+      // bitrate over two seconds
+      expect(videos.map((v) => v.size), [1000000 ~/ 8 * 2, 500000 ~/ 8 * 2]);
     });
 
-    test('among plain files the largest wins and pages are ignored', () async {
+    test('plain files are listed by the quality in their address, pages are left out', () async {
       final base = 'http://127.0.0.1:${server.port}';
-      final video = await DownloadService.instance.pickVideo(['$base/page.mp4', '$base/f']);
-      expect(video!.url, '$base/f');
-      expect(video.size, data.length);
+      final videos = await DownloadService.instance.findVideos(['$base/page.mp4', '$base/film_720p.mp4']);
+      expect(videos.single.label, '720p');
+      expect(videos.single.size, data.length);
     });
 
     test('a download cut off by the app closing carries on; a paused one stays paused', () {

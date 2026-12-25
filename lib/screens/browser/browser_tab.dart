@@ -18,6 +18,7 @@ import '../../widgets/aero_toast.dart';
 import 'browser_settings_screen.dart';
 import 'browser_start_page.dart';
 import 'downloads_screen.dart';
+import 'quality_sheet.dart';
 import 'save_download_sheet.dart';
 
 class _Tab {
@@ -206,20 +207,30 @@ class _BrowserTabState extends State<BrowserTab> {
     return '$title$ending';
   }
 
-  /// Looks for videos the page holds but has not started to load.
-  Future<void> _scan(_Tab tab) async {
+  /// Looks for videos the page holds, also ones it has not started to load, and returns the
+  /// qualities the page names for them.
+  Future<Map<String, String>> _scan(_Tab tab) async {
     final found = await tab.web?.evaluateJavascript(
       source:
-          'JSON.stringify([...document.querySelectorAll("video,video source")]'
-          '.map(e => e.currentSrc || e.src).filter(Boolean))',
+          'JSON.stringify([...document.querySelectorAll("video,video source")].flatMap(e => {'
+          'const v = e.tagName === "VIDEO";'
+          'const q = e.getAttribute("res") || e.getAttribute("size") || e.getAttribute("label") || '
+          'e.getAttribute("data-quality") || (v && e.videoHeight ? String(e.videoHeight) : "");'
+          'const u = v ? (e.currentSrc || e.src) : e.src;'
+          'return u ? [[u, q]] : [];}))',
     );
-    if (found is! String) return;
-    for (final url in jsonDecode(found) as List) {
-      _sawVideo(tab, url as String);
+    final labels = <String, String>{};
+    if (found is! String) return labels;
+    for (final entry in jsonDecode(found) as List) {
+      final url = entry[0] as String;
+      _sawVideo(tab, url);
+      final height = RegExp(r'^\s*(\d{3,4})\s*p?\s*$').firstMatch(entry[1] as String);
+      if (height != null) labels[url] = '${height.group(1)}p';
     }
+    return labels;
   }
 
-  /// The round button was tapped: finds the one video of the page and saves it.
+  /// The round button was tapped: shows the qualities of the page's video.
   Future<void> _saveVideo() async {
     final tab = _tab;
     if (tab.url == null || _finding) return;
@@ -228,8 +239,9 @@ class _BrowserTabState extends State<BrowserTab> {
       return;
     }
     setState(() => _finding = true);
+    final List<VideoChoice> videos;
     try {
-      await _scan(tab);
+      final labels = await _scan(tab);
       if (tab.videos.isEmpty) {
         if (mounted) {
           AeroToast.show(
@@ -240,71 +252,75 @@ class _BrowserTabState extends State<BrowserTab> {
         }
         return;
       }
-      final video = await DownloadService.instance.pickVideo(
+      videos = await DownloadService.instance.findVideos(
         tab.videos.toList(),
         referer: tab.url,
         userAgent: tab.userAgent,
+        labels: labels,
       );
-      if (!mounted) return;
-      if (video == null) {
-        AeroToast.show(context, message: 'Could not reach the video', tone: AeroToastTone.error);
-        return;
-      }
-      final name = _videoName(tab, video.url);
-      if (DownloadService.instance.items.any((d) => d.url == video.url && d.status != DownloadStatus.done)) {
-        AeroToast.show(context, message: 'Already in Downloads', tone: AeroToastTone.info);
-        return;
-      }
-      await _save(tab, video.url, name, hls: video.hls, size: video.size);
     } on HlsError catch (e) {
       if (mounted) AeroToast.show(context, message: e.message, tone: AeroToastTone.warning);
+      return;
     } finally {
       if (mounted) setState(() => _finding = false);
     }
+    if (!mounted) return;
+    if (videos.isEmpty) {
+      AeroToast.show(context, message: 'Could not reach the video', tone: AeroToastTone.error);
+      return;
+    }
+    final pick = await showModalBottomSheet<QualityPick>(
+      context: context,
+      useRootNavigator: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => QualitySheet(videos: videos, name: _videoName(tab, videos.first.url)),
+    );
+    if (pick != null && mounted) await _save(tab, pick);
   }
 
-  /// Saves straight to the download folder, or asks first if the user wants that.
-  Future<void> _save(_Tab tab, String url, String name, {bool hls = false, int size = -1}) async {
-    if (isBlockedForDownload(url)) {
+  Future<void> _save(_Tab tab, QualityPick pick) async {
+    final video = pick.video;
+    if (isBlockedForDownload(video.url)) {
       AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
       return;
     }
-    var started = false;
-    if (BrowserStore.askBeforeSaving || name.toLowerCase().endsWith('.apk')) {
-      started = await askAndDownload(
+    if (DownloadService.instance.items.any((d) => d.url == video.url && d.status != DownloadStatus.done)) {
+      AeroToast.show(context, message: 'Already in Downloads', tone: AeroToastTone.info);
+      return;
+    }
+    if (pick.elsewhere) {
+      await askAndDownload(
         context,
-        url: url,
-        name: name,
+        url: video.url,
+        name: pick.name,
         referer: tab.url,
         userAgent: tab.userAgent,
-        hls: hls,
-        estimate: hls ? size : -1,
+        hls: video.hls,
+        estimate: video.hls ? video.size : -1,
       );
-    } else {
-      try {
-        await DownloadService.instance.add(
-          url: url,
-          name: safeFileName(name),
-          folder: BrowserStore.downloadFolder,
-          referer: tab.url,
-          userAgent: tab.userAgent,
-          hls: hls,
-          estimate: hls ? size : -1,
+      return;
+    }
+    try {
+      await DownloadService.instance.add(
+        url: video.url,
+        name: safeFileName(pick.name),
+        folder: BrowserStore.downloadFolder,
+        referer: tab.url,
+        userAgent: tab.userAgent,
+        hls: video.hls,
+        estimate: video.hls ? video.size : -1,
+      );
+      if (mounted) AeroToast.show(context, message: 'Downloading ${safeFileName(pick.name)}');
+    } catch (_) {
+      if (mounted) {
+        AeroToast.show(
+          context,
+          message: 'Could not write to the download folder. Change it in Browser settings',
+          tone: AeroToastTone.error,
         );
-        started = true;
-      } catch (_) {
-        if (mounted) {
-          AeroToast.show(
-            context,
-            message: 'Could not write to the download folder. Change it in Browser settings',
-            tone: AeroToastTone.error,
-          );
-        }
       }
     }
-    if (!started || !mounted) return;
-    final shown = size > 0 ? ' · ${hls ? 'about ' : ''}${sizeText(size)}' : '';
-    AeroToast.show(context, message: 'Downloading ${safeFileName(name)}$shown');
   }
 
   Widget _webView(_Tab tab) {
