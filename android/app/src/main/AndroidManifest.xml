@@ -79,6 +79,12 @@
                 <data android:scheme="content" />
                 <data android:mimeType="audio/*" />
             </intent-filter>
+            <!-- Share a link to AeroFiles: it opens in the browser -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
             <!-- USB Storage Route Intent Filter -->
             <intent-filter>
                 <action android:name="com.aerofiles.app.OPEN_USB" />

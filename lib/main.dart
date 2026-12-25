@@ -16,6 +16,7 @@ import 'services/security/safe_vault_service.dart';
 import 'services/settings_service.dart';
 import 'services/transfer_manager_service.dart';
 import 'services/usb_service.dart';
+import 'services/web/browser_store.dart';
 import 'theme/apple_theme.dart';
 import 'widgets/app_lock_overlay.dart';
 import 'widgets/transfer_progress_bubble.dart';
@@ -55,6 +56,8 @@ void main() async {
 
   // Initialize USB & external storage service
   await UsbService.instance.init();
+
+  BrowserStore.connectDownloads();
 
   BackgroundTransferService.init(
     onOpenTransfers: () {

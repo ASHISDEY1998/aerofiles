@@ -7,6 +7,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 import '../models/vfs_node.dart';
+import 'browser/browser_tab.dart';
 import '../services/app_update_service.dart';
 import '../services/network/aerolink_service.dart';
 import '../services/quick_access_service.dart';
@@ -15,6 +16,7 @@ import '../services/security/safe_vault_service.dart';
 import '../services/settings_service.dart';
 import '../services/security/biometric_service.dart';
 import '../services/usb_service.dart';
+import '../services/web/web_links.dart';
 import '../services/vfs/local_vfs.dart';
 import '../theme/apple_theme.dart';
 import 'library/library_tab.dart';
@@ -43,11 +45,31 @@ class _HomeShellState extends State<HomeShell> {
   late final RecycleBinService _recycleBinService;
   late final LocalVfs _localVfs;
   bool _ready = false;
+  /// The browser is built when it is first opened, so it costs nothing until then.
+  bool _browserOpened = false;
 
   @override
   void initState() {
     super.initState();
     _initApp();
+  }
+
+  /// A link shared from another app opens in the browser.
+  Future<void> _openSharedLink(String text) async {
+    final link = linkIn(text);
+    if (link == null || !mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    if (BiometricService.instance.isAppLockEnabled) {
+      BiometricService.instance.lock();
+      if (!await BiometricService.instance.authenticate(reason: 'Authenticate to open this link')) return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _currentIndex = 3;
+      _tabletNavIndex = 7;
+      _browserOpened = true;
+    });
+    BrowserTab.openRequest.value = link;
   }
 
   /// Shows the Network tab and opens the saved server [id] there.
@@ -205,6 +227,7 @@ class _HomeShellState extends State<HomeShell> {
       // A widget tap that started the app opens once the tabs are there
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) UsbService.instance.onShortcutRequested = _openShortcut;
+        if (mounted) UsbService.instance.onSharedText = _openSharedLink;
       });
 
       // Silent background update check after 3 seconds on app launch
@@ -345,6 +368,13 @@ class _HomeShellState extends State<HomeShell> {
                     label: 'Network Drives & SMB',
                     isDark: isDark,
                   ),
+                  _buildSidebarItem(
+                    index: 7,
+                    icon: CupertinoIcons.compass_fill,
+                    iconColor: AppleColors.systemBlue,
+                    label: 'Browser',
+                    isDark: isDark,
+                  ),
                   const SizedBox(height: 12),
                   _buildSidebarSectionHeader('SYSTEM & TOOLS', isDark),
                   _buildSidebarItem(
@@ -401,7 +431,10 @@ class _HomeShellState extends State<HomeShell> {
         child: InkWell(
           borderRadius: BorderRadius.circular(10),
           onTap: () {
-            setState(() => _tabletNavIndex = index);
+            setState(() {
+              _tabletNavIndex = index;
+              if (index == 7) _browserOpened = true;
+            });
           },
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -476,6 +509,7 @@ class _HomeShellState extends State<HomeShell> {
         NetworkTab(localVfs: _localVfs, isActive: _tabletNavIndex == 4),
         StorageAnalysisScreen(rootPath: _localVfs.rootPath),
         const SettingsScreen(),
+        _browserOpened ? BrowserTab(isActive: _tabletNavIndex == 7) : const SizedBox.shrink(),
       ];
 
       return Scaffold(
@@ -498,6 +532,7 @@ class _HomeShellState extends State<HomeShell> {
       LocalTab(localVfs: _localVfs, recycleBinService: _recycleBinService, onOpenServer: _openServer),
       LibraryTab(localVfs: _localVfs),
       NetworkTab(localVfs: _localVfs, isActive: _currentIndex == 2),
+      _browserOpened ? BrowserTab(isActive: _currentIndex == 3) : const SizedBox.shrink(),
     ];
 
     return Scaffold(
@@ -523,7 +558,11 @@ class _HomeShellState extends State<HomeShell> {
           unselectedItemColor: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
           selectedFontSize: 11,
           unselectedFontSize: 11,
-          onTap: (index) => setState(() => _currentIndex = index),
+          type: BottomNavigationBarType.fixed,
+          onTap: (index) => setState(() {
+            _currentIndex = index;
+            if (index == 3) _browserOpened = true;
+          }),
           items: const [
             BottomNavigationBarItem(
               icon: Icon(CupertinoIcons.folder),
@@ -539,6 +578,11 @@ class _HomeShellState extends State<HomeShell> {
               icon: Icon(CupertinoIcons.globe),
               activeIcon: Icon(CupertinoIcons.globe),
               label: 'Network',
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(CupertinoIcons.compass),
+              activeIcon: Icon(CupertinoIcons.compass_fill),
+              label: 'Browser',
             ),
           ],
         ),

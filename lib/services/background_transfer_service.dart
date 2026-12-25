@@ -44,9 +44,14 @@ class BackgroundTransferService {
         'waiting': waiting,
       });
 
+  /// True while web downloads still need the service a finished transfer wants to stop.
+  static bool Function()? stillBusy;
+
   /// Ends background mode. [title] and [content] are shown only if the app is not on screen.
-  static Future<void> stop({String? title, String? content}) =>
-      _invoke('stop', {'title': title, 'content': content});
+  static Future<void> stop({String? title, String? content}) async {
+    if (stillBusy?.call() ?? false) return;
+    await _invoke('stop', {'title': title, 'content': content});
+  }
 
   static const _askedBatteryKey = 'asked_battery_unrestricted';
 

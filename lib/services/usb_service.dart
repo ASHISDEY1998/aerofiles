@@ -82,6 +82,28 @@ class UsbService {
 
   Function(ExternalViewRequest req)? get onExternalViewRequested => _onExternalViewRequested;
 
+  String? _pendingSharedText;
+  Function(String text)? _onSharedText;
+
+  /// Text another app shared with AeroFiles.
+  set onSharedText(Function(String text)? callback) {
+    _onSharedText = callback;
+    final pending = _pendingSharedText;
+    if (callback != null && pending != null) {
+      _pendingSharedText = null;
+      callback(pending);
+    }
+  }
+
+  void _dispatchSharedText(String? text) {
+    if (text == null || text.isEmpty) return;
+    if (_onSharedText != null) {
+      _onSharedText!(text);
+    } else {
+      _pendingSharedText = text;
+    }
+  }
+
   Future<void> init() async {
     _channel.setMethodCallHandler(_handleMethodCall);
     // A widget tap that started the screen again while the app kept running waits there
@@ -109,6 +131,8 @@ class UsbService {
             _dispatchUsbOpen(drive);
           }
         }
+
+        _dispatchSharedText(await _channel.invokeMethod<String>('getInitialSharedText'));
 
         final initialShortcut = _shortcutFrom(await _channel.invokeMethod<Map<dynamic, dynamic>>('getInitialShortcut'));
         if (initialShortcut != null) _dispatchShortcut(initialShortcut);
@@ -174,6 +198,8 @@ class UsbService {
     } else if (call.method == 'onShortcut') {
       final shortcut = _shortcutFrom(call.arguments as Map<dynamic, dynamic>?);
       if (shortcut != null) _dispatchShortcut(shortcut);
+    } else if (call.method == 'onSharedText') {
+      _dispatchSharedText(call.arguments as String?);
     } else if (call.method == 'onViewIntent') {
       final args = call.arguments as Map<dynamic, dynamic>?;
       if (args != null && args['path'] != null) {

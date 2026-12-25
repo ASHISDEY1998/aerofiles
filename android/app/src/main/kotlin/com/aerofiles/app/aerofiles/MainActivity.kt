@@ -68,6 +68,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     private var initialUsbIntentData: Map<String, String>? = null
     private var initialViewIntentData: Map<String, String>? = null
+    private var initialSharedText: String? = null
     private var initialShortcutData: Map<String, String>? = null
 
     // Transparent FlutterView: the video player's native SurfaceView (media_kit_video NativeVideoLayer)
@@ -254,6 +255,15 @@ class MainActivity : FlutterFragmentActivity() {
                 runOnUiThread {
                     usbMethodChannel?.invokeMethod("onUsbIntent", data)
                 }
+            }
+        } else if (action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            // A link shared from another app: it is only opened, never downloaded by itself
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.take(4000) ?: return
+            intent.removeExtra(Intent.EXTRA_TEXT)
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                runOnUiThread { usbMethodChannel?.invokeMethod("onSharedText", text) }
+            } else {
+                initialSharedText = text
             }
         } else if (action == Intent.ACTION_VIEW) {
             val uri = intent.data
@@ -1643,6 +1653,10 @@ class MainActivity : FlutterFragmentActivity() {
                 "getInitialShortcut" -> {
                     result.success(initialShortcutData)
                     initialShortcutData = null
+                }
+                "getInitialSharedText" -> {
+                    result.success(initialSharedText)
+                    initialSharedText = null
                 }
                 "getInitialViewIntent" -> {
                     result.success(initialViewIntentData)
