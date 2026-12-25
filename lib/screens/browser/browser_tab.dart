@@ -45,6 +45,9 @@ class _Tab {
 
   /// Videos the page asked for, in the order seen.
   final LinkedHashSet<String> videos = LinkedHashSet();
+
+  /// Addresses without a video ending that may still be one; asked about on tapping download.
+  final LinkedHashSet<String> candidates = LinkedHashSet();
 }
 
 /// A web browser that can save files and plain (unprotected) videos.
@@ -308,19 +311,17 @@ class _BrowserTabState extends State<BrowserTab> {
     _remember();
   }
 
-  void _sawVideo(_Tab tab, String url) {
-    if (!isVideoUrl(url) || tab.videos.length >= 30 || !tab.videos.add(url)) return;
+  /// [element] is true for the address of a video tag, which needs no other hint.
+  void _sawVideo(_Tab tab, String url, {bool element = false}) {
+    if (isBlockedForDownload(url)) return;
+    if (!isVideoUrl(url)) {
+      // blob: addresses are not web addresses, so they are never kept
+      if (!isWebAddress(url) || !(element || isVideoCandidateUrl(url)) || isAdUrl(url)) return;
+      if (tab.candidates.add(url) && tab.candidates.length > 20) tab.candidates.remove(tab.candidates.first);
+      return;
+    }
+    if (tab.videos.length >= 30 || !tab.videos.add(url)) return;
     if (mounted) setState(() {});
-  }
-
-  /// The name offered for a video: the page's title, which says more than the address.
-  String _videoName(_Tab tab, String url) {
-    final fromUrl = fileNameFor(url);
-    final title = safeFileName(tab.title);
-    // A stream is turned into an MP4 once it has arrived
-    final ending = isHlsUrl(url) ? '.mp4' : fromUrl.substring(fromUrl.lastIndexOf('.'));
-    if (tab.title.trim().isNotEmpty) return '$title$ending';
-    return isHlsUrl(url) ? '${fromUrl.split('.').first}.mp4' : fromUrl;
   }
 
   /// Looks for videos the page holds, also ones it has not started to load, and returns the
@@ -339,7 +340,7 @@ class _BrowserTabState extends State<BrowserTab> {
     if (found is! String) return labels;
     for (final entry in jsonDecode(found) as List) {
       final url = entry[0] as String;
-      _sawVideo(tab, url);
+      _sawVideo(tab, url, element: true);
       final height = RegExp(r'^\s*(\d{3,4})\s*p?\s*$').firstMatch(entry[1] as String);
       if (height != null) labels[url] = '${height.group(1)}p';
     }
@@ -350,15 +351,15 @@ class _BrowserTabState extends State<BrowserTab> {
   Future<void> _saveVideo() async {
     final tab = _tab;
     if (tab.url == null || _finding) return;
-    // if (isBlockedForDownload(tab.url!)) {
-    //   AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
-    //   return;
-    // }
+    if (isBlockedForDownload(tab.url!)) {
+      AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
+      return;
+    }
     setState(() => _finding = true);
     final List<VideoChoice> videos;
     try {
       final labels = await _scan(tab);
-      if (tab.videos.isEmpty) {
+      if (tab.videos.isEmpty && tab.candidates.isEmpty) {
         if (mounted) {
           AeroToast.show(
             context,
@@ -369,7 +370,7 @@ class _BrowserTabState extends State<BrowserTab> {
         return;
       }
       videos = await DownloadService.instance.findVideos(
-        tab.videos.toList(),
+        [...tab.videos, ...tab.candidates],
         referer: tab.url,
         userAgent: tab.userAgent,
         labels: labels,
@@ -382,7 +383,7 @@ class _BrowserTabState extends State<BrowserTab> {
     }
     if (!mounted) return;
     if (videos.isEmpty) {
-      AeroToast.show(context, message: 'Could not reach the video', tone: AeroToastTone.error);
+      AeroToast.show(context, message: tab.videos.isEmpty ? 'No video found on this page' : 'Could not reach the video', tone: AeroToastTone.error);
       return;
     }
     final pick = await showModalBottomSheet<QualityPick>(
@@ -390,20 +391,23 @@ class _BrowserTabState extends State<BrowserTab> {
       useRootNavigator: true,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => QualitySheet(videos: videos, name: _videoName(tab, videos.first.url)),
+      builder: (_) => QualitySheet(
+        videos: videos,
+        name: videoName(tab.title, videos.first.url, stream: videos.first.hls, ending: videos.first.ending),
+      ),
     );
     if (pick != null && mounted) await _save(tab, pick);
   }
 
   Future<void> _save(_Tab tab, QualityPick pick) async {
     final video = pick.video;
-    // if (isBlockedForDownload(video.url)) {
-    //   AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
-    //   return;
-    // }
+    if (isBlockedForDownload(video.url)) {
+      AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
+      return;
+    }
     // The same video from the same page, after its old link stopped working
     for (final old in DownloadService.instance.items) {
-      if (!old.expired || old.referer != tab.url || old.hls != video.hls) continue;
+      if (!old.expired || old.referer != tab.url || old.hls != video.hls || old.dash != video.dash) continue;
       final same = video.hls
           ? old.estimate > 0 && (old.estimate - video.size).abs() <= old.estimate * 0.02
           : old.total == video.size;
@@ -424,6 +428,7 @@ class _BrowserTabState extends State<BrowserTab> {
         referer: tab.url,
         userAgent: tab.userAgent,
         hls: video.hls,
+        dash: video.dash,
         estimate: video.hls ? video.size : -1,
         audioUrl: video.audio,
       );
@@ -439,7 +444,9 @@ class _BrowserTabState extends State<BrowserTab> {
         referer: tab.url,
         userAgent: tab.userAgent,
         hls: video.hls,
+        dash: video.dash,
         estimate: video.hls ? video.size : -1,
+        // With sound apart it is put together on the phone first, then moved to a server
         audioUrl: video.audio,
       );
       if (mounted) AeroToast.show(context, message: 'Downloading ${safeFileName(pick.name)}');
@@ -490,6 +497,7 @@ class _BrowserTabState extends State<BrowserTab> {
       onLoadStart: (web, url) {
         setState(() {
           tab.videos.clear();
+          tab.candidates.clear();
           tab.title = '';
         });
       },

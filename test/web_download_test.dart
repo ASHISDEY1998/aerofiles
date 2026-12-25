@@ -5,6 +5,7 @@ import 'package:aerofiles/services/vfs/vfs_provider.dart';
 import 'package:flutter/services.dart';
 
 import 'package:aerofiles/services/web/ad_block.dart';
+import 'package:aerofiles/services/web/dash.dart';
 import 'package:aerofiles/services/web/download_service.dart';
 import 'package:aerofiles/services/web/hls.dart';
 import 'package:aerofiles/services/web/web_links.dart';
@@ -112,6 +113,85 @@ void main() {
     });
   });
 
+  test('extension-less addresses are told apart and get a safe name', () {
+    expect(isDashUrl('https://a.io/v/Manifest.MPD?t=1'), isTrue);
+    expect(isVideoUrl('https://a.io/v/manifest.mpd'), isTrue);
+    expect(isVideoCandidateUrl('https://a.io/get?type=video&id=1'), isTrue);
+    expect(isVideoCandidateUrl('https://a.io/stream/abc'), isTrue);
+    for (final no in ['https://a.io/video.js', 'https://a.io/v/seg1.m4s', 'https://a.io/about', 'blob:https://a.io/1',
+        'https://r1.googlevideo.com/videoplayback?id=1']) {
+      expect(isVideoCandidateUrl(no), isFalse, reason: no);
+    }
+    expect(isBlockedForDownload('https://youtu.be/1'), isTrue);
+    expect(isBlockedForDownload('https://vimeo.com/1'), isFalse);
+    expect(videoName('My page', 'https://a.io/watch'), 'My page.mp4');
+    expect(videoName('', 'https://a.io/watch'), 'watch.mp4');
+    expect(videoName('', 'https://a.io/get.php?v=1', ending: '.webm'), 'get.webm');
+    expect(videoName('', 'https://a.io/index.m3u8', stream: true), 'index.mp4');
+  });
+
+  test('byte ranges are read, with and without a start', () {
+    final m = hlsMedia(
+      '#EXTM3U\n#EXT-X-MAP:URI="all.mp4",BYTERANGE="10@0"\n'
+      '#EXTINF:1,\n#EXT-X-BYTERANGE:100@10\nall.mp4\n'
+      '#EXTINF:1,\n#EXT-X-BYTERANGE:50\nall.mp4\n#EXT-X-ENDLIST',
+      'https://a.io/v/p.m3u8',
+    );
+    expect(m.isMp4, isTrue);
+    expect(m.ranges, [(0, 9), (10, 109), (110, 159)]);
+    // Nothing to carry on from
+    expect(() => hlsMedia('#EXTM3U\n#EXT-X-BYTERANGE:50\na.ts\n#EXT-X-ENDLIST', 'https://a.io/p'),
+        throwsA(isA<HlsError>()));
+    expect(() => hlsMedia('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES\n#EXT-X-BYTERANGE:5@0\na.ts\n#EXT-X-ENDLIST',
+        'https://a.io/p'), throwsA(isA<HlsError>()));
+  });
+
+  group('DASH manifests', () {
+    String mpd(String inside, {String attributes = 'mediaPresentationDuration="PT4S"'}) =>
+        '<MPD $attributes><Period>$inside</Period></MPD>';
+    String set(String type, String inside) => '<AdaptationSet mimeType="$type">$inside</AdaptationSet>';
+    const url = 'https://a.io/v/m.mpd';
+
+    test('qualities come best first with their sound, and pieces are numbered', () {
+      final text = mpd(
+        set('video/mp4',
+                r'<SegmentTemplate initialization="$RepresentationID$/i.mp4" media="$RepresentationID$/$Number%03d$.m4s" duration="2"/>'
+                '<Representation id="low" height="360" bandwidth="100"/><Representation id="high" height="720" bandwidth="900"/>') +
+            set('audio/mp4',
+                r'<SegmentTemplate media="s/$Time$.m4s" timescale="10"><SegmentTimeline><S t="0" d="20" r="1"/></SegmentTimeline></SegmentTemplate>'
+                '<Representation id="en" bandwidth="64"/>'),
+      );
+      final v = dashVariants(text, url);
+      expect(v.map((e) => e.label), ['720p', '360p']);
+      expect(v.first.bandwidth, 964);
+      expect(dashMedia(text, v.first.url).segments,
+          ['https://a.io/v/high/i.mp4', 'https://a.io/v/high/001.m4s', 'https://a.io/v/high/002.m4s']);
+      expect(dashMedia(text, v.first.audioUrl!).segments, ['https://a.io/v/s/0.m4s', 'https://a.io/v/s/20.m4s']);
+    });
+
+    test('lists of pieces and single files are read', () {
+      final listed = mpd(set('video/mp4',
+          '<Representation id="a"><BaseURL>all.mp4</BaseURL><SegmentList><Initialization range="0-9"/>'
+          '<SegmentURL mediaRange="10-19"/></SegmentList></Representation>'));
+      final m = dashMedia(listed, dashVariants(listed, url).single.url);
+      expect(m.segments, ['https://a.io/v/all.mp4', 'https://a.io/v/all.mp4']);
+      expect(m.ranges, [(0, 9), (10, 19)]);
+      final whole = mpd(set('video/mp4', '<Representation id="a"><BaseURL>w.mp4</BaseURL><SegmentBase/></Representation>'));
+      expect(dashMedia(whole, '$url#rep=a').segments, ['https://a.io/v/w.mp4']);
+    });
+
+    test('live, protected and non-MP4 manifests are refused', () {
+      for (final text in [
+        mpd('', attributes: 'type="dynamic"'),
+        mpd(set('video/mp4', '<ContentProtection schemeIdUri="x"/><Representation id="a"/>')),
+        mpd(set('video/webm', '<Representation id="a"/>')),
+        'not xml',
+      ]) {
+        expect(() => dashVariants(text, url), throwsA(isA<DashError>()), reason: text);
+      }
+    });
+  });
+
   group('downloading', () {
     late HttpServer server;
     late Directory dir;
@@ -129,7 +209,31 @@ void main() {
       server.listen((request) async {
         final response = request.response;
         final path = request.uri.path;
-        if (path == '/page.mp4') {
+        if (path == '/watch/file') {
+          response.headers.contentType = ContentType('video', 'mp4');
+          response.add([1, 2, 3]);
+        } else if (path == '/watch/hls') {
+          response.headers.contentType = ContentType('application', 'vnd.apple.mpegurl');
+          response.write('#EXTM3U\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST\n');
+        } else if (path == '/watch/dash' || path == '/film.mpd') {
+          response.headers.contentType = ContentType('application', 'dash+xml');
+          response.write(
+            '<MPD mediaPresentationDuration="PT2S"><Period>'
+            '<AdaptationSet mimeType="video/mp4"><Representation id="v" height="480" bandwidth="800">'
+            '<SegmentList><Initialization sourceURL="a.ts"/><SegmentURL media="b.ts"/></SegmentList>'
+            '</Representation></AdaptationSet>'
+            '<AdaptationSet mimeType="audio/mp4"><Representation id="s" bandwidth="80">'
+            '<BaseURL>sound.bin</BaseURL></Representation></AdaptationSet></Period></MPD>',
+          );
+        } else if (path == '/watch/page') {
+          response.headers.contentType = ContentType.html;
+          response.write('<html></html>');
+        } else if (path == '/ranged.m3u8') {
+          response.write(
+            '#EXTM3U\n#EXT-X-MAP:URI="f",BYTERANGE="100@0"\n#EXTINF:1,\n#EXT-X-BYTERANGE:200@100\nf\n'
+            '#EXTINF:1,\n#EXT-X-BYTERANGE:300\nf\n#EXT-X-ENDLIST\n',
+          );
+        } else if (path == '/page.mp4') {
           response.headers.contentType = ContentType.html;
           response.write('<html>expired</html>');
         } else if (path == '/master.m3u8') {
@@ -423,6 +527,50 @@ void main() {
         ..wifiOnly = false
         ..isMetered = null;
       expect(d.status, DownloadStatus.done, reason: d.error);
+    });
+
+    test('addresses without an ending are asked what they are', () async {
+      final base = 'http://127.0.0.1:${server.port}/watch';
+      final files = await DownloadService.instance.findVideos(['$base/file', '$base/page']);
+      expect(files.single.url, '$base/file');
+      expect(files.single.ending, '.mp4');
+      expect((await DownloadService.instance.findVideos(['$base/hls'])).single.hls, isTrue);
+      final dashed = (await DownloadService.instance.findVideos(['$base/dash'])).single;
+      expect((dashed.dash, dashed.label, dashed.size), (true, '480p', 880 ~/ 8 * 2));
+    });
+
+    test('pieces that are stretches of one file arrive exactly', () async {
+      final d = await add('/ranged.m3u8', hls: true, name: 'film.mp4');
+      await settle(d);
+      expect(d.status, DownloadStatus.done, reason: d.error);
+      expect(ranges..sort(), ['bytes=0-99', 'bytes=100-299', 'bytes=300-599']);
+      expect(File(d.path).readAsBytesSync(), data.sublist(0, 600));
+    });
+
+    test('a DASH video and its sound are fetched and joined', () async {
+      final video = (await DownloadService.instance.findVideos(['http://127.0.0.1:${server.port}/film.mpd'])).single;
+      var given = <List<int>>[];
+      DownloadService.instance.toMp4 = (inputs, output) async {
+        given = [for (final path in inputs) File(path).readAsBytesSync()];
+        File(output).writeAsBytesSync([9]);
+        return true;
+      };
+      final d = await DownloadService.instance.add(
+        url: video.url,
+        name: 'film.mp4',
+        folder: dir.path,
+        dash: true,
+        audioUrl: video.audio,
+      );
+      await settle(d);
+      DownloadService.instance.toMp4 = null;
+      expect(d.status, DownloadStatus.done, reason: d.error);
+      expect(given.first, [1, 2, 3]);
+      // The one-file sound was fetched in stretches, all of it
+      expect(given.last, data);
+      expect(File(d.path).readAsBytesSync(), [9]);
+      expect(WebDownload.fromJson(d.toJson()).dash, isTrue);
+      expect(dir.listSync().where((e) => e.path.contains('.part')), isEmpty);
     });
 
     test('every quality of the video is listed with its size, best first', () async {

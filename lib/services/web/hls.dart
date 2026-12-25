@@ -14,8 +14,15 @@ class HlsVariant {
   final String? audioUrl;
 }
 
+/// First and last byte of a piece that is part of a larger file.
+typedef ByteRange = (int, int);
+
 class HlsMedia {
-  HlsMedia(this.segments, {required this.isMp4});
+  HlsMedia(this.segments, {required this.isMp4, List<ByteRange?>? ranges})
+    : ranges = ranges ?? List.filled(segments.length, null);
+
+  /// One for each of [segments]; null is the whole file.
+  final List<ByteRange?> ranges;
 
   /// In order; for an MP4 stream the header comes first.
   final List<String> segments;
@@ -69,28 +76,48 @@ HlsMedia hlsMedia(String text, String baseUrl) {
   if (lines.isEmpty || lines.first != '#EXTM3U') throw HlsError('This is not a video stream');
   final base = Uri.parse(baseUrl);
   final segments = <String>[];
+  final ranges = <ByteRange?>[];
+  final ends = <String, int>{}; // Where the last piece of each file stopped
+  String? wanted; // The range of the piece on the next line
   var isMp4 = false;
+
+  /// "<length>[@<start>]"; without a start it carries on where [after] says.
+  ByteRange range(String text, int? after) {
+    final parts = text.split('@');
+    final length = int.tryParse(parts.first) ?? 0;
+    final start = parts.length > 1 ? int.tryParse(parts[1]) : after;
+    if (length <= 0 || start == null || start < 0) throw HlsError('This kind of stream is not supported yet');
+    return (start, start + length - 1);
+  }
+
   for (final line in lines) {
     if (line.startsWith('#EXT-X-KEY:') && _attribute(line, 'METHOD') != 'NONE') {
       throw HlsError('This video is encrypted (protected), so it cannot be saved');
     }
-    if (line.startsWith('#EXT-X-BYTERANGE') || line.startsWith('#EXT-X-DISCONTINUITY') && isMp4) {
+    if (line.startsWith('#EXT-X-DISCONTINUITY') && isMp4) {
       throw HlsError('This kind of stream is not supported yet');
     }
-    if (line.startsWith('#EXT-X-MAP:')) {
+    if (line.startsWith('#EXT-X-BYTERANGE:')) {
+      wanted = line.substring('#EXT-X-BYTERANGE:'.length);
+    } else if (line.startsWith('#EXT-X-MAP:')) {
       final uri = _attribute(line, 'URI');
-      if (uri == null || line.contains('BYTERANGE') || isMp4) {
-        throw HlsError('This kind of stream is not supported yet');
-      }
+      if (uri == null || isMp4) throw HlsError('This kind of stream is not supported yet');
       isMp4 = true;
+      final part = _attribute(line, 'BYTERANGE');
       segments.insert(0, base.resolve(uri).toString());
+      ranges.insert(0, part == null ? null : range(part, 0));
     } else if (!line.startsWith('#')) {
-      segments.add(base.resolve(line).toString());
+      final url = base.resolve(line).toString();
+      final part = wanted == null ? null : range(wanted, ends[url]);
+      wanted = null;
+      if (part != null) ends[url] = part.$2 + 1;
+      segments.add(url);
+      ranges.add(part);
     }
   }
   if (!lines.contains('#EXT-X-ENDLIST')) throw HlsError('Live streams cannot be saved');
   if (segments.isEmpty) throw HlsError('This stream has no video in it');
-  return HlsMedia(segments, isMp4: isMp4);
+  return HlsMedia(segments, isMp4: isMp4, ranges: ranges);
 }
 
 String? _attribute(String line, String name) {

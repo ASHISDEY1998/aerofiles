@@ -29,7 +29,7 @@ bool isWebAddress(String url) => url.startsWith('http://') || url.startsWith('ht
 /// The first web address in a text another app shared, or null.
 String? linkIn(String text) => RegExp(r'https?://[^\s<>"]+').firstMatch(text)?.group(0);
 
-const _videoEndings = ['.mp4', '.m4v', '.webm', '.mkv', '.mov', '.avi', '.3gp', '.m3u8'];
+const _videoEndings = ['.mp4', '.m4v', '.webm', '.mkv', '.mov', '.avi', '.3gp', '.m3u8', '.mpd'];
 
 /// A request that is a video file or an HLS playlist (not one of its small pieces).
 bool isVideoUrl(String url) {
@@ -39,6 +39,39 @@ bool isVideoUrl(String url) {
 }
 
 bool isHlsUrl(String url) => (Uri.tryParse(url)?.path.toLowerCase() ?? '').endsWith('.m3u8');
+
+bool isDashUrl(String url) => (Uri.tryParse(url)?.path.toLowerCase() ?? '').endsWith('.mpd');
+
+/// Endings that are never a video worth asking the server about.
+final _notVideo = RegExp(
+  r'\.(m?js|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|json|html?|xml|txt|ts|m4s|m4f|vtt|srt|key)$',
+);
+final _videoHint = RegExp(r'video|stream|media|play|manifest|master|hls|dash|mp4|m3u8|mpd');
+
+/// An address without a video ending that still looks like it might deliver one.
+bool isVideoCandidateUrl(String url) {
+  if (!isWebAddress(url) || isVideoUrl(url) || isBlockedForDownload(url)) return false;
+  final uri = Uri.tryParse(url);
+  if (uri == null) return false;
+  final path = uri.path.toLowerCase();
+  return !_notVideo.hasMatch(path) && _videoHint.hasMatch('$path?${uri.query.toLowerCase()}');
+}
+
+/// The name offered for a video: the page's title, else the address. [ending] is what the
+/// server said the file is, for an address that does not say.
+String videoName(String title, String url, {bool stream = false, String ending = ''}) {
+  final fromUrl = fileNameFor(url);
+  final dot = fromUrl.lastIndexOf('.');
+  final end = stream
+      ? '.mp4' // A stream is turned into an MP4 once it has arrived
+      : ending.isNotEmpty
+      ? ending
+      : dot > 0
+      ? fromUrl.substring(dot)
+      : '.mp4';
+  if (title.trim().isNotEmpty) return '${safeFileName(title)}$end';
+  return '${dot > 0 ? fromUrl.substring(0, dot) : fromUrl}$end';
+}
 
 /// Sites whose rules forbid downloading.
 bool isBlockedForDownload(String url) {

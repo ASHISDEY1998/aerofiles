@@ -19,8 +19,9 @@ import '../safe_files.dart';
 import '../transfer_manager_service.dart';
 import '../vfs/local_vfs.dart';
 import '../vfs/vfs_provider.dart';
+import 'dash.dart';
 import 'hls.dart';
-import 'web_links.dart' show isHlsUrl;
+import 'web_links.dart';
 
 enum DownloadStatus { queued, running, paused, failed, done, ready, sent }
 
@@ -33,6 +34,7 @@ class WebDownload {
     this.referer,
     this.userAgent,
     this.hls = false,
+    this.dash = false,
     this.forServer = false,
     this.serverId,
     this.serverFolder,
@@ -48,7 +50,11 @@ class WebDownload {
   final String folder;
   final String? referer;
   final String? userAgent;
+  /// A stream that comes in pieces (HLS or DASH).
   final bool hls;
+
+  /// The pieces are listed by a DASH manifest, not an HLS playlist.
+  final bool dash;
   final bool forServer;
 
   /// The saved server the file goes to, and the folder on it.
@@ -127,6 +133,7 @@ class WebDownload {
     'referer': referer,
     'userAgent': userAgent,
     'hls': hls,
+    'dash': dash,
     'forServer': forServer,
     'serverId': serverId,
     'serverFolder': serverFolder,
@@ -159,6 +166,7 @@ class WebDownload {
         referer: j['referer'] as String?,
         userAgent: j['userAgent'] as String?,
         hls: j['hls'] == true,
+        dash: j['dash'] == true,
         forServer: j['forServer'] == true,
         serverId: j['serverId'] as String?,
         serverFolder: j['serverFolder'] as String?,
@@ -253,15 +261,33 @@ class _Failure implements Exception {
 
 /// One quality [DownloadService.findVideos] found. [size] is -1 if unknown, and a guess for a stream.
 class VideoChoice {
-  VideoChoice(this.url, {this.label = 'Video', this.hls = false, this.size = -1, this.seconds = 0, this.audio});
+  VideoChoice(this.url, {this.label = 'Video', this.hls = false, this.size = -1, this.seconds = 0, this.audio, this.dash = false, this.ending = ''});
   final String url;
   final String? audio;
+  final bool dash;
+
+  /// What the server said the file is, when the address does not say.
+  final String ending;
 
   /// "1080p", or the kind of file when the quality is not known.
   final String label;
   final bool hls;
   final int size;
   final double seconds;
+}
+
+/// The file ending for what a server says it sends, or null if that is no video.
+/// The pieces of a stream (MPEG and MP4 segments) do not count.
+String? _endingOfVideo(String type) {
+  if (type == 'video/mp2t' || type == 'video/iso.segment' || !type.startsWith('video/')) return null;
+  return const {
+        'video/webm': '.webm',
+        'video/x-matroska': '.mkv',
+        'video/quicktime': '.mov',
+        'video/3gpp': '.3gp',
+        'video/x-msvideo': '.avi',
+      }[type] ??
+      '.mp4';
 }
 
 /// "720p" from an address such as .../film_720p.mp4, or null.
@@ -300,6 +326,10 @@ class DownloadService extends ChangeNotifier {
 
   /// Downloads wait while on mobile data.
   bool wifiOnly = false;
+
+  /// How long an address without an ending gets to say what it is.
+  @visibleForTesting
+  Duration probeTimeout = const Duration(seconds: 8);
 
   @visibleForTesting
   Duration wifiCheck = const Duration(seconds: 10);
@@ -352,6 +382,7 @@ class DownloadService extends ChangeNotifier {
     String? referer,
     String? userAgent,
     bool hls = false,
+    bool dash = false,
     int estimate = -1,
     String? audioUrl,
     VfsProvider? server,
@@ -375,7 +406,8 @@ class DownloadService extends ChangeNotifier {
       folder: dir,
       referer: referer,
       userAgent: userAgent,
-      hls: hls,
+      hls: hls || dash,
+      dash: dash,
       forServer: toServer,
       // An encrypted folder is only kept open in memory: saved by id it would get the plain file
       serverId: server == null || server is EncryptedFolderVfs ? serverId : server.providerId,
@@ -665,6 +697,8 @@ class DownloadService extends ChangeNotifier {
   Future<HttpClientResponse> _open(HttpClient client, WebDownload d, String url, [Map<String, String>? extra]) async {
     var uri = Uri.parse(url);
     for (var hop = 0; hop < 8; hop++) {
+      // Checked here so that no redirect, playlist or manifest can lead there
+      if (isBlockedForDownload(uri.toString())) throw _Failure('Downloading from this site is not allowed');
       final request = await client.getUrl(uri);
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
@@ -877,26 +911,71 @@ class DownloadService extends ChangeNotifier {
       return null;
     }
 
-    Future<VideoChoice?> file(String url) async {
-      try {
-        final response = await _open(client, probe, url, {HttpHeaders.rangeHeader: 'bytes=0-0'});
+    /// What the server says an address holds, or null if it does not answer in time.
+    Future<({String type, int size})?> ask(String url) async {
+      Future<({String type, int size})?> request(Map<String, String>? headers) async {
+        final response = await _open(client, probe, url, headers);
         final code = response.statusCode;
         final range = response.headers.value(HttpHeaders.contentRangeHeader) ?? '';
         final size = code == HttpStatus.partialContent
             ? int.tryParse(range.split('/').last) ?? -1
             : response.contentLength;
-        final page = response.headers.contentType?.mimeType == 'text/html';
+        final type = response.headers.contentType?.mimeType.toLowerCase() ?? '';
         response.listen(null).cancel().ignore();
-        if (page || (code != HttpStatus.ok && code != HttpStatus.partialContent)) return null;
-        final ending = p.extension(Uri.parse(url).path).replaceFirst('.', '').toUpperCase();
-        return VideoChoice(url, size: size, label: labels[url] ?? _qualityIn(url) ?? ending);
+        if (code != HttpStatus.ok && code != HttpStatus.partialContent) return null;
+        return (type: type, size: size);
+      }
+
+      try {
+        return await () async {
+          // Some servers refuse a range but answer without one
+          return await request({HttpHeaders.rangeHeader: 'bytes=0-0'}) ?? await request(null);
+        }().timeout(probeTimeout);
       } catch (_) {
         return null;
       }
     }
 
+    VideoChoice fileChoice(String url, int size, [String ending = '']) {
+      final kind = ending.isNotEmpty ? ending : p.extension(Uri.parse(url).path);
+      final label = labels[url] ?? _qualityIn(url) ?? kind.replaceFirst('.', '').toUpperCase();
+      return VideoChoice(url, size: size, label: label, ending: ending);
+    }
+
+    Future<VideoChoice?> file(String url) async {
+      final answer = await ask(url);
+      if (answer == null || answer.type == 'text/html') return null;
+      return fileChoice(url, answer.size);
+    }
+
     try {
-      await Future.wait(urls.where(isHlsUrl).map(look));
+      final allowed = urls.where((u) => isWebAddress(u)).toList();
+      final hlsUrls = allowed.where(isHlsUrl).toList();
+      final dashUrls = allowed.where(isDashUrl).toList();
+      final fileUrls = allowed.where((u) => isVideoUrl(u) && !isHlsUrl(u) && !isDashUrl(u)).toList();
+      // Addresses without an ending: the server is asked what they are, a few at a time
+      final unknown = allowed.where((u) => !isVideoUrl(u)).take(20).toList();
+      final probed = <VideoChoice>[];
+      var next = 0;
+      Future<void> worker() async {
+        while (next < unknown.length) {
+          final url = unknown[next++];
+          final answer = await ask(url);
+          if (answer == null) continue;
+          final ending = _endingOfVideo(answer.type);
+          if (answer.type == 'application/vnd.apple.mpegurl' || answer.type == 'application/x-mpegurl') {
+            hlsUrls.add(url);
+          } else if (answer.type == 'application/dash+xml') {
+            dashUrls.add(url);
+          } else if (ending != null) {
+            probed.add(fileChoice(url, answer.size, ending));
+          }
+        }
+      }
+
+      await Future.wait([for (var i = 0; i < 4; i++) worker()]);
+
+      await Future.wait(hlsUrls.map(look));
       // The longest master is the video; shorter ones are ads and previews
       var streams = <VideoChoice>[];
       for (final variants in masters.values) {
@@ -916,8 +995,29 @@ class DownloadService extends ChangeNotifier {
             ),
         ];
       }
+      for (final url in dashUrls) {
+        try {
+          final variants = dashVariants(await read(url), url);
+          final seconds = variants.first.seconds;
+          if (streams.isNotEmpty && seconds <= streams.first.seconds) continue;
+          streams = [
+            for (final v in variants)
+              VideoChoice(
+                v.url,
+                label: v.label,
+                hls: true,
+                dash: true,
+                audio: v.audioUrl,
+                size: v.bandwidth > 0 && seconds > 0 ? (v.bandwidth / 8 * seconds).round() : -1,
+                seconds: seconds,
+              ),
+          ];
+        } on HlsError catch (e) {
+          refused = e;
+        } catch (_) {}
+      }
       if (streams.isEmpty) {
-        for (final url in urls.where((u) => isHlsUrl(u) && !masters.containsKey(u) && !children.contains(u))) {
+        for (final url in hlsUrls.where((u) => !masters.containsKey(u) && !children.contains(u))) {
           final seconds = await length(url);
           if (seconds == null) continue;
           streams.add(
@@ -926,14 +1026,14 @@ class DownloadService extends ChangeNotifier {
         }
         streams.sort((a, b) => b.seconds.compareTo(a.seconds));
       }
-      var files = (await Future.wait(urls.where((u) => !isHlsUrl(u)).map(file))).nonNulls.toList();
+      final files = [...(await Future.wait(fileUrls.map(file))).nonNulls, ...probed];
       // Previews and ads are tiny beside the video
       if (files.any((f) => f.size > 2 * 1024 * 1024)) {
         files.removeWhere((f) => f.size >= 0 && f.size <= 2 * 1024 * 1024);
       }
       files.sort((a, b) => b.size.compareTo(a.size));
       // With the stream's own list of qualities, only files big enough to matter are added
-      if (masters.isNotEmpty) files.removeWhere((f) => f.size <= 20 * 1024 * 1024);
+      if (masters.isNotEmpty || streams.any((s) => s.dash)) files.removeWhere((f) => f.size <= 20 * 1024 * 1024);
       final seen = <String>{};
       final all = [...streams, ...files].where((v) => seen.add('${v.label} ${v.size}')).toList();
       all.sort((a, b) {
@@ -957,10 +1057,62 @@ class DownloadService extends ChangeNotifier {
     return response.transform(utf8.decoder).join().timeout(const Duration(seconds: 30));
   }
 
-  /// Saves an HLS stream. Each connection takes its own stretch of the segments and writes its
+  /// A DASH track that is one large file is fetched in stretches of this size.
+  static const _stretch = 4 * 1024 * 1024;
+
+  /// The pieces of the stream at [url], from its playlist or manifest.
+  Future<HlsMedia> _media(HttpClient client, WebDownload d, String url) async {
+    final text = await _text(client, d, url);
+    if (!d.dash) return hlsMedia(text, url);
+    final media = dashMedia(text, url);
+    if (media.segments.length > 1 || media.ranges.single != null) return media;
+    // One file: in one piece it would have to fit in memory
+    final file = media.segments.single;
+    final response = await _open(client, d, file, {HttpHeaders.rangeHeader: 'bytes=0-0'});
+    response.listen(null).cancel().ignore();
+    if (response.statusCode >= 400) throw _Failure.refused(response.statusCode);
+    final total = int.tryParse((response.headers.value(HttpHeaders.contentRangeHeader) ?? '').split('/').last);
+    if (response.statusCode != HttpStatus.partialContent || total == null) {
+      throw _Failure('This site will not send this video in pieces');
+    }
+    final ranges = [
+      for (var at = 0; at < total; at += _stretch) (at, (at + _stretch < total ? at + _stretch : total) - 1),
+    ];
+    return HlsMedia(List.filled(ranges.length, file), isMp4: true, ranges: ranges);
+  }
+
+  /// One piece of a stream, whole, checked to be the bytes that were asked for.
+  Future<Uint8List> _piece(HttpClient client, WebDownload d, HlsMedia media, int i) async {
+    final range = media.ranges[i];
+    final response = await _open(client, d, media.segments[i], {
+      if (range != null) HttpHeaders.rangeHeader: 'bytes=${range.$1}-${range.$2}',
+    });
+    final code = response.statusCode;
+    final length = range == null ? null : range.$2 - range.$1 + 1;
+    final fits = range == null
+        ? code == HttpStatus.ok
+        : code == HttpStatus.partialContent
+        ? (response.headers.value(HttpHeaders.contentRangeHeader) ?? '').startsWith('bytes ${range.$1}-${range.$2}/')
+        // The whole file, when that is exactly the stretch asked for
+        : code == HttpStatus.ok && range.$1 == 0 && response.contentLength == length;
+    if (!fits) {
+      response.listen(null).cancel().ignore();
+      if (code >= 500) throw HttpException('Server error $code');
+      if (code >= 400) throw _Failure.refused(code);
+      throw _Failure('The site would not send a part of the video');
+    }
+    final bytes = BytesBuilder();
+    await for (final chunk in response.timeout(const Duration(seconds: 60))) {
+      bytes.add(chunk);
+    }
+    if (length != null && bytes.length != length) throw const HttpException('The download was cut off');
+    return bytes.takeBytes();
+  }
+
+  /// Saves a stream. Each connection takes its own stretch of the segments and writes its
   /// own file; the files are joined at the end.
   Future<void> _fetchStream(WebDownload d, HttpClient client, bool Function() current) async {
-    final media = hlsMedia(await _text(client, d, d.url), d.url);
+    final media = await _media(client, d, d.url);
     if (media.isMp4 && d.name.endsWith('.ts')) d.name = '${p.basenameWithoutExtension(d.name)}.mp4';
     // Without a converter an MPEG stream keeps its own ending
     if (!media.isMp4 && toMp4 == null && d.name.endsWith('.mp4')) {
@@ -984,19 +1136,6 @@ class DownloadService extends ChangeNotifier {
     }
     bool complete(List<int> lane) => lane[2] == lane[1] - lane[0];
 
-    Future<List<int>> piece(String url) async {
-      final response = await _open(client, d, url);
-      if (response.statusCode != HttpStatus.ok) {
-        response.listen(null).cancel().ignore();
-        throw _Failure.refused(response.statusCode);
-      }
-      final bytes = <int>[];
-      await for (final chunk in response.timeout(const Duration(seconds: 60))) {
-        bytes.addAll(chunk);
-      }
-      return bytes;
-    }
-
     if (!d.lanes.every(complete)) {
       for (var i = 0; i < d.lanes.length; i++) {
         final lane = d.lanes[i];
@@ -1019,7 +1158,7 @@ class DownloadService extends ChangeNotifier {
           await out.truncate(lane[3]);
           await out.setPosition(lane[3]);
           while (!complete(lane) && current() && failure == null) {
-            final bytes = await piece(media.segments[lane[0] + lane[2]]);
+            final bytes = await _piece(client, d, media, lane[0] + lane[2]);
             if (!current() || failure != null) return;
             final free = await ArchiveService.freeBytes(d.folder);
             if (free != null && bytes.length > free - _keepFree) throw _Failure('Not enough free space on this phone');
@@ -1079,27 +1218,15 @@ class DownloadService extends ChangeNotifier {
 
   /// The sound of a stream, into its own file beside the picture.
   Future<void> _fetchSound(WebDownload d, HttpClient client, bool Function() current) async {
-    final media = hlsMedia(await _text(client, d, d.audioUrl!), d.audioUrl!);
+    final media = await _media(client, d, d.audioUrl!);
     final out = await File('${d.partPath}.audio').open(mode: FileMode.write);
     final running = <Future<List<int>>>[];
     var next = 0;
-    Future<List<int>> piece(String url) async {
-      final response = await _open(client, d, url);
-      if (response.statusCode != HttpStatus.ok) {
-        response.listen(null).cancel().ignore();
-        throw _Failure.refused(response.statusCode);
-      }
-      final bytes = BytesBuilder();
-      await for (final chunk in response.timeout(const Duration(seconds: 60))) {
-        bytes.add(chunk);
-      }
-      return bytes.takeBytes();
-    }
 
     try {
       for (var done = 0; done < media.segments.length; done++) {
         while (running.length < connections && next < media.segments.length) {
-          running.add(piece(media.segments[next++])..ignore());
+          running.add(_piece(client, d, media, next++)..ignore());
         }
         final bytes = await running.removeAt(0);
         if (!current()) return;
@@ -1154,7 +1281,7 @@ class DownloadService extends ChangeNotifier {
 
   /// A stream written from the start to the end: a server cannot join separate files.
   Future<void> _fetchStreamInOrder(WebDownload d, HttpClient client, bool Function() current, _Target target) async {
-    final media = hlsMedia(await _text(client, d, d.url), d.url);
+    final media = await _media(client, d, d.url);
     // A server cannot convert, so the name says what the stream is
     final ending = media.isMp4 ? '.mp4' : '.ts';
     if (!d.name.endsWith(ending) && d.received == 0) {
@@ -1174,24 +1301,11 @@ class DownloadService extends ChangeNotifier {
     final pending = BytesBuilder();
     var waiting = 0; // Segments collected and not yet written
 
-    Future<List<int>> piece(String url) async {
-      final response = await _open(client, d, url);
-      if (response.statusCode != HttpStatus.ok) {
-        response.listen(null).cancel().ignore();
-        throw _Failure.refused(response.statusCode);
-      }
-      final bytes = BytesBuilder();
-      await for (final chunk in response.timeout(const Duration(seconds: 60))) {
-        bytes.add(chunk);
-      }
-      return bytes.takeBytes();
-    }
-
     try {
       while (d.segmentsDone + waiting < d.segments) {
         // Several on the way at once
         while (running.length < connections && next < d.segments) {
-          running.add(piece(media.segments[next++])..ignore());
+          running.add(_piece(client, d, media, next++)..ignore());
         }
         d.openConnections = running.length;
         final bytes = await running.removeAt(0);
