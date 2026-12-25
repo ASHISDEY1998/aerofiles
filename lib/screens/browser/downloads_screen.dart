@@ -7,6 +7,7 @@ import '../../models/vfs_node.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/web/download_service.dart';
 import '../../theme/apple_theme.dart';
+import '../../widgets/aero_dialog.dart';
 import '../../widgets/aero_toast.dart';
 import '../viewer/file_opener.dart';
 import 'save_download_sheet.dart';
@@ -65,13 +66,42 @@ class DownloadsScreen extends StatelessWidget {
             body: TabBarView(
               children: [
                 _list(progress.toList(), 'Nothing is downloading'),
-                _list(finished.toList(), 'No finished downloads'),
+                finished.isEmpty
+                    ? _list(const [], 'No finished downloads')
+                    : Column(
+                        children: [
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton.icon(
+                              onPressed: () => _confirmClear(context),
+                              icon: const Icon(CupertinoIcons.trash, size: 18),
+                              label: const Text('Clear all records'),
+                            ),
+                          ),
+                          Expanded(child: _list(finished.toList(), 'No finished downloads')),
+                        ],
+                      ),
               ],
             ),
           );
         },
       ),
     );
+  }
+
+  Future<void> _confirmClear(BuildContext context) async {
+    final yes = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (dialog) => AeroDialog(
+        title: const Text('Clear all records?'),
+        content: const Text('Only this list is emptied. The downloaded files are not deleted.'),
+        actions: [
+          AeroDialogAction(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          AeroDialogAction(onPressed: () => Navigator.pop(dialog, true), child: const Text('Clear')),
+        ],
+      ),
+    );
+    if (yes == true) DownloadService.instance.clearFinished();
   }
 
   Widget _list(List<WebDownload> items, String empty) {

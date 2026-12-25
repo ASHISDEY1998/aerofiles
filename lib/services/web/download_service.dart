@@ -427,6 +427,12 @@ class DownloadService extends ChangeNotifier {
     return phone;
   }
 
+  /// Forgets every finished download. No file is touched, on the phone or on a server.
+  void clearFinished() {
+    items.removeWhere((d) => d.status == DownloadStatus.done || d.status == DownloadStatus.sent);
+    _changed();
+  }
+
   bool _queuedForServer(String path) => TransferManagerService.instance.tasks.value.any(
     (t) => t.sourcePath == path && t.status != TransferStatus.completed,
   );

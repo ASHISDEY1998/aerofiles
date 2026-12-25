@@ -327,6 +327,16 @@ void main() {
       });
     });
 
+    test('clearing the records keeps the downloaded files and anything unfinished', () async {
+      final done = await add('/f');
+      await settle(done);
+      final paused = await add('/f', name: 'other.bin');
+      DownloadService.instance.pause(paused);
+      DownloadService.instance.clearFinished();
+      expect(DownloadService.instance.items, [paused]);
+      expect(File(done.path).readAsBytesSync(), data);
+    });
+
     test('every quality of the video is listed with its size, best first', () async {
       final base = 'http://127.0.0.1:${server.port}';
       final videos = await DownloadService.instance.findVideos([
