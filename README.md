@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-arm64-v8a.apk">
-    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v3.0.0_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v3.0.1_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
   </a>
 </p>
 
@@ -27,7 +27,7 @@
 
 ---
 
-## 📲 Direct Downloads (v3.0.0 / Build 116)
+## 📲 Direct Downloads (v3.0.1 / Build 129)
 
 Download the official release for your device:
 
@@ -70,6 +70,11 @@ Download the official release for your device:
 </p>
 
 ---
+
+## 🆕 What's New in v3.0.1
+
+* **Web browser (optional):** turn it on under **Settings → Web Browser** to get a Browser tab with tabs, bookmarks, private tabs, ad blocking and downloads that pause and resume, to your phone or your server. YouTube and protected video cannot be saved.
+* **Fixes:** image previews in the duplicate finder, including HEIC, and several safety fixes for encrypted folders, offline copies and updates.
 
 ## 🆕 What's New in v3.0.0
 

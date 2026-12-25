@@ -101,6 +101,9 @@ class WebDownload {
   int _speedBytes = 0;
   DateTime _speedAt = DateTime.now();
 
+  /// Being turned into an MP4: it cannot be stopped halfway.
+  bool converting = false;
+
   /// Connections fetching this file right now.
   int openConnections = 0;
 
@@ -423,7 +426,7 @@ class DownloadService extends ChangeNotifier {
   }
 
   void pause(WebDownload d) {
-    if (!d.isActive) return;
+    if (!d.isActive || d.converting) return;
     d.status = DownloadStatus.paused;
     _clients.remove(d.id)?.close(force: true);
     _changed();
@@ -680,7 +683,7 @@ class DownloadService extends ChangeNotifier {
   /// Wi-Fi went away while running: start over in the queue, which waits.
   Future<void> _leaveMobileData() async {
     if (!wifiOnly || !(await isMetered?.call() ?? false)) return;
-    for (final d in items.where((d) => d.status == DownloadStatus.running)) {
+    for (final d in items.where((d) => d.status == DownloadStatus.running && !d.converting)) {
       d.status = DownloadStatus.queued;
       _clients.remove(d.id)?.close(force: true);
     }
@@ -698,7 +701,7 @@ class DownloadService extends ChangeNotifier {
     var uri = Uri.parse(url);
     for (var hop = 0; hop < 8; hop++) {
       // Checked here so that no redirect, playlist or manifest can lead there
-      //if (isBlockedForDownload(uri.toString())) throw _Failure('Downloading from this site is not allowed');
+      if (isBlockedForDownload(uri.toString())) throw _Failure('Downloading from this site is not allowed');
       final request = await client.getUrl(uri);
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
@@ -1026,6 +1029,12 @@ class DownloadService extends ChangeNotifier {
         }
         streams.sort((a, b) => b.seconds.compareTo(a.seconds));
       }
+      // One row per quality: some sites offer each at several bit rates, which crowds out the rest.
+      // The first is kept: sound inside before apart, then the higher bit rate
+      if (masters.isNotEmpty || streams.any((s) => s.dash)) {
+        final shown = <String>{};
+        streams.retainWhere((s) => shown.add(s.label));
+      }
       final files = [...(await Future.wait(fileUrls.map(file))).nonNulls, ...probed];
       // Previews and ads are tiny beside the video
       if (files.any((f) => f.size > 2 * 1024 * 1024)) {
@@ -1247,13 +1256,18 @@ class DownloadService extends ChangeNotifier {
     var made = false;
     if (convert != null) {
       d.error = apart ? 'Joining sound and picture' : 'Making an MP4';
+      d.converting = true;
       notifyListeners();
       // The phone converts one at a time
       final turn = _converting.then((_) async {
         made = await convert([d.partPath, if (apart) sound.path], output);
       });
       _converting = turn.catchError((_) {});
-      await turn;
+      try {
+        await turn;
+      } finally {
+        d.converting = false;
+      }
       d.error = null;
     }
     if (made && await File(output).exists()) {

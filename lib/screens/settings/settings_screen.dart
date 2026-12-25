@@ -663,6 +663,27 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
 
                   const SizedBox(height: 22),
 
+                  _buildSectionHeader('BROWSER', isDark),
+                  _buildGroupCard(
+                    isDark: isDark,
+                    children: [
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.compass_fill, AppleColors.systemBlue),
+                        title: 'Web Browser',
+                        subtitle: 'Adds a Browser tab that can save videos and files',
+                        trailing: CupertinoSwitch(
+                          value: _settings.browserEnabled,
+                          activeTrackColor: AppleColors.systemBlue,
+                          onChanged: (val) => _settings.setBrowserEnabled(val),
+                        ),
+                        showDivider: false,
+                        isDark: isDark,
+                      ),
+                    ],
+                  ),
+
+                  const SizedBox(height: 22),
+
                   // Section 3: Security & Privacy
                   _buildSectionHeader('SECURITY & PRIVACY', isDark),
                   _buildGroupCard(

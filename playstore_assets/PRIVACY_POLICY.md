@@ -18,6 +18,7 @@ None of this is sent to the developer or any third party. Android backups are tu
 * **Your servers:** only the servers you add, at the addresses you enter.
 * **AeroLink:** while sharing or scanning is on, AeroFiles announces this device's name on your local Wi-Fi so your other devices can find it. Files move directly between your devices, encrypted.
 * **Updates:** AeroFiles checks `api.github.com` for new versions and downloads updates from `github.com`. GitHub can see your IP address, as described in its privacy statement.
+* **Web browser** (off until you turn it on): pages you open and files you download come from those websites, which see your visit as with any browser. Searches go to the search engine you choose. History, bookmarks and open tabs stay on your phone.
 * **Tailscale:** away from home, AeroFiles can ask the Tailscale app on your phone to connect, and to disconnect later. Traffic to your server then goes through your Tailscale network, under Tailscale's privacy policy.
 * **Diagnostic logs:** only when you tap *Upload Logs*, the app's log is sent to `dpaste.org` as a link that expires after 30 days, and a GitHub issue page opens for you to report it. Passwords and access tokens are removed and IP addresses are shortened, but file and folder names may be included. Anyone with the link can read it. Diagnostic logging is off unless you turn it on.
 

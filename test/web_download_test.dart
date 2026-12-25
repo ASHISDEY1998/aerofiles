@@ -4,6 +4,7 @@ import 'package:aerofiles/services/vfs/local_vfs.dart';
 import 'package:aerofiles/services/vfs/vfs_provider.dart';
 import 'package:flutter/services.dart';
 
+import 'package:aerofiles/services/settings_service.dart';
 import 'package:aerofiles/services/web/ad_block.dart';
 import 'package:aerofiles/services/web/dash.dart';
 import 'package:aerofiles/services/web/download_service.dart';
@@ -118,7 +119,8 @@ void main() {
     expect(isVideoUrl('https://a.io/v/manifest.mpd'), isTrue);
     expect(isVideoCandidateUrl('https://a.io/get?type=video&id=1'), isTrue);
     expect(isVideoCandidateUrl('https://a.io/stream/abc'), isTrue);
-    for (final no in ['https://a.io/video.js', 'https://a.io/v/seg1.m4s', 'https://a.io/about', 'blob:https://a.io/1']) {
+    for (final no in ['https://a.io/video.js', 'https://a.io/v/seg1.m4s', 'https://a.io/about', 'blob:https://a.io/1',
+        'https://r1.googlevideo.com/videoplayback?id=1']) {
       expect(isVideoCandidateUrl(no), isFalse, reason: no);
     }
     expect(isBlockedForDownload('https://youtu.be/1'), isTrue);
@@ -191,6 +193,11 @@ void main() {
     });
   });
 
+  test('the browser stays off until it is turned on', () async {
+    SharedPreferences.setMockInitialValues({});
+    expect(SettingsService.instance.browserEnabled, isFalse);
+  });
+
   group('downloading', () {
     late HttpServer server;
     late Directory dir;
@@ -239,6 +246,12 @@ void main() {
           response.write(
             '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nlow.m3u8\n'
             '#EXT-X-STREAM-INF:BANDWIDTH=1000000\nhigh.m3u8\n',
+          );
+        } else if (path == '/many.m3u8') {
+          response.write(
+            '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900,RESOLUTION=1280x720\nlow.m3u8\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=2000,RESOLUTION=1280x720\nhigh.m3u8\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=500,RESOLUTION=640x360\nsmall.m3u8\n',
           );
         } else if (path == '/apart.m3u8') {
           response.write(
@@ -570,6 +583,27 @@ void main() {
       expect(File(d.path).readAsBytesSync(), [9]);
       expect(WebDownload.fromJson(d.toJson()).dash, isTrue);
       expect(dir.listSync().where((e) => e.path.contains('.part')), isEmpty);
+    });
+
+    test('a download being turned into an MP4 cannot be paused halfway', () async {
+      final video = (await DownloadService.instance.findVideos(['http://127.0.0.1:${server.port}/film.mpd'])).single;
+      late WebDownload d;
+      DownloadService.instance.toMp4 = (inputs, output) async {
+        DownloadService.instance.pause(d);
+        File(output).writeAsBytesSync([9]);
+        return true;
+      };
+      d = await DownloadService.instance
+          .add(url: video.url, name: 'film.mp4', folder: dir.path, dash: true, audioUrl: video.audio);
+      await settle(d);
+      DownloadService.instance.toMp4 = null;
+      expect(d.status, DownloadStatus.done, reason: d.error);
+    });
+
+    test('a quality offered at several bit rates is listed once', () async {
+      final videos = await DownloadService.instance.findVideos(['http://127.0.0.1:${server.port}/many.m3u8']);
+      expect(videos.map((v) => v.label), ['720p', '360p']);
+      expect(videos.first.url, endsWith('/high.m3u8'));
     });
 
     test('every quality of the video is listed with its size, best first', () async {

@@ -19,6 +19,7 @@ import '../services/usb_service.dart';
 import '../services/web/web_links.dart';
 import '../services/vfs/local_vfs.dart';
 import '../theme/apple_theme.dart';
+import '../widgets/aero_toast.dart';
 import 'library/library_tab.dart';
 import 'local/directory_browser_screen.dart';
 import 'local/local_tab.dart';
@@ -51,13 +52,41 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void initState() {
     super.initState();
+    _browser = SettingsService.instance.browserEnabled;
+    SettingsService.instance.addListener(_settingsChanged);
     _initApp();
+  }
+
+  @override
+  void dispose() {
+    SettingsService.instance.removeListener(_settingsChanged);
+    super.dispose();
+  }
+
+  /// Whether the Browser tab is shown.
+  bool _browser = false;
+
+  void _settingsChanged() {
+    final on = SettingsService.instance.browserEnabled;
+    if (on == _browser || !mounted) return;
+    setState(() {
+      _browser = on;
+      if (on) return;
+      // Turned off: the pages are dropped, and nobody is left on a tab that is gone
+      _browserOpened = false;
+      if (_currentIndex == 3) _currentIndex = 0;
+      if (_tabletNavIndex == 7) _tabletNavIndex = 0;
+    });
   }
 
   /// A link shared from another app opens in the browser.
   Future<void> _openSharedLink(String text) async {
     final link = linkIn(text);
     if (link == null || !mounted) return;
+    if (!_browser) {
+      AeroToast.show(context, message: 'Turn on Web Browser in Settings to open links', tone: AeroToastTone.info);
+      return;
+    }
     Navigator.of(context).popUntil((route) => route.isFirst);
     if (BiometricService.instance.isAppLockEnabled) {
       BiometricService.instance.lock();
@@ -368,7 +397,7 @@ class _HomeShellState extends State<HomeShell> {
                     label: 'Network Drives & SMB',
                     isDark: isDark,
                   ),
-                  _buildSidebarItem(
+                  if (_browser) _buildSidebarItem(
                     index: 7,
                     icon: CupertinoIcons.compass_fill,
                     iconColor: AppleColors.systemBlue,
@@ -563,23 +592,23 @@ class _HomeShellState extends State<HomeShell> {
             _currentIndex = index;
             if (index == 3) _browserOpened = true;
           }),
-          items: const [
-            BottomNavigationBarItem(
+          items: [
+            const BottomNavigationBarItem(
               icon: Icon(CupertinoIcons.folder),
               activeIcon: Icon(CupertinoIcons.folder_fill),
               label: 'Local',
             ),
-            BottomNavigationBarItem(
+            const BottomNavigationBarItem(
               icon: Icon(CupertinoIcons.rectangle_grid_2x2),
               activeIcon: Icon(CupertinoIcons.rectangle_grid_2x2_fill),
               label: 'Library',
             ),
-            BottomNavigationBarItem(
+            const BottomNavigationBarItem(
               icon: Icon(CupertinoIcons.globe),
               activeIcon: Icon(CupertinoIcons.globe),
               label: 'Network',
             ),
-            BottomNavigationBarItem(
+            if (_browser) const BottomNavigationBarItem(
               icon: Icon(CupertinoIcons.compass),
               activeIcon: Icon(CupertinoIcons.compass_fill),
               label: 'Browser',

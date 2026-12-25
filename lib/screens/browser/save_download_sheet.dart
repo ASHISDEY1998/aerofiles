@@ -7,6 +7,7 @@ import '../../services/vfs/remote_files.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../services/web/browser_store.dart';
 import '../../services/web/download_service.dart';
+import '../../services/web/hls.dart';
 import '../../services/web/web_links.dart';
 import '../../widgets/aero_toast.dart';
 import '../common/destination_picker_screen.dart';
@@ -35,10 +36,27 @@ Future<bool> askAndDownload(
   int estimate = -1,
   String? audioUrl,
 }) async {
-  // if (isBlockedForDownload(url) || (referer != null && isBlockedForDownload(referer))) {
-  //   AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
-  //   return false;
-  // }
+  if (isBlockedForDownload(url) || (referer != null && isBlockedForDownload(referer))) {
+    AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
+    return false;
+  }
+  // A link to a stream is only its list of pieces: find the video behind it
+  if (!hls && (isHlsUrl(url) || isDashUrl(url))) {
+    VideoChoice? best;
+    try {
+      best = (await DownloadService.instance.findVideos([url], referer: referer, userAgent: userAgent)).firstOrNull;
+    } on HlsError catch (e) {
+      if (context.mounted) AeroToast.show(context, message: e.message, tone: AeroToastTone.warning);
+      return false;
+    }
+    if (!context.mounted) return false;
+    if (best == null) {
+      AeroToast.show(context, message: 'Could not reach the video', tone: AeroToastTone.error);
+      return false;
+    }
+    (url, hls, dash, audioUrl, estimate) = (best.url, true, best.dash, best.audio, best.size);
+    name = videoName('', name, stream: true);
+  }
   final nameField = TextEditingController(text: name);
   VfsProvider vfs = LocalVfs();
   var folder = BrowserStore.downloadFolder;
