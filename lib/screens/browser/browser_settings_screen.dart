@@ -103,6 +103,16 @@ class _BrowserSettingsScreenState extends State<BrowserSettingsScreen> {
             subtitle: Text(BrowserStore.downloadPlace),
             onTap: _pickFolder,
           ),
+          SwitchListTile(
+            secondary: const Icon(CupertinoIcons.wifi),
+            title: const Text('Download on Wi-Fi only'),
+            subtitle: const Text('Downloads wait while you are on mobile data'),
+            value: DownloadService.instance.wifiOnly,
+            onChanged: (only) async {
+              await BrowserStore.setWifiOnly(only);
+              if (mounted) setState(() {});
+            },
+          ),
           ListTile(
             leading: const Icon(CupertinoIcons.bolt),
             title: const Text('Connections per download'),

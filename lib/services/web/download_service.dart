@@ -41,7 +41,7 @@ class WebDownload {
   });
 
   final String id;
-  final String url;
+  String url;
   String name;
 
   /// The folder on this phone it is written to (a private one for server downloads).
@@ -74,6 +74,15 @@ class WebDownload {
   /// A stream fetched over several connections, each taking a stretch of its segments:
   /// [first segment, one past the last, segments done, bytes done].
   List<List<int>> lanes = [];
+
+  /// The sound of a stream that keeps it apart from the picture, fetched after it and joined.
+  String? audioUrl;
+
+  /// The site refused the address it gave: a new one is needed from the page.
+  bool expired = false;
+
+  /// [url] was replaced by a new one for the same file, so what is there is kept.
+  bool relinked = false;
 
   /// Written straight to the server, nothing kept on the phone.
   bool direct = false;
@@ -123,6 +132,9 @@ class WebDownload {
     'serverFolder': serverFolder,
     'lanes': lanes,
     'direct': direct,
+    'audioUrl': audioUrl,
+    'expired': expired,
+    'relinked': relinked,
     'estimate': estimate,
     'status': status.name,
     'received': received,
@@ -162,6 +174,9 @@ class WebDownload {
       ..parts = [for (final part in j['parts'] as List? ?? const []) List<int>.from(part as List)]
       ..lanes = [for (final lane in j['lanes'] as List? ?? const []) List<int>.from(lane as List)]
       ..direct = j['direct'] == true
+      ..audioUrl = j['audioUrl'] as String?
+      ..expired = j['expired'] == true
+      ..relinked = j['relinked'] == true
       ..noSplit = j['noSplit'] == true;
   }
 }
@@ -226,14 +241,21 @@ class _ServerTarget implements _Target {
 class _NoSplit implements Exception {}
 
 class _Failure implements Exception {
-  _Failure(this.message);
+  _Failure(this.message) : expired = false;
+
+  /// A refusal by status code: links that stop working answer with these.
+  _Failure.refused(int code)
+    : expired = const [401, 403, 404, 410].contains(code),
+      message = 'The site refused the download ($code)';
   final String message;
+  final bool expired;
 }
 
 /// One quality [DownloadService.findVideos] found. [size] is -1 if unknown, and a guess for a stream.
 class VideoChoice {
-  VideoChoice(this.url, {this.label = 'Video', this.hls = false, this.size = -1, this.seconds = 0});
+  VideoChoice(this.url, {this.label = 'Video', this.hls = false, this.size = -1, this.seconds = 0, this.audio});
   final String url;
+  final String? audio;
 
   /// "1080p", or the kind of file when the quality is not known.
   final String label;
@@ -269,6 +291,21 @@ class DownloadService extends ChangeNotifier {
 
   @visibleForTesting
   Duration retryStep = const Duration(seconds: 3);
+
+  /// Turns downloaded streams into an MP4; false if this phone cannot. Set at app start.
+  Future<bool> Function(List<String> inputs, String output)? toMp4;
+
+  /// True when the network may cost money. Set at app start.
+  Future<bool> Function()? isMetered;
+
+  /// Downloads wait while on mobile data.
+  bool wifiOnly = false;
+
+  @visibleForTesting
+  Duration wifiCheck = const Duration(seconds: 10);
+  DateTime _lastWifiCheck = DateTime(0);
+  String? _justFinished;
+  Future<void> _converting = Future.value();
 
   /// The browser's cookies for an address; set at app start.
   Future<String?> Function(String url)? cookiesFor;
@@ -316,6 +353,7 @@ class DownloadService extends ChangeNotifier {
     String? userAgent,
     bool hls = false,
     int estimate = -1,
+    String? audioUrl,
     VfsProvider? server,
     String? serverId,
     String? serverFolder,
@@ -343,7 +381,7 @@ class DownloadService extends ChangeNotifier {
       serverId: server == null || server is EncryptedFolderVfs ? serverId : server.providerId,
       serverFolder: serverFolder,
       estimate: estimate,
-    );
+    )..audioUrl = audioUrl;
     if (server != null) _servers[id] = server;
     items.insert(0, d);
     _changed();
@@ -358,6 +396,20 @@ class DownloadService extends ChangeNotifier {
     _clients.remove(d.id)?.close(force: true);
     _changed();
     _pump();
+  }
+
+  /// Carries on a download whose address stopped working, from the new one.
+  void relink(WebDownload d, String url, {String? audioUrl}) {
+    d.url = url;
+    d.audioUrl = audioUrl;
+    d.validator = null;
+    d.expired = false;
+    d.relinked = true;
+    if (d.status == DownloadStatus.failed || d.status == DownloadStatus.paused) {
+      resume(d);
+    } else {
+      _changed();
+    }
   }
 
   void resume(WebDownload d) {
@@ -378,7 +430,7 @@ class DownloadService extends ChangeNotifier {
     if (unfinishedOnServer) unawaited(_removeFromServer(d, server));
     _changed();
     try {
-      for (final path in [d.partPath, for (var i = 0; i < d.lanes.length; i++) d.lanePath(i)]) {
+      for (final path in [d.partPath, '${d.partPath}.audio', '${d.partPath}.mp4', for (var i = 0; i < d.lanes.length; i++) d.lanePath(i)]) {
         final part = File(path);
         if (await part.exists()) await part.delete();
       }
@@ -405,7 +457,7 @@ class DownloadService extends ChangeNotifier {
   Future<_Target> _target(WebDownload d) async {
     final phone = _PhoneTarget(d.partPath);
     final folder = d.serverFolder;
-    if (!d.forServer || folder == null) return phone;
+    if (!d.forServer || folder == null || d.audioUrl != null) return phone;
     // One that started on the phone stays there
     if (!d.direct && (d.received > 0 || await File(d.partPath).exists() || d.lanes.isNotEmpty)) return phone;
     try {
@@ -512,6 +564,7 @@ class DownloadService extends ChangeNotifier {
     client.connectionTimeout = const Duration(seconds: 20);
     _clients[d.id] = client;
     bool current() => identical(_clients[d.id], client) && d.status == DownloadStatus.running;
+    await _waitForWifi(d, current);
     d._speedBytes = d.received;
     d._speedAt = DateTime.now();
     d.speed = 0;
@@ -526,6 +579,12 @@ class DownloadService extends ChangeNotifier {
           d.direct
               ? await _fetchStreamInOrder(d, client, current, target)
               : await _fetchStream(d, client, current);
+          if (current() && d.audioUrl != null) {
+            d.error = 'Getting the sound';
+            notifyListeners();
+            await _fetchSound(d, client, current);
+            d.error = null;
+          }
         } else if (d.parts.isNotEmpty) {
           await _fetchParts(d, client, current, target);
         } else {
@@ -538,11 +597,15 @@ class DownloadService extends ChangeNotifier {
         if (!current()) return;
         // Start again on one connection
         d.noSplit = true;
+        d.relinked = false;
         d.parts = [];
         d.received = 0;
         d.validator = null;
       } on _Failure catch (e) {
-        if (current()) _fail(d, e.message);
+        if (current()) {
+          d.expired = e.expired;
+          _fail(d, e.expired ? 'The link has expired. Open the page and tap download again' : e.message);
+        }
       } on HlsError catch (e) {
         if (current()) _fail(d, e.message);
       } on FileSystemException catch (e) {
@@ -567,6 +630,28 @@ class DownloadService extends ChangeNotifier {
     }
     if (identical(_clients[d.id], client)) _clients.remove(d.id);
     client.close(force: true);
+    _changed();
+    _pump();
+  }
+
+  /// Holds a download while the user wants Wi-Fi only and there is none.
+  Future<void> _waitForWifi(WebDownload d, bool Function() current) async {
+    while (current() && wifiOnly && (await isMetered?.call() ?? false)) {
+      d.error = 'Waiting for Wi-Fi';
+      d.speed = 0;
+      notifyListeners();
+      await Future<void>.delayed(wifiCheck);
+    }
+    if (current()) d.error = null;
+  }
+
+  /// Wi-Fi went away while running: start over in the queue, which waits.
+  Future<void> _leaveMobileData() async {
+    if (!wifiOnly || !(await isMetered?.call() ?? false)) return;
+    for (final d in items.where((d) => d.status == DownloadStatus.running)) {
+      d.status = DownloadStatus.queued;
+      _clients.remove(d.id)?.close(force: true);
+    }
     _changed();
     _pump();
   }
@@ -601,22 +686,24 @@ class DownloadService extends ChangeNotifier {
     var have = await target.size() ?? 0;
     // On a server, blocks can be there that were never counted
     if (d.direct) have = have >= d.received ? d.received : 0;
-    if (d.validator == null) have = 0;
+    // Without something to compare, what is there is only kept for a replaced address
+    if (d.validator == null && !d.relinked) have = 0;
     final response = await _open(client, d, d.url, {
       if (have > 0) HttpHeaders.rangeHeader: 'bytes=$have-',
-      if (have > 0) HttpHeaders.ifRangeHeader: d.validator!,
+      if (have > 0 && d.validator != null) HttpHeaders.ifRangeHeader: d.validator!,
     });
     final code = response.statusCode;
     if (code == HttpStatus.requestedRangeNotSatisfiable && have > 0 && have == d.total) return;
     if (code == HttpStatus.partialContent) {
       final range = response.headers.value(HttpHeaders.contentRangeHeader) ?? '';
       if (!range.startsWith('bytes $have-')) throw _Failure('The server cannot resume this file');
+      if (d.relinked && !range.endsWith('/${d.total}')) throw _NoSplit(); // Not the same file
     } else if (code == HttpStatus.ok) {
       have = 0; // No resume, or the file changed: start over
     } else if (code >= 500) {
       throw HttpException('Server error $code');
     } else {
-      throw _Failure('The site refused the download ($code). The link may have expired');
+      throw _Failure.refused(code);
     }
     final type = response.headers.contentType?.mimeType;
     if (type == 'text/html' && !RegExp(r'\.x?html?$', caseSensitive: false).hasMatch(d.name)) {
@@ -697,6 +784,9 @@ class DownloadService extends ChangeNotifier {
           !range.endsWith('/${d.total}')) {
         response.listen(null).cancel().ignore();
         if (response.statusCode >= 500) throw HttpException('Server error ${response.statusCode}');
+        final refused = _Failure.refused(response.statusCode);
+        // With some of the file here, a refusal means the link ran out, not that parts are unwanted
+        if (refused.expired && d.received > 0) throw refused;
         throw _NoSplit();
       }
       final pending = BytesBuilder();
@@ -810,11 +900,8 @@ class DownloadService extends ChangeNotifier {
       // The longest master is the video; shorter ones are ads and previews
       var streams = <VideoChoice>[];
       for (final variants in masters.values) {
-        final usable = variants.where((v) => !v.separateAudio).toList();
-        if (usable.isEmpty) {
-          refused = HlsError('This stream keeps sound and picture apart, which is not supported yet');
-          continue;
-        }
+        // The same quality with its sound inside is preferred
+        final usable = [...variants.where((v) => !v.separateAudio), ...variants.where((v) => v.separateAudio)];
         final seconds = await length(usable.first.url);
         if (seconds == null || (streams.isNotEmpty && seconds <= streams.first.seconds)) continue;
         streams = [
@@ -823,6 +910,7 @@ class DownloadService extends ChangeNotifier {
               v.url,
               label: v.label,
               hls: true,
+              audio: v.audioUrl,
               size: v.bandwidth > 0 ? (v.bandwidth / 8 * seconds).round() : -1,
               seconds: seconds,
             ),
@@ -864,7 +952,7 @@ class DownloadService extends ChangeNotifier {
   Future<String> _text(HttpClient client, WebDownload d, String url) async {
     final response = await _open(client, d, url);
     if (response.statusCode != HttpStatus.ok) {
-      throw _Failure('The site refused the download (${response.statusCode})');
+      throw _Failure.refused(response.statusCode);
     }
     return response.transform(utf8.decoder).join().timeout(const Duration(seconds: 30));
   }
@@ -874,6 +962,10 @@ class DownloadService extends ChangeNotifier {
   Future<void> _fetchStream(WebDownload d, HttpClient client, bool Function() current) async {
     final media = hlsMedia(await _text(client, d, d.url), d.url);
     if (media.isMp4 && d.name.endsWith('.ts')) d.name = '${p.basenameWithoutExtension(d.name)}.mp4';
+    // Without a converter an MPEG stream keeps its own ending
+    if (!media.isMp4 && toMp4 == null && d.name.endsWith('.mp4')) {
+      d.name = '${p.basenameWithoutExtension(d.name)}.ts';
+    }
     final count = media.segments.length;
     // Continue only with the same list of pieces
     if (d.lanes.isEmpty || d.segments != count) {
@@ -896,7 +988,7 @@ class DownloadService extends ChangeNotifier {
       final response = await _open(client, d, url);
       if (response.statusCode != HttpStatus.ok) {
         response.listen(null).cancel().ignore();
-        throw _Failure('A part of the video is missing (${response.statusCode})');
+        throw _Failure.refused(response.statusCode);
       }
       final bytes = <int>[];
       await for (final chunk in response.timeout(const Duration(seconds: 60))) {
@@ -985,11 +1077,89 @@ class DownloadService extends ChangeNotifier {
     }
   }
 
+  /// The sound of a stream, into its own file beside the picture.
+  Future<void> _fetchSound(WebDownload d, HttpClient client, bool Function() current) async {
+    final media = hlsMedia(await _text(client, d, d.audioUrl!), d.audioUrl!);
+    final out = await File('${d.partPath}.audio').open(mode: FileMode.write);
+    final running = <Future<List<int>>>[];
+    var next = 0;
+    Future<List<int>> piece(String url) async {
+      final response = await _open(client, d, url);
+      if (response.statusCode != HttpStatus.ok) {
+        response.listen(null).cancel().ignore();
+        throw _Failure.refused(response.statusCode);
+      }
+      final bytes = BytesBuilder();
+      await for (final chunk in response.timeout(const Duration(seconds: 60))) {
+        bytes.add(chunk);
+      }
+      return bytes.takeBytes();
+    }
+
+    try {
+      for (var done = 0; done < media.segments.length; done++) {
+        while (running.length < connections && next < media.segments.length) {
+          running.add(piece(media.segments[next++])..ignore());
+        }
+        final bytes = await running.removeAt(0);
+        if (!current()) return;
+        await out.writeFrom(bytes);
+      }
+    } finally {
+      await out.close();
+    }
+  }
+
+  /// Makes the MP4 out of the downloaded stream (and its sound). Returns the file to keep.
+  Future<String> _convert(WebDownload d) async {
+    final convert = toMp4;
+    final sound = File('${d.partPath}.audio');
+    final apart = d.audioUrl != null;
+    if (!d.hls || (!apart && !await _isMpegStream(d.partPath))) return d.partPath;
+    final output = '${d.partPath}.mp4';
+    var made = false;
+    if (convert != null) {
+      d.error = apart ? 'Joining sound and picture' : 'Making an MP4';
+      notifyListeners();
+      // The phone converts one at a time
+      final turn = _converting.then((_) async {
+        made = await convert([d.partPath, if (apart) sound.path], output);
+      });
+      _converting = turn.catchError((_) {});
+      await turn;
+      d.error = null;
+    }
+    if (made && await File(output).exists()) {
+      await File(d.partPath).delete();
+      if (apart) await sound.delete();
+      if (!d.name.endsWith('.mp4')) d.name = '${p.basenameWithoutExtension(d.name)}.mp4';
+      d.received = await File(output).length();
+      return output;
+    }
+    if (apart) throw _Failure('This phone could not join the sound and the picture');
+    // The picture plays as it is, under its own ending
+    d.name = '${p.basenameWithoutExtension(d.name)}.ts';
+    return d.partPath;
+  }
+
+  /// MPEG transport streams start with the byte 0x47.
+  static Future<bool> _isMpegStream(String path) async {
+    final file = await File(path).open();
+    try {
+      return await file.length() > 0 && await file.readByte() == 0x47;
+    } finally {
+      await file.close();
+    }
+  }
+
   /// A stream written from the start to the end: a server cannot join separate files.
   Future<void> _fetchStreamInOrder(WebDownload d, HttpClient client, bool Function() current, _Target target) async {
     final media = hlsMedia(await _text(client, d, d.url), d.url);
-    if (media.isMp4 && d.name.endsWith('.ts') && d.received == 0) {
-      d.name = '${p.basenameWithoutExtension(d.name)}.mp4';
+    // A server cannot convert, so the name says what the stream is
+    final ending = media.isMp4 ? '.mp4' : '.ts';
+    if (!d.name.endsWith(ending) && d.received == 0) {
+      await _removeFromServer(d, _servers[d.id]); // The empty file made under the old name
+      d.name = '${p.basenameWithoutExtension(d.name)}$ending';
       target = await _target(d);
     }
     final resume = d.segments == media.segments.length && (await target.size() ?? 0) >= d.received;
@@ -1008,7 +1178,7 @@ class DownloadService extends ChangeNotifier {
       final response = await _open(client, d, url);
       if (response.statusCode != HttpStatus.ok) {
         response.listen(null).cancel().ignore();
-        throw _Failure('A part of the video is missing (${response.statusCode})');
+        throw _Failure.refused(response.statusCode);
       }
       final bytes = BytesBuilder();
       await for (final chunk in response.timeout(const Duration(seconds: 60))) {
@@ -1063,16 +1233,19 @@ class DownloadService extends ChangeNotifier {
     d.total = d.received;
     d.status = DownloadStatus.sent;
     d.error = null;
+    _justFinished = d.name;
   }
 
   Future<void> _finish(WebDownload d) async {
     if (d.direct) return _finishOnServer(d);
+    final ready = await _convert(d);
     final target = await freePath(d.path);
-    await File(d.partPath).rename(target);
+    await File(ready).rename(target);
     d.name = p.basename(target);
     d.total = d.received;
     if (!d.forServer) {
       d.status = DownloadStatus.done;
+      _justFinished = d.name;
       await RecycleBinService.notifyMediaScanner(target);
       return;
     }
@@ -1090,6 +1263,10 @@ class DownloadService extends ChangeNotifier {
     }
     // So that pieces already fetched survive the app being closed
     if (now.difference(_lastSave) > const Duration(seconds: 3)) unawaited(_save());
+    if (wifiOnly && now.difference(_lastWifiCheck) > const Duration(seconds: 5)) {
+      _lastWifiCheck = now;
+      unawaited(_leaveMobileData());
+    }
     if (now.difference(_lastNotify) < const Duration(milliseconds: 500)) return;
     _lastNotify = now;
     notifyListeners();
@@ -1110,7 +1287,13 @@ class DownloadService extends ChangeNotifier {
     if (running.isEmpty) {
       if (_holding) {
         _holding = false;
-        BackgroundTransferService.stop();
+        // Shown only if the app is not on screen
+        final finished = _justFinished;
+        _justFinished = null;
+        BackgroundTransferService.stop(
+          title: finished == null ? null : 'Download finished',
+          content: finished,
+        );
       }
       return;
     }

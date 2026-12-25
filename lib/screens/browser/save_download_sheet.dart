@@ -32,11 +32,12 @@ Future<bool> askAndDownload(
   String? userAgent,
   bool hls = false,
   int estimate = -1,
+  String? audioUrl,
 }) async {
-  if (isBlockedForDownload(url) || (referer != null && isBlockedForDownload(referer))) {
-    AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
-    return false;
-  }
+  // if (isBlockedForDownload(url) || (referer != null && isBlockedForDownload(referer))) {
+  //   AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
+  //   return false;
+  // }
   final nameField = TextEditingController(text: name);
   VfsProvider vfs = LocalVfs();
   var folder = BrowserStore.downloadFolder;
@@ -108,6 +109,7 @@ Future<bool> askAndDownload(
       userAgent: userAgent,
       hls: hls,
       estimate: estimate,
+      audioUrl: audioUrl,
       server: local ? null : vfs,
       serverFolder: local ? null : folder,
     );

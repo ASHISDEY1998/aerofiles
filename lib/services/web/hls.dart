@@ -2,13 +2,16 @@
 library;
 
 class HlsVariant {
-  HlsVariant(this.url, {required this.label, required this.bandwidth, required this.separateAudio});
+  HlsVariant(this.url, {required this.label, required this.bandwidth, required this.separateAudio, this.audioUrl});
   final String url;
   final String label;
   final int bandwidth;
 
   /// The sound is a stream of its own, which would give a silent file.
   final bool separateAudio;
+
+  /// The playlist of that sound.
+  final String? audioUrl;
 }
 
 class HlsMedia {
@@ -29,10 +32,17 @@ class HlsError implements Exception {
 /// The qualities of a master playlist, best first. Empty if [text] is a media playlist.
 List<HlsVariant> hlsVariants(String text, String baseUrl) {
   final lines = text.split('\n').map((l) => l.trim()).toList();
-  final audioGroups = {
-    for (final l in lines)
-      if (l.startsWith('#EXT-X-MEDIA:') && l.contains('TYPE=AUDIO') && l.contains('URI=')) _attribute(l, 'GROUP-ID'),
-  };
+  // Sound that comes as its own stream, by group: the default one, else the first
+  final audioGroups = <String, String>{};
+  for (final l in lines) {
+    if (!l.startsWith('#EXT-X-MEDIA:') || !l.contains('TYPE=AUDIO')) continue;
+    final group = _attribute(l, 'GROUP-ID');
+    final uri = _attribute(l, 'URI');
+    if (group == null || uri == null) continue;
+    if (!audioGroups.containsKey(group) || _attribute(l, 'DEFAULT') == 'YES') {
+      audioGroups[group] = Uri.parse(baseUrl).resolve(uri).toString();
+    }
+  }
   final variants = <HlsVariant>[];
   for (var i = 0; i < lines.length; i++) {
     if (!lines[i].startsWith('#EXT-X-STREAM-INF:')) continue;
@@ -46,7 +56,8 @@ List<HlsVariant> hlsVariants(String text, String baseUrl) {
         Uri.parse(baseUrl).resolve(uri).toString(),
         label: size != null ? '${size.split('x').last}p' : '${(bandwidth / 1000).round()} kbps',
         bandwidth: bandwidth,
-        separateAudio: audio != null && audioGroups.contains(audio),
+        separateAudio: audioGroups.containsKey(audio),
+        audioUrl: audioGroups[audio],
       ),
     );
   }

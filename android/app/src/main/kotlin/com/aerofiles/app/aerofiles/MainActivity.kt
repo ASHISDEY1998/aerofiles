@@ -683,6 +683,16 @@ class MainActivity : FlutterFragmentActivity() {
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "toMp4" -> {
+                    val inputs = call.argument<List<String>>("inputs") ?: emptyList()
+                    val output = call.argument<String>("output")
+                    if (inputs.isEmpty() || output == null) {
+                        result.success(false)
+                    } else {
+                        MediaJoin.toMp4(applicationContext, inputs, output) { ok -> result.success(ok) }
+                    }
+                }
+                "isMetered" -> result.success(MediaJoin.isMetered(applicationContext))
                 "updateWidgets" -> {
                     HomeWidgets.update(applicationContext, call.argument<String>("favorites"), call.argument<String>("servers"))
                     result.success(true)

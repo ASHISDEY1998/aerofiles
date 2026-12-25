@@ -4,12 +4,14 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../../models/vfs_node.dart';
+import '../../services/media/thumbnail_service.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/web/download_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_dialog.dart';
 import '../../widgets/aero_toast.dart';
 import '../viewer/file_opener.dart';
+import 'browser_tab.dart';
 import 'save_download_sheet.dart';
 
 String sizeText(int bytes) =>
@@ -149,12 +151,7 @@ class _DownloadRow extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 56,
-              height: 56,
-              decoration: BoxDecoration(color: AppleColors.systemBlue, borderRadius: BorderRadius.circular(10)),
-              child: const Icon(CupertinoIcons.film, color: Colors.white),
-            ),
+            _Thumb(d),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -190,6 +187,15 @@ class _DownloadRow extends StatelessWidget {
                 ),
                 if (d.isActive)
                   IconButton(tooltip: 'Pause', icon: const Icon(CupertinoIcons.pause), onPressed: () => service.pause(d))
+                else if (d.expired && d.referer != null)
+                  IconButton(
+                    tooltip: 'Open the page for a new link',
+                    icon: const Icon(CupertinoIcons.compass),
+                    onPressed: () {
+                      BrowserTab.openRequest.value = d.referer;
+                      Navigator.pop(context);
+                    },
+                  )
                 else if (d.status == DownloadStatus.paused || d.status == DownloadStatus.failed)
                   IconButton(tooltip: 'Resume', icon: const Icon(CupertinoIcons.play), onPressed: () => service.resume(d))
                 else if (d.status == DownloadStatus.ready)
@@ -207,6 +213,35 @@ class _DownloadRow extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// A picture of a finished video or image; an icon until there is one.
+class _Thumb extends StatelessWidget {
+  const _Thumb(this.d);
+  final WebDownload d;
+
+  @override
+  Widget build(BuildContext context) {
+    final node = VfsNode(path: d.path, name: d.name, size: 0, isDirectory: false, modified: DateTime(0));
+    final blank = ColoredBox(
+      color: AppleColors.systemBlue,
+      child: Icon(node.isVideo ? CupertinoIcons.film : CupertinoIcons.doc, color: Colors.white),
+    );
+    Widget child = blank;
+    if (d.status == DownloadStatus.done && node.isVideo) {
+      child = FutureBuilder(
+        future: ThumbnailService.instance.getVideoThumbnail(d.path),
+        builder: (context, shot) =>
+            shot.data == null ? blank : Image.memory(shot.data!, fit: BoxFit.cover, gaplessPlayback: true),
+      );
+    } else if (d.status == DownloadStatus.done && node.isImage) {
+      child = Image.file(File(d.path), fit: BoxFit.cover, cacheWidth: 168, errorBuilder: (_, _, _) => blank);
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: SizedBox(width: 56, height: 56, child: child),
     );
   }
 }

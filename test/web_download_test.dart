@@ -14,6 +14,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// A "server" that is really a folder of this computer.
 class _FakeServer extends LocalVfs with NetworkTransfers, RandomWrites {
   @override
+  Future<bool> delete(String path, {bool moveToTrash = true}) async {
+    await File(path).delete();
+    return true;
+  }
+
+  @override
   Future<int?> remoteFileSize(String path) async => await File(path).exists() ? File(path).length() : null;
 
   @override
@@ -131,6 +137,13 @@ void main() {
             '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nlow.m3u8\n'
             '#EXT-X-STREAM-INF:BANDWIDTH=1000000\nhigh.m3u8\n',
           );
+        } else if (path == '/apart.m3u8') {
+          response.write(
+            '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",DEFAULT=YES,URI="sound.m3u8"\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720,AUDIO="a"\nhigh.m3u8\n',
+          );
+        } else if (path == '/gone') {
+          response.statusCode = HttpStatus.forbidden;
         } else if (path.endsWith('.m3u8')) {
           response.write('#EXTM3U\n#EXTINF:1,\na.ts\n#EXTINF:1,\nb.ts\n#EXT-X-ENDLIST\n');
         } else if (path.endsWith('.ts')) {
@@ -325,6 +338,13 @@ void main() {
         expect(File('${remote.path}/f.bin').readAsBytesSync(), data);
         expect(File('${remote.path}/v.ts').readAsBytesSync(), [1, 2, 3]);
       });
+
+      test('a stream keeps its own ending on the server and leaves nothing behind', () async {
+        final d = await toServer('/v.m3u8', hls: true, name: 'film.mp4');
+        await settle(d);
+        expect(d.status, DownloadStatus.sent, reason: d.error);
+        expect(onServer(), ['film.ts']);
+      });
     });
 
     test('clearing the records keeps the downloaded files and anything unfinished', () async {
@@ -335,6 +355,74 @@ void main() {
       DownloadService.instance.clearFinished();
       expect(DownloadService.instance.items, [paused]);
       expect(File(done.path).readAsBytesSync(), data);
+    });
+
+    test('a stream with its sound apart is listed, fetched and joined', () async {
+      final base = 'http://127.0.0.1:${server.port}';
+      final video = (await DownloadService.instance.findVideos(['$base/apart.m3u8'])).single;
+      expect(video.label, '720p');
+      expect(video.audio, '$base/sound.m3u8');
+      var given = <List<int>>[];
+      DownloadService.instance.toMp4 = (inputs, output) async {
+        given = [for (final path in inputs) File(path).readAsBytesSync()];
+        File(output).writeAsBytesSync([9]);
+        return true;
+      };
+      final d = await DownloadService.instance.add(
+        url: video.url,
+        name: 'film.mp4',
+        folder: dir.path,
+        hls: true,
+        audioUrl: video.audio,
+      );
+      await settle(d);
+      DownloadService.instance.toMp4 = null;
+      expect(d.status, DownloadStatus.done, reason: d.error);
+      expect(given, [
+        [1, 2, 3],
+        [1, 2, 3],
+      ]);
+      expect(File(d.path).readAsBytesSync(), [9]);
+      expect(dir.listSync().where((e) => e.path.contains('.part')), isEmpty);
+    });
+
+    test('an expired link is replaced and the download carries on', () async {
+      DownloadService.instance.splitAbove = 1000;
+      final d = await add('/gone');
+      await settle(d);
+      expect(d.status, DownloadStatus.failed);
+      expect(d.expired, isTrue);
+      d
+        ..total = data.length
+        ..parts = [
+          [0, 99999, 100000],
+          [100000, 199999, 500],
+        ];
+      File(d.partPath).writeAsBytesSync(data.sublist(0, 100500));
+      ranges.clear();
+      DownloadService.instance.relink(d, 'http://127.0.0.1:${server.port}/f');
+      await settle(d);
+      expect(d.status, DownloadStatus.done, reason: d.error);
+      expect(ranges, ['bytes=100500-199999']);
+      expect(File(d.path).readAsBytesSync(), data);
+    });
+
+    test('on mobile data a Wi-Fi only download waits', () async {
+      var metered = true;
+      DownloadService.instance
+        ..wifiOnly = true
+        ..wifiCheck = const Duration(milliseconds: 20)
+        ..isMetered = () async => metered;
+      final d = await add('/f');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(d.received, 0);
+      expect(d.error, 'Waiting for Wi-Fi');
+      metered = false;
+      await settle(d);
+      DownloadService.instance
+        ..wifiOnly = false
+        ..isMetered = null;
+      expect(d.status, DownloadStatus.done, reason: d.error);
     });
 
     test('every quality of the video is listed with its size, best first', () async {

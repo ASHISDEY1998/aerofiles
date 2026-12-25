@@ -22,8 +22,19 @@ import 'quality_sheet.dart';
 import 'save_download_sheet.dart';
 
 class _Tab {
-  _Tab([this.url]);
+  _Tab([this.url, this.private = false]);
   final key = UniqueKey();
+
+  /// No history, no visit count, no cache, and not brought back after the app closes.
+  final bool private;
+
+  /// The page is only loaded once the tab has been looked at.
+  bool shown = false;
+  bool desktop = false;
+  late final find = FindInteractionController(
+    onFindResultReceived: (_, active, total, _) => matches.value = total == 0 ? '0/0' : '${active + 1}/$total',
+  );
+  final ValueNotifier<String> matches = ValueNotifier('');
   String? url; // null: the start page
   String title = '';
   String? userAgent;
@@ -55,6 +66,9 @@ class _BrowserTabState extends State<BrowserTab> {
   int _index = 0;
   final _address = TextEditingController();
   final _addressFocus = FocusNode();
+
+  /// The find-in-page bar is open.
+  bool _searching = false;
   bool _finding = false;
 
   /// Where the round download button sits, from the bottom right corner.
@@ -70,8 +84,30 @@ class _BrowserTabState extends State<BrowserTab> {
       if (mounted) setState(() {});
     });
     _addressFocus.addListener(_focusChanged);
-    BrowserTab.openRequest.addListener(_openShared);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _openShared());
+    _restore().then((_) {
+      if (!mounted) return;
+      BrowserTab.openRequest.addListener(_openShared);
+      _openShared();
+    });
+  }
+
+  /// Brings back the tabs that were open.
+  Future<void> _restore() async {
+    final (saved, current) = await BrowserStore.openTabs();
+    if (!mounted || saved.isEmpty || _tabs.length > 1 || _tab.url != null) return;
+    setState(() {
+      _tabs
+        ..clear()
+        ..addAll([for (final (url, title) in saved.take(_maxTabs)) _Tab(url.isEmpty ? null : url)..title = title]);
+      _index = current.clamp(0, _tabs.length - 1);
+      _showAddress();
+    });
+  }
+
+  void _remember() {
+    final kept = _tabs.where((t) => !t.private).toList();
+    final current = kept.indexOf(_tab);
+    BrowserStore.saveTabs([for (final t in kept) (t.url ?? '', t.title)], current < 0 ? 0 : current);
   }
 
   @override
@@ -128,26 +164,30 @@ class _BrowserTabState extends State<BrowserTab> {
     ),
   );
 
-  void _newTab([String? url]) {
-    if (_tab.url == null && url != null) return _go(url);
+  void _newTab([String? url, bool private = false]) {
+    if (_tab.url == null && url != null && _tab.private == private) return _go(url);
     if (_tabs.length >= _maxTabs) {
       AeroToast.show(context, message: 'Close a tab first ($_maxTabs are open)', tone: AeroToastTone.warning);
       return;
     }
     _quiet();
+    _stopSearching();
     setState(() {
-      _tabs.add(_Tab(url));
+      _tabs.add(_Tab(url, private));
       _index = _tabs.length - 1;
       _showAddress();
     });
+    _remember();
   }
 
   void _select(int i) {
     _quiet();
+    _stopSearching();
     setState(() {
       _index = i;
       _showAddress();
     });
+    _remember();
   }
 
   void _close(int i) {
@@ -157,6 +197,7 @@ class _BrowserTabState extends State<BrowserTab> {
       if (_index >= i && _index > 0) _index--;
       _showAddress();
     });
+    _remember();
   }
 
   void _go(String input) {
@@ -172,13 +213,86 @@ class _BrowserTabState extends State<BrowserTab> {
       _showAddress();
     });
     tab.web?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+    _remember();
   }
 
   void _home() {
+    _stopSearching();
     setState(() {
-      _tabs[_index] = _Tab();
+      _tabs[_index] = _Tab(null, _tab.private);
       _showAddress();
     });
+    _remember();
+  }
+
+  void _stopSearching() {
+    if (!_searching) return;
+    _tab.find.clearMatches();
+    _tab.matches.value = '';
+    setState(() => _searching = false);
+  }
+
+  InAppWebViewSettings _settings(_Tab tab) => InAppWebViewSettings(
+    useShouldOverrideUrlLoading: true,
+    useShouldInterceptRequest: true,
+    useOnDownloadStart: true,
+    supportMultipleWindows: true,
+    javaScriptCanOpenWindowsAutomatically: false,
+    // Web pages must never read files of this phone
+    allowFileAccess: false,
+    allowContentAccess: false,
+    mediaPlaybackRequiresUserGesture: true,
+    transparentBackground: false,
+    // Not "incognito": on Android that throws away every cookie, signing the user out everywhere
+    cacheEnabled: !tab.private,
+    preferredContentMode: tab.desktop ? UserPreferredContentMode.DESKTOP : UserPreferredContentMode.MOBILE,
+  );
+
+  Future<void> _toggleDesktop(_Tab tab) async {
+    setState(() => tab.desktop = !tab.desktop);
+    await tab.web?.setSettings(settings: _settings(tab));
+    tab.userAgent = await tab.web?.evaluateJavascript(source: 'navigator.userAgent') as String?;
+    await tab.web?.reload();
+  }
+
+  /// What a long press on a link or a picture offers.
+  Future<void> _held(_Tab tab, InAppWebViewController web, InAppWebViewHitTestResult hit) async {
+    final type = hit.type;
+    final picture =
+        type == InAppWebViewHitTestResultType.IMAGE_TYPE ||
+        type == InAppWebViewHitTestResultType.SRC_IMAGE_ANCHOR_TYPE;
+    String? link;
+    if (type == InAppWebViewHitTestResultType.SRC_ANCHOR_TYPE) {
+      link = hit.extra;
+    } else if (type == InAppWebViewHitTestResultType.SRC_IMAGE_ANCHOR_TYPE) {
+      link = (await web.requestFocusNodeHref())?.url?.toString();
+    }
+    final image = picture ? hit.extra : null;
+    final main = link != null && isWebAddress(link) ? link : null;
+    final shot = image != null && isWebAddress(image) ? image : null;
+    if ((main == null && shot == null) || !mounted) return;
+    final choice = await _pick<String>(main ?? shot!, [
+      if (main != null) ...[
+        ('Open in new tab', null, CupertinoIcons.plus_app, 'open'),
+        ('Open in private tab', null, CupertinoIcons.eye_slash, 'private'),
+        ('Copy link', null, CupertinoIcons.doc_on_doc, 'copy'),
+        ('Download link', null, CupertinoIcons.arrow_down_doc, 'link'),
+      ],
+      if (shot != null) ('Download image', null, CupertinoIcons.photo, 'image'),
+    ]);
+    if (choice == null || !mounted) return;
+    switch (choice) {
+      case 'open':
+        _newTab(main, tab.private);
+      case 'private':
+        _newTab(main, true);
+      case 'copy':
+        await Clipboard.setData(ClipboardData(text: main!));
+        if (mounted) AeroToast.show(context, message: 'Link copied');
+      case 'link' || 'image':
+        final url = choice == 'link' ? main! : shot!;
+        await askAndDownload(context, url: url, name: fileNameFor(url), referer: tab.url, userAgent: tab.userAgent);
+    }
   }
 
   Future<void> _navigated(_Tab tab, String url) async {
@@ -191,6 +305,7 @@ class _BrowserTabState extends State<BrowserTab> {
       tab.canGoForward = forward;
       if (tab == _tab && !_addressFocus.hasFocus) _showAddress();
     });
+    _remember();
   }
 
   void _sawVideo(_Tab tab, String url) {
@@ -202,9 +317,10 @@ class _BrowserTabState extends State<BrowserTab> {
   String _videoName(_Tab tab, String url) {
     final fromUrl = fileNameFor(url);
     final title = safeFileName(tab.title);
-    if (tab.title.trim().isEmpty) return isHlsUrl(url) ? '${fromUrl.split('.').first}.ts' : fromUrl;
-    final ending = isHlsUrl(url) ? '.ts' : fromUrl.substring(fromUrl.lastIndexOf('.'));
-    return '$title$ending';
+    // A stream is turned into an MP4 once it has arrived
+    final ending = isHlsUrl(url) ? '.mp4' : fromUrl.substring(fromUrl.lastIndexOf('.'));
+    if (tab.title.trim().isNotEmpty) return '$title$ending';
+    return isHlsUrl(url) ? '${fromUrl.split('.').first}.mp4' : fromUrl;
   }
 
   /// Looks for videos the page holds, also ones it has not started to load, and returns the
@@ -234,10 +350,10 @@ class _BrowserTabState extends State<BrowserTab> {
   Future<void> _saveVideo() async {
     final tab = _tab;
     if (tab.url == null || _finding) return;
-    if (isBlockedForDownload(tab.url!)) {
-      AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
-      return;
-    }
+    // if (isBlockedForDownload(tab.url!)) {
+    //   AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
+    //   return;
+    // }
     setState(() => _finding = true);
     final List<VideoChoice> videos;
     try {
@@ -281,8 +397,19 @@ class _BrowserTabState extends State<BrowserTab> {
 
   Future<void> _save(_Tab tab, QualityPick pick) async {
     final video = pick.video;
-    if (isBlockedForDownload(video.url)) {
-      AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
+    // if (isBlockedForDownload(video.url)) {
+    //   AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
+    //   return;
+    // }
+    // The same video from the same page, after its old link stopped working
+    for (final old in DownloadService.instance.items) {
+      if (!old.expired || old.referer != tab.url || old.hls != video.hls) continue;
+      final same = video.hls
+          ? old.estimate > 0 && (old.estimate - video.size).abs() <= old.estimate * 0.02
+          : old.total == video.size;
+      if (!same) continue;
+      DownloadService.instance.relink(old, video.url, audioUrl: video.audio);
+      AeroToast.show(context, message: 'Carrying on ${old.name} with the new link');
       return;
     }
     if (DownloadService.instance.items.any((d) => d.url == video.url && d.status != DownloadStatus.done && d.status != DownloadStatus.sent)) {
@@ -298,6 +425,7 @@ class _BrowserTabState extends State<BrowserTab> {
         userAgent: tab.userAgent,
         hls: video.hls,
         estimate: video.hls ? video.size : -1,
+        audioUrl: video.audio,
       );
       return;
     }
@@ -312,6 +440,7 @@ class _BrowserTabState extends State<BrowserTab> {
         userAgent: tab.userAgent,
         hls: video.hls,
         estimate: video.hls ? video.size : -1,
+        audioUrl: video.audio,
       );
       if (mounted) AeroToast.show(context, message: 'Downloading ${safeFileName(pick.name)}');
     } catch (_) {
@@ -326,24 +455,17 @@ class _BrowserTabState extends State<BrowserTab> {
   }
 
   Widget _webView(_Tab tab) {
+    if (tab == _tab) tab.shown = true;
+    if (!tab.shown) return const SizedBox.shrink();
     if (tab.url == null) {
       return BrowserStartPage(onOpen: _go, onSearch: _addressFocus.requestFocus);
     }
     return InAppWebView(
       key: tab.key,
       initialUrlRequest: URLRequest(url: WebUri(tab.url!)),
-      initialSettings: InAppWebViewSettings(
-        useShouldOverrideUrlLoading: true,
-        useShouldInterceptRequest: true,
-        useOnDownloadStart: true,
-        supportMultipleWindows: true,
-        javaScriptCanOpenWindowsAutomatically: false,
-        // Web pages must never read files of this phone
-        allowFileAccess: false,
-        allowContentAccess: false,
-        mediaPlaybackRequiresUserGesture: true,
-        transparentBackground: false,
-      ),
+      initialSettings: _settings(tab),
+      findInteractionController: tab.find,
+      onLongPressHitTestResult: (web, hit) => _held(tab, web, hit),
       onWebViewCreated: (web) async {
         tab.web = web;
         tab.userAgent = await web.evaluateJavascript(source: 'navigator.userAgent') as String?;
@@ -361,7 +483,7 @@ class _BrowserTabState extends State<BrowserTab> {
         final url = request.request.url?.toString() ?? '';
         // Only windows the user asked for with a tap; other pop-ups are dropped
         if ((request.hasGesture ?? false) && isWebAddress(url) && !(BrowserStore.blockAds && isAdUrl(url))) {
-          _newTab(url);
+          _newTab(url, tab.private);
         }
         return false;
       },
@@ -373,13 +495,15 @@ class _BrowserTabState extends State<BrowserTab> {
       },
       onLoadStop: (web, url) {
         setState(() => tab.progress = 1);
-        if (url != null) BrowserStore.countVisit(url.toString());
+        if (url != null && !tab.private) BrowserStore.countVisit(url.toString());
         _scan(tab);
       },
       onProgressChanged: (web, progress) => setState(() => tab.progress = progress / 100),
       onTitleChanged: (web, title) {
         tab.title = title ?? '';
-        if (tab.url != null && tab.title.isNotEmpty) BrowserStore.addHistory(tab.url!, tab.title);
+        if (tab.url == null || tab.title.isEmpty || tab.private) return;
+        BrowserStore.addHistory(tab.url!, tab.title);
+        _remember();
       },
       onUpdateVisitedHistory: (web, url, isReload) {
         if (url != null) _navigated(tab, url.toString());
@@ -447,6 +571,7 @@ class _BrowserTabState extends State<BrowserTab> {
               for (var i = 0; i < _tabs.length; i++)
                 ListTile(
                   selected: i == _index,
+                  leading: Icon(_tabs[i].private ? CupertinoIcons.eye_slash : CupertinoIcons.globe),
                   title: Text(
                     _tabs[i].title.isEmpty ? (_tabs[i].url ?? 'New tab') : _tabs[i].title,
                     maxLines: 1,
@@ -490,6 +615,14 @@ class _BrowserTabState extends State<BrowserTab> {
       ],
       rows: [
         ('New tab', CupertinoIcons.plus_app, 'new'),
+        ('New private tab', CupertinoIcons.eye_slash, 'private'),
+        if (url != null) ('Find in page', CupertinoIcons.search, 'find'),
+        if (url != null)
+          (
+            tab.desktop ? 'Mobile site' : 'Desktop site',
+            tab.desktop ? CupertinoIcons.device_phone_portrait : CupertinoIcons.desktopcomputer,
+            'desktop',
+          ),
         ('Bookmarks', CupertinoIcons.book, 'bookmarks'),
         ('History', CupertinoIcons.clock, 'history'),
         ('Downloads', CupertinoIcons.arrow_down_circle, 'downloads'),
@@ -508,6 +641,12 @@ class _BrowserTabState extends State<BrowserTab> {
         _home();
       case 'new':
         _newTab();
+      case 'private':
+        _newTab(null, true);
+      case 'find':
+        setState(() => _searching = true);
+      case 'desktop':
+        await _toggleDesktop(tab);
       case 'bookmark':
         if (url == null) return;
         final added = await BrowserStore.toggleBookmark(url, tab.title);
@@ -547,6 +686,10 @@ class _BrowserTabState extends State<BrowserTab> {
       padding: const EdgeInsets.only(left: 12),
       child: Row(
         children: [
+          if (tab.private) ...[
+            const Icon(CupertinoIcons.eye_slash, size: 15, color: AppleColors.systemIndigo),
+            const SizedBox(width: 6),
+          ],
           Icon(
             tab.url == null
                 ? CupertinoIcons.search
@@ -558,7 +701,7 @@ class _BrowserTabState extends State<BrowserTab> {
             child: CupertinoTextField.borderless(
               controller: _address,
               focusNode: _addressFocus,
-              placeholder: 'Search or type URL',
+              placeholder: tab.private ? 'Private: search or type URL' : 'Search or type URL',
               placeholderStyle: TextStyle(
                 fontSize: 15,
                 color: dark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
@@ -620,6 +763,42 @@ class _BrowserTabState extends State<BrowserTab> {
     );
   }
 
+  Widget _findBar(_Tab tab) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 6, 4, 4),
+    child: Row(
+      children: [
+        Expanded(
+          child: TextField(
+            autofocus: true,
+            textInputAction: TextInputAction.search,
+            decoration: const InputDecoration(hintText: 'Find in page', isDense: true, border: InputBorder.none),
+            onChanged: (text) {
+              if (text.isEmpty) {
+                tab.find.clearMatches();
+                tab.matches.value = '';
+              } else {
+                tab.find.findAll(find: text);
+              }
+            },
+            onSubmitted: (_) => tab.find.findNext(),
+          ),
+        ),
+        ValueListenableBuilder(valueListenable: tab.matches, builder: (_, count, _) => Text(count)),
+        IconButton(
+          tooltip: 'Previous',
+          icon: const Icon(CupertinoIcons.chevron_up, size: 20),
+          onPressed: () => tab.find.findNext(forward: false),
+        ),
+        IconButton(
+          tooltip: 'Next',
+          icon: const Icon(CupertinoIcons.chevron_down, size: 20),
+          onPressed: () => tab.find.findNext(),
+        ),
+        IconButton(tooltip: 'Close', icon: const Icon(CupertinoIcons.xmark, size: 20), onPressed: _stopSearching),
+      ],
+    ),
+  );
+
   /// Grey until the page has a video, then blue. It can be dragged out of the way.
   Widget _videoButton(_Tab tab, Size space, bool dark) {
     const size = 56.0;
@@ -674,10 +853,12 @@ class _BrowserTabState extends State<BrowserTab> {
     final typing = _addressFocus.hasFocus;
     return PopScope(
       // Back walks the page history, then returns to the start page
-      canPop: !widget.isActive || tab.url == null,
+      canPop: !widget.isActive || (tab.url == null && !_searching),
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (tab.canGoBack) {
+        if (_searching) {
+          _stopSearching();
+        } else if (tab.canGoBack) {
           tab.web?.goBack();
         } else {
           _home();
@@ -689,6 +870,9 @@ class _BrowserTabState extends State<BrowserTab> {
           bottom: false,
           child: Column(
             children: [
+              if (_searching)
+                _findBar(tab)
+              else
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 6, 4, 4),
                 child: Row(

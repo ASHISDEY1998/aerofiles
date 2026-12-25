@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -32,8 +33,24 @@ class BrowserStore {
     _downloadFolder = prefs.getString('web_download_folder');
     final server = prefs.getStringList('web_download_server');
     downloadServer = server == null || server.length != 3 ? null : (id: server[0], path: server[1], name: server[2]);
+    DownloadService.instance.wifiOnly = prefs.getBool('web_wifi_only') ?? false;
     DownloadService.instance.connections = prefs.getInt('web_connections') ?? 4;
   }
+
+  static Future<void> setWifiOnly(bool only) async {
+    DownloadService.instance.wifiOnly = only;
+    await (await SharedPreferences.getInstance()).setBool('web_wifi_only', only);
+  }
+
+  /// The open tabs as (address, title); an empty address is the start page. Private ones
+  /// are never given to this.
+  static Future<void> saveTabs(List<(String, String)> tabs, int current) async {
+    await _write('web_tabs', tabs);
+    await (await SharedPreferences.getInstance()).setInt('web_tab_current', current);
+  }
+
+  static Future<(List<(String, String)>, int)> openTabs() async =>
+      (await _read('web_tabs'), (await SharedPreferences.getInstance()).getInt('web_tab_current') ?? 0);
 
   static Future<void> setSearchEngine(String name) async {
     searchEngine = name;
@@ -88,7 +105,23 @@ class BrowserStore {
     return [for (final e in entries.take(count)) e.key];
   }
 
+  static const _native = MethodChannel('com.aerofiles.app/storage');
+
   static void connectDownloads() {
+    DownloadService.instance.toMp4 = (inputs, output) async {
+      try {
+        return await _native.invokeMethod<bool>('toMp4', {'inputs': inputs, 'output': output}) ?? false;
+      } catch (_) {
+        return false;
+      }
+    };
+    DownloadService.instance.isMetered = () async {
+      try {
+        return await _native.invokeMethod<bool>('isMetered') ?? false;
+      } catch (_) {
+        return false;
+      }
+    };
     DownloadService.instance.cookiesFor = (url) async {
       final cookies = await CookieManager.instance().getCookies(url: WebUri(url));
       return cookies.map((c) => '${c.name}=${c.value}').join('; ');
@@ -138,6 +171,7 @@ class BrowserStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_historyKey);
     await prefs.remove(_visitsKey);
+    await prefs.remove('web_tabs');
     await CookieManager.instance().deleteAllCookies();
     await WebStorageManager.instance().deleteAllData();
     await InAppWebViewController.clearAllCache();
