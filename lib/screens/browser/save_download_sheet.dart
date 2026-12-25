@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../models/vfs_node.dart';
 import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/vfs_provider.dart';
+import '../../services/web/browser_store.dart';
 import '../../services/web/download_service.dart';
 import '../../services/web/web_links.dart';
 import '../../widgets/aero_toast.dart';
@@ -12,15 +13,17 @@ import '../common/destination_picker_screen.dart';
 /// The folder picker for a download: a folder on this phone or on a saved server.
 Future<(VfsProvider, String)?> pickDownloadFolder(BuildContext context, String name) async {
   final node = VfsNode(path: '/$name', name: name, size: 0, isDirectory: false, modified: DateTime.now());
-  final result = await Navigator.of(context, rootNavigator: true).push<Map<String, dynamic>>(CupertinoPageRoute(
-    builder: (_) => DestinationPickerScreen(actionTitle: 'Save', itemsToTransfer: [node], localVfs: LocalVfs()),
-  ));
+  final result = await Navigator.of(context, rootNavigator: true).push<Map<String, dynamic>>(
+    CupertinoPageRoute(
+      builder: (_) => DestinationPickerScreen(actionTitle: 'Save', itemsToTransfer: [node], localVfs: LocalVfs()),
+    ),
+  );
   if (result == null) return null;
   return (result['vfs'] as VfsProvider, result['path'] as String);
 }
 
-/// Asks for the name and the folder, then starts the download. Nothing downloads without this.
-Future<void> askAndDownload(
+/// Asks for the name and the folder, then starts the download. True if it started.
+Future<bool> askAndDownload(
   BuildContext context, {
   required String url,
   required String name,
@@ -30,11 +33,11 @@ Future<void> askAndDownload(
 }) async {
   if (isBlockedForDownload(url) || (referer != null && isBlockedForDownload(referer))) {
     AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
-    return;
+    return false;
   }
   final nameField = TextEditingController(text: name);
   VfsProvider vfs = LocalVfs();
-  var folder = '${LocalVfs().rootPath}/Download';
+  var folder = BrowserStore.downloadFolder;
 
   final start = await showModalBottomSheet<bool>(
     context: context,
@@ -50,7 +53,10 @@ Future<void> askAndDownload(
             children: [
               const Text('Download', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
               const SizedBox(height: 12),
-              TextField(controller: nameField, decoration: const InputDecoration(labelText: 'File name')),
+              TextField(
+                controller: nameField,
+                decoration: const InputDecoration(labelText: 'File name'),
+              ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(CupertinoIcons.folder),
@@ -65,8 +71,10 @@ Future<void> askAndDownload(
               if (nameField.text.toLowerCase().endsWith('.apk'))
                 const Padding(
                   padding: EdgeInsets.only(bottom: 8),
-                  child: Text('This is an app installer. Only install it if you trust this site.',
-                      style: TextStyle(color: Colors.orange)),
+                  child: Text(
+                    'This is an app installer. Only install it if you trust this site.',
+                    style: TextStyle(color: Colors.orange),
+                  ),
                 ),
               CupertinoButton.filled(onPressed: () => Navigator.pop(sheet, true), child: const Text('Download')),
             ],
@@ -75,7 +83,7 @@ Future<void> askAndDownload(
       ),
     ),
   );
-  if (start != true || !context.mounted) return;
+  if (start != true || !context.mounted) return false;
 
   var finalName = safeFileName(nameField.text);
   // Keep the ending if it was typed away
@@ -93,10 +101,11 @@ Future<void> askAndDownload(
       server: local ? null : vfs,
       serverFolder: local ? null : folder,
     );
-    if (context.mounted) AeroToast.show(context, message: 'Downloading "$finalName"', tone: AeroToastTone.info);
+    return true;
   } catch (e) {
     if (context.mounted) {
       AeroToast.show(context, message: 'Could not start the download', tone: AeroToastTone.error);
     }
+    return false;
   }
 }

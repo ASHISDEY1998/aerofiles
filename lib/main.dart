@@ -58,6 +58,7 @@ void main() async {
   await UsbService.instance.init();
 
   BrowserStore.connectDownloads();
+  await BrowserStore.loadSettings();
 
   BackgroundTransferService.init(
     onOpenTransfers: () {

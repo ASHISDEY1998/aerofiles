@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:aerofiles/services/web/ad_block.dart';
 import 'package:aerofiles/services/web/download_service.dart';
 import 'package:aerofiles/services/web/hls.dart';
 import 'package:aerofiles/services/web/web_links.dart';
@@ -13,8 +14,9 @@ void main() {
     test('the address bar opens sites and searches for the rest', () {
       expect(addressFor('https://example.com/a'), 'https://example.com/a');
       expect(addressFor('example.com'), 'https://example.com');
-      expect(addressFor('funny cats'), 'https://duckduckgo.com/?q=funny+cats');
-      expect(addressFor('file:///sdcard/x'), startsWith('https://duckduckgo.com/'));
+      expect(addressFor('funny cats'), 'https://search.brave.com/search?q=funny+cats');
+      expect(addressFor('cats', engine: 'DuckDuckGo'), 'https://duckduckgo.com/?q=cats');
+      expect(addressFor('file:///sdcard/x'), startsWith('https://search.brave.com/search'));
       expect(linkIn('Look: https://a.io/v.mp4 nice'), 'https://a.io/v.mp4');
     });
 
@@ -30,6 +32,13 @@ void main() {
       expect(isBlockedForDownload('https://m.youtube.com/watch?v=1'), isTrue);
       expect(isBlockedForDownload('https://notyoutube.com/a.mp4'), isFalse);
     });
+  });
+
+  test('ad sites are blocked, look-alikes and ordinary sites are not', () {
+    expect(isAdUrl('https://securepubads.g.doubleclick.net/tag.js'), isTrue);
+    expect(isAdUrl('https://popads.net/x'), isTrue);
+    expect(isAdUrl('https://notdoubleclick.net/x'), isFalse);
+    expect(isAdUrl('https://example.com/?u=doubleclick.net'), isFalse);
   });
 
   group('streams', () {
@@ -63,6 +72,7 @@ void main() {
       HttpOverrides.global = null; // Real requests to the test server
       SharedPreferences.setMockInitialValues({});
       DownloadService.instance.reset();
+      DownloadService.instance.splitAbove = 8 * 1024 * 1024;
       ranges.clear();
       dir = Directory.systemTemp.createTempSync('web_dl');
       server = await HttpServer.bind('127.0.0.1', 0);
@@ -78,16 +88,25 @@ void main() {
           response.add(path.endsWith('a.ts') ? [1, 2] : [3]);
         } else {
           response.headers.set(HttpHeaders.etagHeader, '"v1"');
+          if (path != '/noranges') response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+          var to = data.length - 1;
           final range = request.headers.value(HttpHeaders.rangeHeader);
           var from = 0;
           if (range != null) {
             ranges.add(range);
-            from = int.parse(RegExp(r'\d+').firstMatch(range)!.group(0)!);
-            response.statusCode = HttpStatus.partialContent;
-            response.headers.set(HttpHeaders.contentRangeHeader, 'bytes $from-${data.length - 1}/${data.length}');
+            final match = RegExp(r'(\d+)-(\d*)').firstMatch(range)!;
+            from = int.parse(match.group(1)!);
+            if (match.group(2)!.isNotEmpty) to = int.parse(match.group(2)!);
+            if (path != '/refuses') {
+              response.statusCode = HttpStatus.partialContent;
+              response.headers.set(HttpHeaders.contentRangeHeader, 'bytes $from-$to/${data.length}');
+            } else {
+              from = 0;
+              to = data.length - 1;
+            }
           }
-          response.contentLength = data.length - from;
-          response.add(data.sublist(from));
+          response.contentLength = to - from + 1;
+          response.add(data.sublist(from, to + 1));
         }
         await response.close();
       });
@@ -126,6 +145,44 @@ void main() {
       await settle(d);
       expect(d.status, DownloadStatus.done, reason: d.error);
       expect(ranges, ['bytes=1000-']);
+      expect(File(d.path).readAsBytesSync(), data);
+    });
+
+    test('a large file is fetched in pieces and put together exactly', () async {
+      DownloadService.instance.splitAbove = 1000;
+      final d = await add('/f');
+      await settle(d);
+      expect(d.status, DownloadStatus.done, reason: d.error);
+      expect(ranges.toSet(), {'bytes=0-49999', 'bytes=50000-99999', 'bytes=100000-149999', 'bytes=150000-199999'});
+      expect(File(d.path).readAsBytesSync(), data);
+    });
+
+    test('a resumed split download keeps what it has and fetches the rest', () async {
+      DownloadService.instance.splitAbove = 1000;
+      final d = await add('/f');
+      DownloadService.instance.pause(d);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      ranges.clear();
+      d
+        ..validator = '"v1"'
+        ..total = data.length
+        ..parts = [
+          [0, 99999, 100000],
+          [100000, 199999, 500],
+        ];
+      File(d.partPath).writeAsBytesSync(data.sublist(0, 100500));
+      DownloadService.instance.resume(d);
+      await settle(d);
+      expect(d.status, DownloadStatus.done, reason: d.error);
+      expect(ranges, ['bytes=100500-199999']);
+      expect(File(d.path).readAsBytesSync(), data);
+    });
+
+    test('a server that will not give pieces is downloaded in one go', () async {
+      DownloadService.instance.splitAbove = 1000;
+      final d = await add('/refuses');
+      await settle(d);
+      expect(d.status, DownloadStatus.done, reason: d.error);
       expect(File(d.path).readAsBytesSync(), data);
     });
 

@@ -8,12 +8,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import '../../services/web/ad_block.dart';
 import '../../services/web/browser_store.dart';
 import '../../services/web/download_service.dart';
 import '../../services/web/hls.dart';
 import '../../services/web/web_links.dart';
+import '../../theme/apple_theme.dart';
 import '../../widgets/aero_dialog.dart';
 import '../../widgets/aero_toast.dart';
+import 'browser_settings_screen.dart';
+import 'browser_start_page.dart';
+import 'downloads_panel.dart';
 import 'downloads_screen.dart';
 import 'save_download_sheet.dart';
 
@@ -51,7 +56,10 @@ class _BrowserTabState extends State<BrowserTab> {
   int _index = 0;
   final _address = TextEditingController();
   final _addressFocus = FocusNode();
-  List<(String, String)> _bookmarks = [];
+  bool _panelOpen = false;
+
+  /// Where the round download button sits, from the bottom right corner.
+  Offset _button = const Offset(16, 24);
 
   _Tab get _tab => _tabs[_index];
 
@@ -59,7 +67,10 @@ class _BrowserTabState extends State<BrowserTab> {
   void initState() {
     super.initState();
     DownloadService.instance.load();
-    _loadBookmarks();
+    BrowserStore.loadSettings().then((_) {
+      if (mounted) setState(() {});
+    });
+    _addressFocus.addListener(_focusChanged);
     BrowserTab.openRequest.addListener(_openShared);
     WidgetsBinding.instance.addPostFrameCallback((_) => _openShared());
   }
@@ -85,9 +96,18 @@ class _BrowserTabState extends State<BrowserTab> {
     super.dispose();
   }
 
-  Future<void> _loadBookmarks() async {
-    final all = await BrowserStore.bookmarks();
-    if (mounted) setState(() => _bookmarks = all);
+  /// The address as the bar shows it: short, until it is tapped to be changed.
+  static String _shown(String url) =>
+      url.replaceFirst(RegExp(r'^https://(www\.)?'), '').replaceFirst(RegExp(r'/$'), '');
+
+  void _showAddress() =>
+      _address.text = _tab.url == null ? '' : (_addressFocus.hasFocus ? _tab.url! : _shown(_tab.url!));
+
+  void _focusChanged() {
+    setState(_showAddress);
+    if (_addressFocus.hasFocus) {
+      _address.selection = TextSelection(baseOffset: 0, extentOffset: _address.text.length);
+    }
   }
 
   void _openShared() {
@@ -99,16 +119,15 @@ class _BrowserTabState extends State<BrowserTab> {
 
   /// The app's bottom menu; returns the value of the tapped row.
   Future<T?> _pick<T>(String title, List<(String, String?, IconData?, T)> rows) => showCupertinoModalPopup<T>(
-        context: context,
-        builder: (sheet) => AeroActionSheet(
-          title: Text(title),
-          actions: [
-            for (final (label, subtitle, icon, value) in rows)
-              AeroSheetAction(
-                  label: label, subtitle: subtitle, icon: icon, onPressed: () => Navigator.pop(sheet, value)),
-          ],
-        ),
-      );
+    context: context,
+    builder: (sheet) => AeroActionSheet(
+      title: Text(title),
+      actions: [
+        for (final (label, subtitle, icon, value) in rows)
+          AeroSheetAction(label: label, subtitle: subtitle, icon: icon, onPressed: () => Navigator.pop(sheet, value)),
+      ],
+    ),
+  );
 
   void _newTab([String? url]) {
     if (_tab.url == null && url != null) return _go(url);
@@ -120,7 +139,7 @@ class _BrowserTabState extends State<BrowserTab> {
     setState(() {
       _tabs.add(_Tab(url));
       _index = _tabs.length - 1;
-      _address.text = url ?? '';
+      _showAddress();
     });
   }
 
@@ -128,7 +147,7 @@ class _BrowserTabState extends State<BrowserTab> {
     _quiet();
     setState(() {
       _index = i;
-      _address.text = _tab.url ?? '';
+      _showAddress();
     });
   }
 
@@ -137,18 +156,21 @@ class _BrowserTabState extends State<BrowserTab> {
       _tabs.removeAt(i);
       if (_tabs.isEmpty) _tabs.add(_Tab());
       if (_index >= i && _index > 0) _index--;
-      _address.text = _tab.url ?? '';
+      _showAddress();
     });
   }
 
   void _go(String input) {
     if (input.trim().isEmpty) return;
-    final url = addressFor(input);
+    // The shortened address put back unchanged means the page it stands for
+    final url = _tab.url != null && input == _shown(_tab.url!)
+        ? _tab.url!
+        : addressFor(input, engine: BrowserStore.searchEngine);
     _addressFocus.unfocus();
     final tab = _tab;
     setState(() {
       tab.url = url;
-      _address.text = url;
+      _showAddress();
     });
     tab.web?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
   }
@@ -156,9 +178,8 @@ class _BrowserTabState extends State<BrowserTab> {
   void _home() {
     setState(() {
       _tabs[_index] = _Tab();
-      _address.text = '';
+      _showAddress();
     });
-    _loadBookmarks();
   }
 
   Future<void> _navigated(_Tab tab, String url) async {
@@ -169,7 +190,7 @@ class _BrowserTabState extends State<BrowserTab> {
       tab.url = url;
       tab.canGoBack = back;
       tab.canGoForward = forward;
-      if (tab == _tab && !_addressFocus.hasFocus) _address.text = url;
+      if (tab == _tab && !_addressFocus.hasFocus) _showAddress();
     });
   }
 
@@ -187,37 +208,92 @@ class _BrowserTabState extends State<BrowserTab> {
     return '$title$ending';
   }
 
-  Future<void> _showVideos() async {
+  /// Looks for videos the page holds but has not started to load.
+  Future<void> _scan(_Tab tab) async {
+    final found = await tab.web?.evaluateJavascript(
+      source:
+          'JSON.stringify([...document.querySelectorAll("video,video source")]'
+          '.map(e => e.currentSrc || e.src).filter(Boolean))',
+    );
+    if (found is! String) return;
+    for (final url in jsonDecode(found) as List) {
+      _sawVideo(tab, url as String);
+    }
+  }
+
+  /// The round button was tapped.
+  Future<void> _saveVideo() async {
     final tab = _tab;
     if (tab.url == null) return;
     if (isBlockedForDownload(tab.url!)) {
       AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
       return;
     }
-    // Also the videos the page holds but has not started to load
-    final found = await tab.web?.evaluateJavascript(
-        source: 'JSON.stringify([...document.querySelectorAll("video,video source")]'
-            '.map(e => e.currentSrc || e.src).filter(Boolean))');
-    if (found is String) {
-      for (final url in jsonDecode(found) as List) {
-        _sawVideo(tab, url as String);
-      }
-    }
+    await _scan(tab);
     if (!mounted) return;
     final videos = tab.videos.toList().reversed.toList();
     if (videos.isEmpty) {
-      AeroToast.show(context,
-          message: 'No video found. Start it playing, then tap again', tone: AeroToastTone.info);
+      AeroToast.show(
+        context,
+        message: 'No video found yet. Start it playing, then tap again',
+        tone: AeroToastTone.info,
+      );
       return;
     }
-    final url = await _pick('Videos on this page', [
-      for (final url in videos)
-        (fileNameFor(url), '${isHlsUrl(url) ? 'Stream' : 'File'} · ${Uri.parse(url).host}', CupertinoIcons.film, url),
-    ]);
+    final url = videos.length == 1
+        ? videos.first
+        : await _pick('Videos on this page', [
+            for (final url in videos)
+              (
+                fileNameFor(url),
+                '${isHlsUrl(url) ? 'Stream' : 'File'} · ${Uri.parse(url).host}',
+                CupertinoIcons.film,
+                url,
+              ),
+          ]);
     if (url == null || !mounted) return;
     if (isHlsUrl(url)) return _downloadStream(tab, url);
-    await askAndDownload(context,
-        url: url, name: _videoName(tab, url), referer: tab.url, userAgent: tab.userAgent);
+    await _save(tab, url, _videoName(tab, url));
+  }
+
+  /// Saves straight to the download folder, or asks first if the user wants that.
+  Future<void> _save(_Tab tab, String url, String name, {bool hls = false}) async {
+    if (isBlockedForDownload(url)) {
+      AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
+      return;
+    }
+    var started = false;
+    if (BrowserStore.askBeforeSaving || name.toLowerCase().endsWith('.apk')) {
+      started = await askAndDownload(
+        context,
+        url: url,
+        name: name,
+        referer: tab.url,
+        userAgent: tab.userAgent,
+        hls: hls,
+      );
+    } else {
+      try {
+        await DownloadService.instance.add(
+          url: url,
+          name: safeFileName(name),
+          folder: BrowserStore.downloadFolder,
+          referer: tab.url,
+          userAgent: tab.userAgent,
+          hls: hls,
+        );
+        started = true;
+      } catch (_) {
+        if (mounted) {
+          AeroToast.show(
+            context,
+            message: 'Could not write to the download folder. Change it in Browser settings',
+            tone: AeroToastTone.error,
+          );
+        }
+      }
+    }
+    if (started && mounted) setState(() => _panelOpen = true);
   }
 
   /// Offers the qualities of a stream before saving it.
@@ -252,12 +328,13 @@ class _BrowserTabState extends State<BrowserTab> {
       return;
     }
     if (!mounted) return;
-    await askAndDownload(context,
-        url: target, name: _videoName(tab, url), referer: tab.url, userAgent: tab.userAgent, hls: true);
+    await _save(tab, target, _videoName(tab, url), hls: true);
   }
 
   Widget _webView(_Tab tab) {
-    if (tab.url == null) return _startPage();
+    if (tab.url == null) {
+      return BrowserStartPage(onOpen: _go, onSearch: _addressFocus.requestFocus);
+    }
     return InAppWebView(
       key: tab.key,
       initialUrlRequest: URLRequest(url: WebUri(tab.url!)),
@@ -279,6 +356,8 @@ class _BrowserTabState extends State<BrowserTab> {
       },
       shouldOverrideUrlLoading: (web, action) async {
         final scheme = action.request.url?.scheme ?? '';
+        final target = action.request.url?.toString() ?? '';
+        if (BrowserStore.blockAds && isAdUrl(target)) return NavigationActionPolicy.CANCEL;
         // No jumping into other apps
         return const ['http', 'https', 'about', 'blob', 'data'].contains(scheme)
             ? NavigationActionPolicy.ALLOW
@@ -287,7 +366,9 @@ class _BrowserTabState extends State<BrowserTab> {
       onCreateWindow: (web, request) async {
         final url = request.request.url?.toString() ?? '';
         // Only windows the user asked for with a tap; other pop-ups are dropped
-        if ((request.hasGesture ?? false) && isWebAddress(url)) _newTab(url);
+        if ((request.hasGesture ?? false) && isWebAddress(url) && !(BrowserStore.blockAds && isAdUrl(url))) {
+          _newTab(url);
+        }
         return false;
       },
       onLoadStart: (web, url) {
@@ -295,6 +376,11 @@ class _BrowserTabState extends State<BrowserTab> {
           tab.videos.clear();
           tab.title = '';
         });
+      },
+      onLoadStop: (web, url) {
+        setState(() => tab.progress = 1);
+        if (url != null) BrowserStore.countVisit(url.toString());
+        _scan(tab);
       },
       onProgressChanged: (web, progress) => setState(() => tab.progress = progress / 100),
       onTitleChanged: (web, title) {
@@ -305,7 +391,12 @@ class _BrowserTabState extends State<BrowserTab> {
         if (url != null) _navigated(tab, url.toString());
       },
       shouldInterceptRequest: (web, request) async {
-        _sawVideo(tab, request.url.toString());
+        final url = request.url.toString();
+        // An empty answer in place of the ad. Never the page itself: that is handled above
+        if (BrowserStore.blockAds && request.isForMainFrame != true && isAdUrl(url)) {
+          return WebResourceResponse(contentType: 'text/plain', data: Uint8List(0));
+        }
+        _sawVideo(tab, url);
         return null;
       },
       onDownloadStarting: (web, request) async {
@@ -314,43 +405,20 @@ class _BrowserTabState extends State<BrowserTab> {
           AeroToast.show(context, message: 'This file cannot be saved', tone: AeroToastTone.warning);
           return null;
         }
-        // Not awaited: the WebView does not wait while the user chooses
-        unawaited(askAndDownload(
-          context,
-          url: url,
-          name: fileNameFor(url, disposition: request.contentDisposition, mimeType: request.mimeType),
-          referer: tab.url,
-          userAgent: request.userAgent ?? tab.userAgent,
-        ));
+        // A page can start this by itself, so it always asks. Not awaited: the WebView does not wait
+        unawaited(
+          askAndDownload(
+            context,
+            url: url,
+            name: fileNameFor(url, disposition: request.contentDisposition, mimeType: request.mimeType),
+            referer: tab.url,
+            userAgent: request.userAgent ?? tab.userAgent,
+          ).then((started) {
+            if (started && mounted) setState(() => _panelOpen = true);
+          }),
+        );
         return null;
       },
-    );
-  }
-
-  Widget _startPage() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        const Text('Type an address or a search above.'),
-        const SizedBox(height: 6),
-        const Text(
-          'To save a video, play it and tap the film button. Protected video (Netflix, Prime, Hotstar) '
-          'and YouTube cannot be saved.',
-          style: TextStyle(color: Colors.grey),
-        ),
-        if (_bookmarks.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          const Text('Bookmarks', style: TextStyle(fontWeight: FontWeight.w600)),
-          for (final b in _bookmarks)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(CupertinoIcons.bookmark),
-              title: Text(b.$2.isEmpty ? b.$1 : b.$2, maxLines: 1, overflow: TextOverflow.ellipsis),
-              subtitle: Text(b.$1, maxLines: 1, overflow: TextOverflow.ellipsis),
-              onTap: () => _go(b.$1),
-            ),
-        ],
-      ],
     );
   }
 
@@ -361,8 +429,9 @@ class _BrowserTabState extends State<BrowserTab> {
       AeroToast.show(context, message: 'No $title yet', tone: AeroToastTone.info);
       return;
     }
-    final url = await _pick('${title[0].toUpperCase()}${title.substring(1)}',
-        [for (final e in entries) (e.$2.isEmpty ? e.$1 : e.$2, e.$1, null, e.$1)]);
+    final url = await _pick('${title[0].toUpperCase()}${title.substring(1)}', [
+      for (final e in entries) (e.$2.isEmpty ? e.$1 : e.$2, e.$1, null, e.$1),
+    ]);
     if (url != null && mounted) _go(url);
   }
 
@@ -386,8 +455,11 @@ class _BrowserTabState extends State<BrowserTab> {
               for (var i = 0; i < _tabs.length; i++)
                 ListTile(
                   selected: i == _index,
-                  title: Text(_tabs[i].title.isEmpty ? (_tabs[i].url ?? 'New tab') : _tabs[i].title,
-                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                  title: Text(
+                    _tabs[i].title.isEmpty ? (_tabs[i].url ?? 'New tab') : _tabs[i].title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   onTap: () {
                     Navigator.pop(sheet);
                     _select(i);
@@ -408,33 +480,56 @@ class _BrowserTabState extends State<BrowserTab> {
     );
   }
 
+  void _openDownloads() {
+    setState(() => _panelOpen = false);
+    Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const DownloadsScreen()));
+  }
+
   Future<void> _menu() async {
-    final url = _tab.url;
-    final choice = await _pick('Browser', [
-      ('Start page', null, CupertinoIcons.house, 'home'),
-      ('Bookmark this page', null, CupertinoIcons.bookmark, 'bookmark'),
-      ('Bookmarks', null, CupertinoIcons.book, 'bookmarks'),
-      ('History', null, CupertinoIcons.clock, 'history'),
-      ('Download this address', null, CupertinoIcons.arrow_down_doc, 'link'),
-      ('Download copied link', null, CupertinoIcons.doc_on_clipboard, 'paste'),
-      ('Clear browsing data', null, CupertinoIcons.trash, 'clear'),
-    ]);
+    _addressFocus.unfocus();
+    final tab = _tab;
+    final url = tab.url;
+    final choice = await showAeroMenu<String>(
+      context,
+      buttons: [
+        ('Forward', CupertinoIcons.arrow_right, tab.canGoForward ? 'forward' : null),
+        ('Bookmark', CupertinoIcons.star, url == null ? null : 'bookmark'),
+        ('Start page', CupertinoIcons.house, 'home'),
+        ('Reload', CupertinoIcons.refresh, url == null ? null : 'reload'),
+      ],
+      rows: [
+        ('New tab', CupertinoIcons.plus_app, 'new'),
+        ('Bookmarks', CupertinoIcons.book, 'bookmarks'),
+        ('History', CupertinoIcons.clock, 'history'),
+        ('Downloads', CupertinoIcons.arrow_down_circle, 'downloads'),
+        ('Download copied link', CupertinoIcons.doc_on_clipboard, 'paste'),
+        if (url != null) ('Download this address', CupertinoIcons.arrow_down_doc, 'link'),
+        ('Settings', CupertinoIcons.gear, 'settings'),
+      ],
+    );
     if (!mounted) return;
     switch (choice) {
+      case 'forward':
+        tab.web?.goForward();
+      case 'reload':
+        tab.web?.reload();
       case 'home':
         _home();
+      case 'new':
+        _newTab();
       case 'bookmark':
         if (url == null) return;
-        final added = await BrowserStore.toggleBookmark(url, _tab.title);
-        await _loadBookmarks();
+        final added = await BrowserStore.toggleBookmark(url, tab.title);
         if (mounted) AeroToast.show(context, message: added ? 'Bookmarked' : 'Bookmark removed');
       case 'bookmarks':
         await _showList('bookmarks', BrowserStore.bookmarks());
       case 'history':
         await _showList('history', BrowserStore.history());
+      case 'downloads':
+        _openDownloads();
       case 'link':
         if (url == null) return;
-        await askAndDownload(context, url: url, name: fileNameFor(url), referer: url, userAgent: _tab.userAgent);
+        await askAndDownload(context, url: url, name: fileNameFor(url), referer: url, userAgent: tab.userAgent);
       case 'paste':
         final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
         final link = linkIn(text);
@@ -443,22 +538,149 @@ class _BrowserTabState extends State<BrowserTab> {
           AeroToast.show(context, message: 'Copy a link first', tone: AeroToastTone.info);
           return;
         }
-        await askAndDownload(context, url: link, name: fileNameFor(link), userAgent: _tab.userAgent);
-      case 'clear':
-        await BrowserStore.clearBrowsingData();
-        if (mounted) AeroToast.show(context, message: 'History, cookies and cache cleared');
+        await askAndDownload(context, url: link, name: fileNameFor(link), userAgent: tab.userAgent);
+      case 'settings':
+        await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const BrowserSettingsScreen()));
+        if (mounted) setState(() {});
     }
+  }
+
+  Widget _addressBar(_Tab tab, bool dark) {
+    final loading = tab.url != null && tab.progress < 1;
+    return Container(
+      height: 42,
+      decoration: BoxDecoration(
+        color: dark ? AppleColors.darkElevated : AppleColors.lightElevated,
+        borderRadius: BorderRadius.circular(21),
+      ),
+      padding: const EdgeInsets.only(left: 12),
+      child: Row(
+        children: [
+          Icon(
+            tab.url == null
+                ? CupertinoIcons.search
+                : (tab.url!.startsWith('https://') ? CupertinoIcons.lock_fill : CupertinoIcons.info_circle),
+            size: 15,
+            color: dark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
+          ),
+          Expanded(
+            child: CupertinoTextField.borderless(
+              controller: _address,
+              focusNode: _addressFocus,
+              placeholder: 'Search or type URL',
+              placeholderStyle: TextStyle(
+                fontSize: 15,
+                color: dark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
+              ),
+              keyboardType: TextInputType.url,
+              textInputAction: TextInputAction.go,
+              autocorrect: false,
+              maxLines: 1,
+              style: Theme.of(context).textTheme.bodyLarge?.copyWith(fontSize: 15),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              onSubmitted: _go,
+            ),
+          ),
+          if (_addressFocus.hasFocus)
+            IconButton(
+              tooltip: 'Clear',
+              icon: const Icon(CupertinoIcons.xmark_circle_fill, size: 18),
+              onPressed: _address.clear,
+            )
+          else if (tab.url != null)
+            IconButton(
+              tooltip: loading ? 'Stop' : 'Reload',
+              icon: Icon(loading ? CupertinoIcons.xmark : CupertinoIcons.refresh, size: 18),
+              onPressed: () => loading ? tab.web?.stopLoading() : tab.web?.reload(),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// The downloads button of the top bar, with a ring while something is coming in.
+  Widget _downloadsButton() {
+    return ListenableBuilder(
+      listenable: DownloadService.instance,
+      builder: (context, _) {
+        final active = DownloadService.instance.items.where((d) => d.isActive).toList();
+        return IconButton(
+          tooltip: 'Downloads',
+          onPressed: () => setState(() => _panelOpen = !_panelOpen),
+          icon: Stack(
+            alignment: Alignment.center,
+            children: [
+              if (active.isNotEmpty)
+                SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(value: active.first.progress, strokeWidth: 2.5),
+                ),
+              Icon(CupertinoIcons.arrow_down_to_line, size: active.isNotEmpty ? 15 : 22),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// Grey until the page has a video, then blue. It can be dragged out of the way.
+  Widget _videoButton(_Tab tab, Size space, bool dark) {
+    const size = 56.0;
+    final found = tab.videos.isNotEmpty;
+    final at = Offset(
+      _button.dx.clamp(8.0, (space.width - size - 8).clamp(8.0, double.infinity)),
+      _button.dy.clamp(8.0, (space.height - size - 8).clamp(8.0, double.infinity)),
+    );
+    return Positioned(
+      right: at.dx,
+      bottom: at.dy,
+      child: GestureDetector(
+        onPanUpdate: (d) => setState(() => _button = at - d.delta),
+        child: Semantics(
+          button: true,
+          label: found ? 'Download video' : 'No video found yet',
+          child: Material(
+            color: found ? AppleColors.systemBlue : (dark ? AppleColors.darkElevated : AppleColors.lightElevated),
+            elevation: found ? 6 : 2,
+            shape: const CircleBorder(),
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: _saveVideo,
+              child: SizedBox(
+                width: size,
+                height: size,
+                child: Icon(
+                  CupertinoIcons.arrow_down,
+                  size: 26,
+                  color: found ? Colors.white : (dark ? AppleColors.textSecondary : AppleColors.textSecondaryLight),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final tab = _tab;
     final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final typing = _addressFocus.hasFocus;
     return PopScope(
-      // Back walks the page history before it leaves the app
-      canPop: !widget.isActive || !tab.canGoBack,
+      // Back closes the panel, then walks the page history, then returns to the start page
+      canPop: !widget.isActive || (tab.url == null && !_panelOpen),
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) tab.web?.goBack();
+        if (didPop) return;
+        if (_panelOpen) {
+          setState(() => _panelOpen = false);
+        } else if (tab.canGoBack) {
+          tab.web?.goBack();
+        } else {
+          _home();
+        }
       },
       child: Scaffold(
         backgroundColor: theme.scaffoldBackgroundColor,
@@ -467,30 +689,42 @@ class _BrowserTabState extends State<BrowserTab> {
           child: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 4, 4),
+                padding: const EdgeInsets.fromLTRB(4, 6, 4, 4),
                 child: Row(
                   children: [
-                    Expanded(
-                      child: CupertinoTextField(
-                        controller: _address,
-                        focusNode: _addressFocus,
-                        placeholder: 'Search or type an address',
-                        keyboardType: TextInputType.url,
-                        textInputAction: TextInputAction.go,
-                        autocorrect: false,
-                        style: theme.textTheme.bodyLarge,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        onTap: () => _address.selection =
-                            TextSelection(baseOffset: 0, extentOffset: _address.text.length),
-                        onSubmitted: _go,
+                    // Nothing to go back to on the start page: the address gets the room
+                    if (!typing && tab.url != null)
+                      IconButton(
+                        tooltip: 'Back',
+                        icon: const Icon(CupertinoIcons.arrow_left, size: 22),
+                        onPressed: () => tab.canGoBack ? tab.web?.goBack() : _home(),
+                      )
+                    else
+                      const SizedBox(width: 8),
+                    Expanded(child: _addressBar(tab, dark)),
+                    if (typing)
+                      TextButton(onPressed: _addressFocus.unfocus, child: const Text('Cancel'))
+                    else ...[
+                      _downloadsButton(),
+                      IconButton(
+                        tooltip: 'Tabs',
+                        onPressed: _showTabs,
+                        icon: Container(
+                          width: 22,
+                          height: 22,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            border: Border.all(color: theme.colorScheme.onSurface, width: 1.8),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            '${_tabs.length}',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                          ),
+                        ),
                       ),
-                    ),
-                    IconButton(
-                      tooltip: 'Reload',
-                      icon: const Icon(CupertinoIcons.refresh),
-                      onPressed: tab.url == null ? null : () => tab.web?.reload(),
-                    ),
-                    IconButton(tooltip: 'Menu', icon: const Icon(CupertinoIcons.ellipsis_circle), onPressed: _menu),
+                      IconButton(tooltip: 'Menu', icon: const Icon(CupertinoIcons.ellipsis_vertical), onPressed: _menu),
+                    ],
                   ],
                 ),
               ),
@@ -501,57 +735,29 @@ class _BrowserTabState extends State<BrowserTab> {
                     : null,
               ),
               Expanded(
-                // Keyed by tab, so closing one does not reload the others
-                child: Stack(
-                  children: [
-                    for (final t in _tabs) Offstage(key: t.key, offstage: t != tab, child: _webView(t)),
-                  ],
-                ),
-              ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  IconButton(
-                    tooltip: 'Back',
-                    icon: const Icon(CupertinoIcons.chevron_back),
-                    onPressed: tab.canGoBack ? () => tab.web?.goBack() : null,
-                  ),
-                  IconButton(
-                    tooltip: 'Forward',
-                    icon: const Icon(CupertinoIcons.chevron_forward),
-                    onPressed: tab.canGoForward ? () => tab.web?.goForward() : null,
-                  ),
-                  IconButton(
-                    tooltip: 'Videos on this page',
-                    icon: Badge(
-                      isLabelVisible: tab.videos.isNotEmpty,
-                      label: Text('${tab.videos.length}'),
-                      child: const Icon(CupertinoIcons.film),
-                    ),
-                    onPressed: tab.url == null ? null : _showVideos,
-                  ),
-                  ListenableBuilder(
-                    listenable: DownloadService.instance,
-                    builder: (context, _) {
-                      final running = DownloadService.instance.items.where((d) => d.isActive).length;
-                      return IconButton(
-                        tooltip: 'Downloads',
-                        icon: Badge(
-                          isLabelVisible: running > 0,
-                          label: Text('$running'),
-                          child: const Icon(CupertinoIcons.arrow_down_circle),
+                child: LayoutBuilder(
+                  builder: (context, box) => Stack(
+                    children: [
+                      // Keyed by tab, so closing one does not reload the others
+                      for (final t in _tabs)
+                        Positioned.fill(
+                          key: t.key,
+                          child: Offstage(offstage: t != tab, child: _webView(t)),
                         ),
-                        onPressed: () => Navigator.of(context)
-                            .push(CupertinoPageRoute(builder: (_) => const DownloadsScreen())),
-                      );
-                    },
+                      if (tab.url != null) _videoButton(tab, box.biggest, dark),
+                      if (_panelOpen)
+                        Positioned(
+                          top: 8,
+                          right: 8,
+                          width: (box.maxWidth - 16).clamp(0.0, 340.0),
+                          child: DownloadsPanel(
+                            onClose: () => setState(() => _panelOpen = false),
+                            onSeeAll: _openDownloads,
+                          ),
+                        ),
+                    ],
                   ),
-                  IconButton(
-                    tooltip: 'Tabs',
-                    icon: Badge(label: Text('${_tabs.length}'), child: const Icon(CupertinoIcons.square_on_square)),
-                    onPressed: _showTabs,
-                  ),
-                ],
+                ),
               ),
             ],
           ),

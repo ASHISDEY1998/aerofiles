@@ -53,6 +53,18 @@ class WebDownload {
   String? validator;
   String? error;
 
+  /// The pieces of a file fetched over several connections: [first byte, last byte, bytes done].
+  /// While there are any, the length of the .part file says nothing about what has arrived.
+  List<List<int>> parts = [];
+
+  /// The server would not serve pieces, so this one comes over a single connection.
+  bool noSplit = false;
+
+  /// Bytes per second, while running.
+  double speed = 0;
+  int _speedBytes = 0;
+  DateTime _speedAt = DateTime.now();
+
   String get path => p.join(folder, name);
   String get partPath => '$path.part';
   bool get isActive => status == DownloadStatus.queued || status == DownloadStatus.running;
@@ -63,34 +75,53 @@ class WebDownload {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id, 'url': url, 'name': name, 'folder': folder, 'referer': referer, 'userAgent': userAgent,
-        'hls': hls, 'forServer': forServer, 'status': status.name, 'received': received, 'total': total,
-        'segmentsDone': segmentsDone, 'segments': segments, 'validator': validator, 'error': error,
-      };
+    'id': id,
+    'url': url,
+    'name': name,
+    'folder': folder,
+    'referer': referer,
+    'userAgent': userAgent,
+    'hls': hls,
+    'forServer': forServer,
+    'status': status.name,
+    'received': received,
+    'total': total,
+    'segmentsDone': segmentsDone,
+    'segments': segments,
+    'validator': validator,
+    'error': error,
+    'parts': parts,
+    'noSplit': noSplit,
+  };
 
   static WebDownload fromJson(Map<String, dynamic> j) {
     var status = DownloadStatus.values.asNameMap()[j['status']] ?? DownloadStatus.paused;
     // The app was closed while it ran: it waits for a tap
     if (status == DownloadStatus.running || status == DownloadStatus.queued) status = DownloadStatus.paused;
     return WebDownload(
-      id: j['id'] as String,
-      url: j['url'] as String,
-      name: j['name'] as String,
-      folder: j['folder'] as String,
-      referer: j['referer'] as String?,
-      userAgent: j['userAgent'] as String?,
-      hls: j['hls'] == true,
-      forServer: j['forServer'] == true,
-      status: status,
-    )
+        id: j['id'] as String,
+        url: j['url'] as String,
+        name: j['name'] as String,
+        folder: j['folder'] as String,
+        referer: j['referer'] as String?,
+        userAgent: j['userAgent'] as String?,
+        hls: j['hls'] == true,
+        forServer: j['forServer'] == true,
+        status: status,
+      )
       ..received = j['received'] as int? ?? 0
       ..total = j['total'] as int? ?? -1
       ..segmentsDone = j['segmentsDone'] as int? ?? 0
       ..segments = j['segments'] as int? ?? 0
       ..validator = j['validator'] as String?
-      ..error = j['error'] as String?;
+      ..error = j['error'] as String?
+      ..parts = [for (final part in j['parts'] as List? ?? const []) List<int>.from(part as List)]
+      ..noSplit = j['noSplit'] == true;
   }
 }
+
+/// The server does not serve pieces after all.
+class _NoSplit implements Exception {}
 
 class _Failure implements Exception {
   _Failure(this.message);
@@ -106,6 +137,13 @@ class DownloadService extends ChangeNotifier {
   static const maxRunning = 3;
   static const _keepFree = 100 * 1024 * 1024;
 
+  /// Connections per download (1 turns splitting off).
+  int connections = 4;
+
+  /// Smaller files are not worth splitting.
+  @visibleForTesting
+  int splitAbove = 8 * 1024 * 1024;
+
   /// The browser's cookies for an address; set at app start.
   Future<String?> Function(String url)? cookiesFor;
 
@@ -113,6 +151,7 @@ class DownloadService extends ChangeNotifier {
   final Map<String, HttpClient> _clients = {};
   final Map<String, (VfsProvider, String)> _servers = {};
   DateTime _lastNotify = DateTime(0);
+  DateTime _lastSave = DateTime(0);
   Future<void>? _loading;
   bool _holding = false;
 
@@ -135,8 +174,10 @@ class DownloadService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _save() async => (await SharedPreferences.getInstance())
-      .setString(_key, jsonEncode([for (final d in items) d.toJson()]));
+  Future<void> _save() async {
+    _lastSave = DateTime.now();
+    await (await SharedPreferences.getInstance()).setString(_key, jsonEncode([for (final d in items) d.toJson()]));
+  }
 
   /// Adds a download. With [server] it is fetched to the phone first and then moved to
   /// [serverFolder] through the normal transfer queue.
@@ -156,7 +197,8 @@ class DownloadService extends ChangeNotifier {
     await Directory(dir).create(recursive: true);
     final free = await freePath(
       p.join(dir, name),
-      isTaken: (path) => File('$path.part').existsSync() || items.any((d) => d.status != DownloadStatus.done && d.path == path),
+      isTaken: (path) =>
+          File('$path.part').existsSync() || items.any((d) => d.status != DownloadStatus.done && d.path == path),
     );
     final d = WebDownload(
       id: id,
@@ -207,8 +249,9 @@ class DownloadService extends ChangeNotifier {
     _pump();
   }
 
-  bool _queuedForServer(String path) => TransferManagerService.instance.tasks.value
-      .any((t) => t.sourcePath == path && t.status != TransferStatus.completed);
+  bool _queuedForServer(String path) => TransferManagerService.instance.tasks.value.any(
+    (t) => t.sourcePath == path && t.status != TransferStatus.completed,
+  );
 
   /// Sends a fetched file to [folder] on [server], under a name that is free there.
   Future<void> sendToServer(WebDownload d, VfsProvider server, String folder) async {
@@ -270,13 +313,30 @@ class DownloadService extends ChangeNotifier {
     client.connectionTimeout = const Duration(seconds: 20);
     _clients[d.id] = client;
     bool current() => identical(_clients[d.id], client) && d.status == DownloadStatus.running;
+    d._speedBytes = d.received;
+    d._speedAt = DateTime.now();
+    d.speed = 0;
 
     for (var attempt = 1; current(); attempt++) {
       try {
-        d.hls ? await _fetchStream(d, client, current) : await _fetchFile(d, client, current);
+        if (d.hls) {
+          await _fetchStream(d, client, current);
+        } else if (d.parts.isNotEmpty) {
+          await _fetchParts(d, client, current);
+        } else {
+          await _fetchFile(d, client, current);
+        }
         if (!current()) return;
         await _finish(d);
         break;
+      } on _NoSplit {
+        if (!current()) return;
+        // Start again on one connection
+        d.noSplit = true;
+        d.parts = [];
+        d.received = 0;
+        d.validator = null;
+        attempt--;
       } on _Failure catch (e) {
         if (current()) _fail(d, e.message);
       } on HlsError catch (e) {
@@ -350,25 +410,106 @@ class DownloadService extends ChangeNotifier {
       throw _Failure('The site sent a web page instead of the file');
     }
     final etag = response.headers.value(HttpHeaders.etagHeader);
-    d.validator = etag != null && !etag.startsWith('W/') ? etag : response.headers.value(HttpHeaders.lastModifiedHeader);
+    d.validator = etag != null && !etag.startsWith('W/')
+        ? etag
+        : response.headers.value(HttpHeaders.lastModifiedHeader);
     d.total = response.contentLength >= 0 ? have + response.contentLength : -1;
     final free = await ArchiveService.freeBytes(d.folder);
     if (d.total > 0 && free != null && d.total - have > free - _keepFree) {
       throw _Failure('Not enough free space on this phone');
     }
     d.received = have;
+    // A large file on a server that takes ranges is fetched in pieces at once
+    if (have == 0 &&
+        !d.noSplit &&
+        connections > 1 &&
+        d.validator != null &&
+        d.total >= splitAbove &&
+        response.headers.value(HttpHeaders.acceptRangesHeader) == 'bytes') {
+      response.listen(null).cancel().ignore();
+      final size = d.total ~/ connections;
+      d.parts = [
+        for (var i = 0; i < connections; i++) [i * size, i == connections - 1 ? d.total - 1 : (i + 1) * size - 1, 0],
+      ];
+      // Saved before anything is written: the file alone could not say what is missing
+      await _save();
+      if (!current()) return;
+      return _fetchParts(d, client, current);
+    }
     final out = await part.open(mode: have > 0 ? FileMode.append : FileMode.write);
     try {
       await for (final chunk in response.timeout(const Duration(seconds: 60))) {
         if (!current()) return;
         await out.writeFrom(chunk);
         d.received += chunk.length;
-        _tick();
+        _tick(d);
       }
     } finally {
       await out.close();
     }
     if (d.total >= 0 && d.received != d.total) throw const HttpException('The download was cut off');
+  }
+
+  /// Fetches the unfinished pieces at once and writes each at its own place in the file.
+  Future<void> _fetchParts(WebDownload d, HttpClient client, bool Function() current) async {
+    final part = File(d.partPath);
+    if (!await part.exists()) {
+      for (final piece in d.parts) {
+        piece[2] = 0;
+      }
+    }
+    d.received = d.parts.fold(0, (sum, piece) => sum + piece[2]);
+    // Not FileMode.write: that would empty what has already arrived
+    final out = await part.open(mode: FileMode.append);
+    var writing = Future<void>.value();
+    Object? failure;
+
+    Future<void> fetch(List<int> piece) async {
+      final from = piece[0] + piece[2];
+      if (from > piece[1]) return;
+      final response = await _open(client, d, d.url, {
+        HttpHeaders.rangeHeader: 'bytes=$from-${piece[1]}',
+        HttpHeaders.ifRangeHeader: d.validator!,
+      });
+      final range = response.headers.value(HttpHeaders.contentRangeHeader) ?? '';
+      if (response.statusCode != HttpStatus.partialContent || !range.startsWith('bytes $from-')) {
+        response.listen(null).cancel().ignore();
+        if (response.statusCode >= 500) throw HttpException('Server error ${response.statusCode}');
+        throw _NoSplit();
+      }
+      await for (final chunk in response.timeout(const Duration(seconds: 60))) {
+        if (!current() || failure != null) return;
+        final left = piece[1] - piece[0] + 1 - piece[2];
+        final bytes = chunk.length > left ? chunk.sublist(0, left) : chunk;
+        final at = piece[0] + piece[2];
+        // One file handle, so one write at a time
+        writing = writing.then((_) async {
+          await out.setPosition(at);
+          await out.writeFrom(bytes);
+        });
+        await writing;
+        piece[2] += bytes.length;
+        d.received += bytes.length;
+        _tick(d);
+      }
+      if (piece[0] + piece[2] <= piece[1] && current() && failure == null) {
+        throw const HttpException('The download was cut off');
+      }
+    }
+
+    try {
+      await Future.wait([
+        for (final piece in d.parts)
+          fetch(piece).catchError((Object e) {
+            // The first reason is the one that counts; the others stop at their next chunk
+            if (failure == null || e is _NoSplit) failure = e;
+          }),
+      ]);
+    } finally {
+      await writing.catchError((_) {});
+      await out.close();
+    }
+    if (failure != null) throw failure!;
   }
 
   Future<String> _text(HttpClient client, WebDownload d, String url) async {
@@ -395,22 +536,31 @@ class DownloadService extends ChangeNotifier {
     try {
       await out.truncate(d.received);
       await out.setPosition(d.received);
-      while (d.segmentsDone < d.segments) {
-        final response = await _open(client, d, media.segments[d.segmentsDone]);
+      Future<List<int>> piece(String url) async {
+        final response = await _open(client, d, url);
         if (response.statusCode != HttpStatus.ok) {
+          response.listen(null).cancel().ignore();
           throw _Failure('A part of the video is missing (${response.statusCode})');
         }
         final bytes = <int>[];
         await for (final chunk in response.timeout(const Duration(seconds: 60))) {
           bytes.addAll(chunk);
         }
-        if (!current()) return;
-        final free = await ArchiveService.freeBytes(d.folder);
-        if (free != null && bytes.length > free - _keepFree) throw _Failure('Not enough free space on this phone');
-        await out.writeFrom(bytes);
-        d.received += bytes.length;
-        d.segmentsDone++;
-        _tick();
+        return bytes;
+      }
+
+      while (d.segmentsDone < d.segments) {
+        // A few are fetched together and written in their order
+        final batch = await Future.wait(media.segments.skip(d.segmentsDone).take(connections).map(piece));
+        for (final bytes in batch) {
+          if (!current()) return;
+          final free = await ArchiveService.freeBytes(d.folder);
+          if (free != null && bytes.length > free - _keepFree) throw _Failure('Not enough free space on this phone');
+          await out.writeFrom(bytes);
+          d.received += bytes.length;
+          d.segmentsDone++;
+          _tick(d);
+        }
       }
     } finally {
       await out.close();
@@ -432,8 +582,16 @@ class DownloadService extends ChangeNotifier {
     if (server != null) await sendToServer(d, server.$1, server.$2);
   }
 
-  void _tick() {
+  void _tick(WebDownload d) {
     final now = DateTime.now();
+    final ms = now.difference(d._speedAt).inMilliseconds;
+    if (ms >= 1000) {
+      d.speed = (d.received - d._speedBytes) * 1000 / ms;
+      d._speedBytes = d.received;
+      d._speedAt = now;
+    }
+    // So that pieces already fetched survive the app being closed
+    if (now.difference(_lastSave) > const Duration(seconds: 3)) unawaited(_save());
     if (now.difference(_lastNotify) < const Duration(milliseconds: 500)) return;
     _lastNotify = now;
     notifyListeners();

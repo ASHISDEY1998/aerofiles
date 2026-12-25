@@ -419,3 +419,73 @@ class AeroDialogField extends StatelessWidget {
     );
   }
 }
+
+/// The app's only drop-down menu: rows under an optional line of buttons, opening from the top
+/// right corner like a browser's menu. Returns the value of what was tapped.
+Future<T?> showAeroMenu<T>(
+  BuildContext context, {
+  required List<(String, IconData, T)> rows,
+  List<(String, IconData, T?)> buttons = const [],
+}) {
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: 'Close menu',
+    barrierColor: Colors.black26,
+    transitionDuration: const Duration(milliseconds: 160),
+    transitionBuilder: (context, animation, _, child) {
+      final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween(begin: 0.92, end: 1.0).animate(curved),
+          alignment: Alignment.topRight,
+          child: child,
+        ),
+      );
+    },
+    pageBuilder: (context, _, _) {
+      final isDark = _isDark(context);
+      return SafeArea(
+        child: Align(
+          alignment: Alignment.topRight,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Material(
+              color: isDark ? AppleColors.darkCard : AppleColors.lightCard,
+              elevation: 8,
+              borderRadius: BorderRadius.circular(kAeroPopupRadius),
+              clipBehavior: Clip.antiAlias,
+              child: SizedBox(
+                width: 260,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (buttons.isNotEmpty)
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: [
+                            for (final (label, icon, value) in buttons)
+                              IconButton(
+                                tooltip: label,
+                                icon: Icon(icon, size: 22),
+                                color: _primaryText(isDark),
+                                onPressed: value == null ? null : () => Navigator.pop(context, value),
+                              ),
+                          ],
+                        ),
+                      for (final (label, icon, value) in rows)
+                        AeroSheetAction(label: label, icon: icon, onPressed: () => Navigator.pop(context, value)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}

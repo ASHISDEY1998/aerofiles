@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../vfs/local_vfs.dart';
 import 'download_service.dart';
 
 /// Bookmarks and history of the browser, and its cookies for the downloader.
@@ -10,6 +11,75 @@ class BrowserStore {
   static const _bookmarksKey = 'web_bookmarks';
   static const _historyKey = 'web_history';
   static const _historyLimit = 200;
+  static const _visitsKey = 'web_visits';
+
+  static String searchEngine = 'Brave';
+  static bool blockAds = true;
+  static String? _downloadFolder;
+
+  /// Ask for name and folder before saving a video, instead of saving straight away.
+  static bool askBeforeSaving = false;
+
+  static String get downloadFolder => _downloadFolder ?? '${LocalVfs().rootPath}/Download';
+
+  static Future<void> loadSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    searchEngine = prefs.getString('web_search_engine') ?? 'Brave';
+    blockAds = prefs.getBool('web_block_ads') ?? true;
+    _downloadFolder = prefs.getString('web_download_folder');
+    askBeforeSaving = prefs.getBool('web_ask_before_saving') ?? false;
+    DownloadService.instance.connections = prefs.getInt('web_connections') ?? 4;
+  }
+
+  static Future<void> setSearchEngine(String name) async {
+    searchEngine = name;
+    await (await SharedPreferences.getInstance()).setString('web_search_engine', name);
+  }
+
+  static Future<void> setBlockAds(bool block) async {
+    blockAds = block;
+    await (await SharedPreferences.getInstance()).setBool('web_block_ads', block);
+  }
+
+  static Future<void> setDownloadFolder(String path) async {
+    _downloadFolder = path;
+    await (await SharedPreferences.getInstance()).setString('web_download_folder', path);
+  }
+
+  static Future<void> setAskBeforeSaving(bool ask) async {
+    askBeforeSaving = ask;
+    await (await SharedPreferences.getInstance()).setBool('web_ask_before_saving', ask);
+  }
+
+  static Future<void> setConnections(int count) async {
+    DownloadService.instance.connections = count;
+    await (await SharedPreferences.getInstance()).setInt('web_connections', count);
+  }
+
+  /// One more visit to the site of [url].
+  static Future<void> countVisit(String url) async {
+    final host = Uri.tryParse(url)?.host ?? '';
+    if (host.isEmpty) return;
+    final visits = await _visits()
+      ..update(host, (n) => n + 1, ifAbsent: () => 1);
+    await (await SharedPreferences.getInstance()).setString(_visitsKey, jsonEncode(visits));
+  }
+
+  static Future<Map<String, int>> _visits() async {
+    try {
+      return Map<String, int>.from(
+        jsonDecode((await SharedPreferences.getInstance()).getString(_visitsKey) ?? '{}') as Map,
+      );
+    } catch (_) {
+      return {};
+    }
+  }
+
+  /// The sites opened most, most first.
+  static Future<List<String>> mostVisited([int count = 8]) async {
+    final entries = (await _visits()).entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    return [for (final e in entries.take(count)) e.key];
+  }
 
   static void connectDownloads() {
     DownloadService.instance.cookiesFor = (url) async {
@@ -29,7 +99,12 @@ class BrowserStore {
   }
 
   static Future<void> _write(String key, List<(String, String)> entries) async =>
-      (await SharedPreferences.getInstance()).setString(key, jsonEncode([for (final e in entries) [e.$1, e.$2]]));
+      (await SharedPreferences.getInstance()).setString(
+        key,
+        jsonEncode([
+          for (final e in entries) [e.$1, e.$2],
+        ]),
+      );
 
   /// (address, title), newest first.
   static Future<List<(String, String)>> bookmarks() => _read(_bookmarksKey);
@@ -53,7 +128,9 @@ class BrowserStore {
   }
 
   static Future<void> clearBrowsingData() async {
-    await (await SharedPreferences.getInstance()).remove(_historyKey);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_historyKey);
+    await prefs.remove(_visitsKey);
     await CookieManager.instance().deleteAllCookies();
     await WebStorageManager.instance().deleteAllData();
     await InAppWebViewController.clearAllCache();

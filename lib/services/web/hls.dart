@@ -31,8 +31,7 @@ List<HlsVariant> hlsVariants(String text, String baseUrl) {
   final lines = text.split('\n').map((l) => l.trim()).toList();
   final audioGroups = {
     for (final l in lines)
-      if (l.startsWith('#EXT-X-MEDIA:') && l.contains('TYPE=AUDIO') && l.contains('URI='))
-        _attribute(l, 'GROUP-ID'),
+      if (l.startsWith('#EXT-X-MEDIA:') && l.contains('TYPE=AUDIO') && l.contains('URI=')) _attribute(l, 'GROUP-ID'),
   };
   final variants = <HlsVariant>[];
   for (var i = 0; i < lines.length; i++) {
@@ -42,12 +41,14 @@ List<HlsVariant> hlsVariants(String text, String baseUrl) {
     final bandwidth = int.tryParse(_attribute(lines[i], 'BANDWIDTH') ?? '') ?? 0;
     final size = _attribute(lines[i], 'RESOLUTION');
     final audio = _attribute(lines[i], 'AUDIO');
-    variants.add(HlsVariant(
-      Uri.parse(baseUrl).resolve(uri).toString(),
-      label: size != null ? '${size.split('x').last}p' : '${(bandwidth / 1000).round()} kbps',
-      bandwidth: bandwidth,
-      separateAudio: audio != null && audioGroups.contains(audio),
-    ));
+    variants.add(
+      HlsVariant(
+        Uri.parse(baseUrl).resolve(uri).toString(),
+        label: size != null ? '${size.split('x').last}p' : '${(bandwidth / 1000).round()} kbps',
+        bandwidth: bandwidth,
+        separateAudio: audio != null && audioGroups.contains(audio),
+      ),
+    );
   }
   return variants..sort((a, b) => b.bandwidth.compareTo(a.bandwidth));
 }

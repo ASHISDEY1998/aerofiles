@@ -1,17 +1,27 @@
 /// Plain helpers for the browser and downloader: addresses, file names, what can be downloaded.
 library;
 
+/// The search engines the address bar can use: name and address the words are added to.
+const searchEngines = {
+  'Brave': 'https://search.brave.com/search?q=',
+  'Google': 'https://www.google.com/search?q=',
+  'DuckDuckGo': 'https://duckduckgo.com/?q=',
+  'Bing': 'https://www.bing.com/search?q=',
+};
+
 /// What the address bar opens: a web address as it is, anything else as a search.
-String addressFor(String input) {
+String addressFor(String input, {String engine = 'Brave'}) {
   final text = input.trim();
   final uri = Uri.tryParse(text);
   if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https') && uri.host.isNotEmpty) return text;
-  final looksLikeHost = !text.contains(' ') &&
-      RegExp(r'^([a-z0-9-]+\.)+[a-z]{2,}(:\d+)?([/?#].*)?$|^\d{1,3}(\.\d{1,3}){3}(:\d+)?([/?#].*)?$',
-              caseSensitive: false)
-          .hasMatch(text);
+  final looksLikeHost =
+      !text.contains(' ') &&
+      RegExp(
+        r'^([a-z0-9-]+\.)+[a-z]{2,}(:\d+)?([/?#].*)?$|^\d{1,3}(\.\d{1,3}){3}(:\d+)?([/?#].*)?$',
+        caseSensitive: false,
+      ).hasMatch(text);
   if (looksLikeHost) return 'https://$text';
-  return 'https://duckduckgo.com/?q=${Uri.encodeQueryComponent(text)}';
+  return '${searchEngines[engine] ?? searchEngines['Brave']}${Uri.encodeQueryComponent(text)}';
 }
 
 bool isWebAddress(String url) => url.startsWith('http://') || url.startsWith('https://');
@@ -33,8 +43,12 @@ bool isHlsUrl(String url) => (Uri.tryParse(url)?.path.toLowerCase() ?? '').endsW
 /// Sites whose rules forbid downloading.
 bool isBlockedForDownload(String url) {
   final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
-  return const ['youtube.com', 'youtu.be', 'googlevideo.com', 'youtube-nocookie.com']
-      .any((site) => host == site || host.endsWith('.$site'));
+  return const [
+    'youtube.com',
+    'youtu.be',
+    'googlevideo.com',
+    'youtube-nocookie.com',
+  ].any((site) => host == site || host.endsWith('.$site'));
 }
 
 /// A name that is safe as one file in a folder.
@@ -70,12 +84,10 @@ String fileNameFor(String url, {String? disposition, String? mimeType}) {
   if (disposition != null) {
     final encoded = RegExp(r"filename\*\s*=\s*[^']*'[^']*'([^;]+)", caseSensitive: false).firstMatch(disposition);
     if (encoded != null) name = _decode(encoded.group(1)!.trim());
-    name ??= RegExp(r'filename\s*=\s*"([^"]*)"|filename\s*=\s*([^;]+)', caseSensitive: false)
-        .firstMatch(disposition)
-        ?.groups([1, 2])
-        .whereType<String>()
-        .firstOrNull
-        ?.trim();
+    name ??= RegExp(
+      r'filename\s*=\s*"([^"]*)"|filename\s*=\s*([^;]+)',
+      caseSensitive: false,
+    ).firstMatch(disposition)?.groups([1, 2]).whereType<String>().firstOrNull?.trim();
   }
   if (name == null || name.isEmpty) {
     final segments = Uri.tryParse(url)?.path.split('/').where((s) => s.isNotEmpty).toList() ?? const [];

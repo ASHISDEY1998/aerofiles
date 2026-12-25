@@ -5,22 +5,25 @@ import 'package:open_filex/open_filex.dart';
 import '../../services/web/download_service.dart';
 import 'save_download_sheet.dart';
 
+String _size(int bytes) =>
+    bytes < 1048576 ? '${(bytes / 1024).toStringAsFixed(0)} KB' : '${(bytes / 1048576).toStringAsFixed(1)} MB';
+
+/// One line about where a download stands.
+String downloadStatusText(WebDownload d) {
+  final speed = d.speed > 0 ? ' · ${_size(d.speed.round())}/s' : '';
+  return switch (d.status) {
+    DownloadStatus.queued => 'Waiting',
+    DownloadStatus.running => (d.total > 0 ? '${_size(d.received)} of ${_size(d.total)}' : _size(d.received)) + speed,
+    DownloadStatus.paused => 'Paused · ${_size(d.received)}',
+    DownloadStatus.failed => d.error ?? 'Failed',
+    DownloadStatus.done => 'Saved · ${_size(d.total)}',
+    DownloadStatus.ready => d.error ?? 'Downloaded. Choose a server folder',
+    DownloadStatus.sent => 'Handed to the transfer queue for your server',
+  };
+}
+
 class DownloadsScreen extends StatelessWidget {
   const DownloadsScreen({super.key});
-
-  static String _size(int bytes) => bytes < 1048576
-      ? '${(bytes / 1024).toStringAsFixed(0)} KB'
-      : '${(bytes / 1048576).toStringAsFixed(1)} MB';
-
-  static String _state(WebDownload d) => switch (d.status) {
-        DownloadStatus.queued => 'Waiting',
-        DownloadStatus.running => d.total > 0 ? '${_size(d.received)} of ${_size(d.total)}' : _size(d.received),
-        DownloadStatus.paused => 'Paused · ${_size(d.received)}',
-        DownloadStatus.failed => d.error ?? 'Failed',
-        DownloadStatus.done => 'Saved · ${_size(d.total)}',
-        DownloadStatus.ready => d.error ?? 'Downloaded. Choose a server folder',
-        DownloadStatus.sent => 'Handed to the transfer queue for your server',
-      };
 
   @override
   Widget build(BuildContext context) {
@@ -40,7 +43,7 @@ class DownloadsScreen extends StatelessWidget {
                 subtitle: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(_state(d)),
+                    Text(downloadStatusText(d)),
                     if (d.status == DownloadStatus.running)
                       Padding(
                         padding: const EdgeInsets.only(top: 6),
@@ -54,10 +57,16 @@ class DownloadsScreen extends StatelessWidget {
                   children: [
                     if (d.isActive)
                       IconButton(
-                          tooltip: 'Pause', icon: const Icon(CupertinoIcons.pause), onPressed: () => service.pause(d)),
+                        tooltip: 'Pause',
+                        icon: const Icon(CupertinoIcons.pause),
+                        onPressed: () => service.pause(d),
+                      ),
                     if (d.status == DownloadStatus.paused || d.status == DownloadStatus.failed)
                       IconButton(
-                          tooltip: 'Resume', icon: const Icon(CupertinoIcons.play), onPressed: () => service.resume(d)),
+                        tooltip: 'Resume',
+                        icon: const Icon(CupertinoIcons.play),
+                        onPressed: () => service.resume(d),
+                      ),
                     if (d.status == DownloadStatus.ready)
                       IconButton(
                         tooltip: 'Send to server',
@@ -68,9 +77,10 @@ class DownloadsScreen extends StatelessWidget {
                         },
                       ),
                     IconButton(
-                        tooltip: 'Remove from list',
-                        icon: const Icon(CupertinoIcons.xmark),
-                        onPressed: () => service.remove(d)),
+                      tooltip: 'Remove from list',
+                      icon: const Icon(CupertinoIcons.xmark),
+                      onPressed: () => service.remove(d),
+                    ),
                   ],
                 ),
               );
