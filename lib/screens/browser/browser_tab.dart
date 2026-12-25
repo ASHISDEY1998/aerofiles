@@ -308,19 +308,21 @@ class _BrowserTabState extends State<BrowserTab> {
         _sawVideo(tab, request.url.toString());
         return null;
       },
-      onDownloadStartRequest: (web, request) async {
+      onDownloadStarting: (web, request) async {
         final url = request.url.toString();
         if (!isWebAddress(url)) {
           AeroToast.show(context, message: 'This file cannot be saved', tone: AeroToastTone.warning);
-          return;
+          return null;
         }
-        await askAndDownload(
+        // Not awaited: the WebView does not wait while the user chooses
+        unawaited(askAndDownload(
           context,
           url: url,
           name: fileNameFor(url, disposition: request.contentDisposition, mimeType: request.mimeType),
           referer: tab.url,
           userAgent: request.userAgent ?? tab.userAgent,
-        );
+        ));
+        return null;
       },
     );
   }
