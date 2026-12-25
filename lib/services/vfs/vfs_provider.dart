@@ -43,3 +43,15 @@ mixin NetworkTransfers {
     bool Function()? isCanceled,
   });
 }
+
+/// A file open for writing at any position.
+abstract class WritableFile {
+  Future<void> write(List<int> bytes, int offset);
+  Future<void> close();
+}
+
+/// Servers that can write any part of a file, so a download can go straight to them.
+abstract mixin class RandomWrites {
+  /// Creates [path] if missing. What is in it stays unless [truncate].
+  Future<WritableFile> openForWrite(String path, {required bool truncate});
+}

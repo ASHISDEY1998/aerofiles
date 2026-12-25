@@ -16,7 +16,7 @@ import 'loopback_secret.dart';
 import 'vfs_provider.dart';
 import 'remote_files.dart';
 
-class SftpVfs with NetworkTransfers implements VfsProvider {
+class SftpVfs with NetworkTransfers, RandomWrites implements VfsProvider {
   final NetworkConnection connection;
   SSHClient? _client;
   SftpClient? _sftp;
@@ -265,6 +265,14 @@ class SftpVfs with NetworkTransfers implements VfsProvider {
     } catch (_) {
       return null;
     }
+  }
+
+  @override
+  Future<WritableFile> openForWrite(String path, {required bool truncate}) async {
+    final sftp = await _getSftp();
+    var mode = SftpFileOpenMode.create | SftpFileOpenMode.write;
+    if (truncate) mode = mode | SftpFileOpenMode.truncate;
+    return _SftpWritable(await sftp.open(path, mode: mode));
   }
 
   @override
@@ -565,4 +573,16 @@ class SftpVfs with NetworkTransfers implements VfsProvider {
     }
     return 'sftp://${connection.host}:${connection.port}$path';
   }
+}
+
+class _SftpWritable implements WritableFile {
+  _SftpWritable(this._file);
+  final SftpFile _file;
+
+  @override
+  Future<void> write(List<int> bytes, int offset) =>
+      _file.write(Stream.value(bytes is Uint8List ? bytes : Uint8List.fromList(bytes)), offset: offset).done;
+
+  @override
+  Future<void> close() => _file.close();
 }

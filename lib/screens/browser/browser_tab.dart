@@ -285,7 +285,7 @@ class _BrowserTabState extends State<BrowserTab> {
       AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
       return;
     }
-    if (DownloadService.instance.items.any((d) => d.url == video.url && d.status != DownloadStatus.done)) {
+    if (DownloadService.instance.items.any((d) => d.url == video.url && d.status != DownloadStatus.done && d.status != DownloadStatus.sent)) {
       AeroToast.show(context, message: 'Already in Downloads', tone: AeroToastTone.info);
       return;
     }

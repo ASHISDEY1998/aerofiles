@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -74,6 +75,9 @@ class WebDownload {
   /// [first segment, one past the last, segments done, bytes done].
   List<List<int>> lanes = [];
 
+  /// Written straight to the server, nothing kept on the phone.
+  bool direct = false;
+
   /// The server would not serve pieces, so this one comes over a single connection.
   bool noSplit = false;
 
@@ -118,6 +122,7 @@ class WebDownload {
     'serverId': serverId,
     'serverFolder': serverFolder,
     'lanes': lanes,
+    'direct': direct,
     'estimate': estimate,
     'status': status.name,
     'received': received,
@@ -156,8 +161,65 @@ class WebDownload {
       ..error = j['error'] as String?
       ..parts = [for (final part in j['parts'] as List? ?? const []) List<int>.from(part as List)]
       ..lanes = [for (final lane in j['lanes'] as List? ?? const []) List<int>.from(lane as List)]
+      ..direct = j['direct'] == true
       ..noSplit = j['noSplit'] == true;
   }
+}
+
+/// Where the bytes of a download are written: a file on this phone or on a server.
+abstract class _Target {
+  /// Size of what is there, or null if there is nothing.
+  Future<int?> size();
+  Future<WritableFile> open({required bool truncate});
+
+  /// Bytes to collect before writing them; 0 writes each as it comes.
+  int get block;
+}
+
+class _PhoneTarget implements _Target {
+  _PhoneTarget(this.path);
+  final String path;
+
+  @override
+  int get block => 0;
+
+  @override
+  Future<int?> size() async => await File(path).exists() ? File(path).length() : null;
+
+  @override
+  Future<WritableFile> open({required bool truncate}) async =>
+      _PhoneFile(await File(path).open(mode: truncate ? FileMode.write : FileMode.append));
+}
+
+class _PhoneFile implements WritableFile {
+  _PhoneFile(this._file);
+  final RandomAccessFile _file;
+
+  @override
+  Future<void> write(List<int> bytes, int offset) async {
+    await _file.setPosition(offset);
+    await _file.writeFrom(bytes);
+  }
+
+  @override
+  Future<void> close() => _file.close();
+}
+
+class _ServerTarget implements _Target {
+  _ServerTarget(this.server, this.path);
+  final VfsProvider server;
+  final String path;
+
+  /// One write is one round trip to the server, so they are made large.
+  @override
+  int get block => 1024 * 1024;
+
+  @override
+  Future<int?> size() => (server as NetworkTransfers).remoteFileSize(path);
+
+  @override
+  Future<WritableFile> open({required bool truncate}) =>
+      (server as RandomWrites).openForWrite(path, truncate: truncate);
 }
 
 /// The server does not serve pieces after all.
@@ -308,10 +370,12 @@ class DownloadService extends ChangeNotifier {
 
   /// Takes it off the list. A finished file on the phone stays; unfinished data is deleted.
   Future<void> remove(WebDownload d) async {
+    final unfinishedOnServer = d.direct && d.status != DownloadStatus.sent;
     d.status = DownloadStatus.paused;
     _clients.remove(d.id)?.close(force: true);
     items.remove(d);
-    _servers.remove(d.id);
+    final server = _servers.remove(d.id);
+    if (unfinishedOnServer) unawaited(_removeFromServer(d, server));
     _changed();
     try {
       for (final path in [d.partPath, for (var i = 0; i < d.lanes.length; i++) d.lanePath(i)]) {
@@ -322,6 +386,45 @@ class DownloadService extends ChangeNotifier {
       if (d.forServer && await File(d.path).exists() && !_queuedForServer(d.path)) await File(d.path).delete();
     } catch (_) {}
     _pump();
+  }
+
+  /// Where an unfinished direct download sits on the server.
+  static String _serverPart(WebDownload d) => p.posix.join(d.serverFolder!, '${d.name}.${d.id}.part');
+
+  Future<void> _removeFromServer(WebDownload d, VfsProvider? server) async {
+    try {
+      server ??= await RemoteFiles.instance.vfsFor(d.serverId);
+      await server?.delete(_serverPart(d), moveToTrash: false);
+    } catch (e) {
+      LogService.instance.warn('DOWNLOAD', 'Could not remove the unfinished ${d.name} from the server: $e');
+    }
+  }
+
+  /// The server itself if it can be written to directly, else this phone (and from there
+  /// through the transfer queue).
+  Future<_Target> _target(WebDownload d) async {
+    final phone = _PhoneTarget(d.partPath);
+    final folder = d.serverFolder;
+    if (!d.forServer || folder == null) return phone;
+    // One that started on the phone stays there
+    if (!d.direct && (d.received > 0 || await File(d.partPath).exists() || d.lanes.isNotEmpty)) return phone;
+    try {
+      final server = _servers[d.id] ?? await RemoteFiles.instance.vfsFor(d.serverId);
+      if (server != null && server is RandomWrites && server is NetworkTransfers) {
+        await server.listDirectory(folder); // Also reconnects after a drop
+        // A read-only login is found out now, not after the download
+        final test = await (server as RandomWrites).openForWrite(_serverPart(d), truncate: false);
+        await test.close();
+        _servers[d.id] = server;
+        d.direct = true;
+        return _ServerTarget(server, _serverPart(d));
+      }
+    } catch (e) {
+      if (d.direct) rethrow;
+      LogService.instance.warn('DOWNLOAD', 'Cannot write ${d.name} straight to the server: $e');
+    }
+    if (d.direct) throw const SocketException('The server cannot be reached');
+    return phone;
   }
 
   bool _queuedForServer(String path) => TransferManagerService.instance.tasks.value.any(
@@ -411,12 +514,16 @@ class DownloadService extends ChangeNotifier {
     var reached = d.received;
     while (current()) {
       try {
+        final target = await _target(d);
+        if (!current()) return;
         if (d.hls) {
-          await _fetchStream(d, client, current);
+          d.direct
+              ? await _fetchStreamInOrder(d, client, current, target)
+              : await _fetchStream(d, client, current);
         } else if (d.parts.isNotEmpty) {
-          await _fetchParts(d, client, current);
+          await _fetchParts(d, client, current, target);
         } else {
-          await _fetchFile(d, client, current);
+          await _fetchFile(d, client, current, target);
         }
         if (!current()) return;
         await _finish(d);
@@ -484,9 +591,10 @@ class DownloadService extends ChangeNotifier {
     throw _Failure('The link redirects too many times');
   }
 
-  Future<void> _fetchFile(WebDownload d, HttpClient client, bool Function() current) async {
-    final part = File(d.partPath);
-    var have = await part.exists() ? await part.length() : 0;
+  Future<void> _fetchFile(WebDownload d, HttpClient client, bool Function() current, _Target target) async {
+    var have = await target.size() ?? 0;
+    // On a server, blocks can be there that were never counted
+    if (d.direct) have = have >= d.received ? d.received : 0;
     if (d.validator == null) have = 0;
     final response = await _open(client, d, d.url, {
       if (have > 0) HttpHeaders.rangeHeader: 'bytes=$have-',
@@ -513,7 +621,7 @@ class DownloadService extends ChangeNotifier {
         ? etag
         : response.headers.value(HttpHeaders.lastModifiedHeader);
     d.total = response.contentLength >= 0 ? have + response.contentLength : -1;
-    final free = await ArchiveService.freeBytes(d.folder);
+    final free = d.direct ? null : await ArchiveService.freeBytes(d.folder);
     if (d.total > 0 && free != null && d.total - have > free - _keepFree) {
       throw _Failure('Not enough free space on this phone');
     }
@@ -532,16 +640,25 @@ class DownloadService extends ChangeNotifier {
       // Saved before anything is written: the file alone could not say what is missing
       await _save();
       if (!current()) return;
-      return _fetchParts(d, client, current);
+      return _fetchParts(d, client, current, target);
     }
-    final out = await part.open(mode: have > 0 ? FileMode.append : FileMode.write);
+    final out = await target.open(truncate: have == 0);
+    final pending = BytesBuilder();
+    Future<void> flush() async {
+      if (pending.isEmpty) return;
+      final bytes = pending.takeBytes();
+      await out.write(bytes, d.received);
+      d.received += bytes.length;
+      _tick(d);
+    }
+
     try {
       await for (final chunk in response.timeout(const Duration(seconds: 60))) {
         if (!current()) return;
-        await out.writeFrom(chunk);
-        d.received += chunk.length;
-        _tick(d);
+        pending.add(chunk);
+        if (pending.length >= target.block) await flush();
       }
+      await flush();
     } finally {
       await out.close();
     }
@@ -549,16 +666,14 @@ class DownloadService extends ChangeNotifier {
   }
 
   /// Fetches the unfinished pieces at once and writes each at its own place in the file.
-  Future<void> _fetchParts(WebDownload d, HttpClient client, bool Function() current) async {
-    final part = File(d.partPath);
-    if (!await part.exists()) {
-      for (final piece in d.parts) {
-        piece[2] = 0;
-      }
+  Future<void> _fetchParts(WebDownload d, HttpClient client, bool Function() current, _Target target) async {
+    final there = await target.size() ?? 0;
+    for (final piece in d.parts) {
+      if (there < piece[0] + piece[2]) piece[2] = 0;
     }
     d.received = d.parts.fold(0, (sum, piece) => sum + piece[2]);
-    // Not FileMode.write: that would empty what has already arrived
-    final out = await part.open(mode: FileMode.append);
+    // Emptied only when nothing of it counts
+    final out = await target.open(truncate: d.received == 0);
     var writing = Future<void>.value();
     Object? failure;
 
@@ -578,22 +693,27 @@ class DownloadService extends ChangeNotifier {
         if (response.statusCode >= 500) throw HttpException('Server error ${response.statusCode}');
         throw _NoSplit();
       }
-      d.openConnections++;
-      await for (final chunk in response.timeout(const Duration(seconds: 60))) {
-        if (!current() || failure != null) return;
-        final left = piece[1] - piece[0] + 1 - piece[2];
-        final bytes = chunk.length > left ? chunk.sublist(0, left) : chunk;
+      final pending = BytesBuilder();
+      Future<void> flush() async {
+        if (pending.isEmpty) return;
+        final bytes = pending.takeBytes();
         final at = piece[0] + piece[2];
         // One file handle, so one write at a time
-        writing = writing.then((_) async {
-          await out.setPosition(at);
-          await out.writeFrom(bytes);
-        });
+        writing = writing.then((_) => out.write(bytes, at));
         await writing;
         piece[2] += bytes.length;
         d.received += bytes.length;
         _tick(d);
       }
+
+      d.openConnections++;
+      await for (final chunk in response.timeout(const Duration(seconds: 60))) {
+        if (!current() || failure != null) return;
+        final left = piece[1] - piece[0] + 1 - piece[2] - pending.length;
+        pending.add(chunk.length > left ? chunk.sublist(0, left) : chunk);
+        if (pending.length >= target.block) await flush();
+      }
+      await flush();
       if (piece[0] + piece[2] <= piece[1] && current() && failure == null) {
         throw const HttpException('The download was cut off');
       }
@@ -859,7 +979,88 @@ class DownloadService extends ChangeNotifier {
     }
   }
 
+  /// A stream written from the start to the end: a server cannot join separate files.
+  Future<void> _fetchStreamInOrder(WebDownload d, HttpClient client, bool Function() current, _Target target) async {
+    final media = hlsMedia(await _text(client, d, d.url), d.url);
+    if (media.isMp4 && d.name.endsWith('.ts') && d.received == 0) {
+      d.name = '${p.basenameWithoutExtension(d.name)}.mp4';
+      target = await _target(d);
+    }
+    final resume = d.segments == media.segments.length && (await target.size() ?? 0) >= d.received;
+    if (!resume) {
+      d.segmentsDone = 0;
+      d.received = 0;
+    }
+    d.segments = media.segments.length;
+    final out = await target.open(truncate: d.received == 0);
+    final running = <Future<List<int>>>[];
+    var next = d.segmentsDone;
+    final pending = BytesBuilder();
+    var waiting = 0; // Segments collected and not yet written
+
+    Future<List<int>> piece(String url) async {
+      final response = await _open(client, d, url);
+      if (response.statusCode != HttpStatus.ok) {
+        response.listen(null).cancel().ignore();
+        throw _Failure('A part of the video is missing (${response.statusCode})');
+      }
+      final bytes = BytesBuilder();
+      await for (final chunk in response.timeout(const Duration(seconds: 60))) {
+        bytes.add(chunk);
+      }
+      return bytes.takeBytes();
+    }
+
+    try {
+      while (d.segmentsDone + waiting < d.segments) {
+        // Several on the way at once
+        while (running.length < connections && next < d.segments) {
+          running.add(piece(media.segments[next++])..ignore());
+        }
+        d.openConnections = running.length;
+        final bytes = await running.removeAt(0);
+        if (!current()) return;
+        pending.add(bytes);
+        waiting++;
+        if (pending.length >= target.block || d.segmentsDone + waiting == d.segments) {
+          final block = pending.takeBytes();
+          await out.write(block, d.received);
+          d.received += block.length;
+          d.segmentsDone += waiting;
+          waiting = 0;
+          _tick(d);
+        }
+      }
+    } finally {
+      d.openConnections = 0;
+      await out.close();
+    }
+  }
+
+  /// Gives a finished direct download its name, after checking that all of it arrived.
+  Future<void> _finishOnServer(WebDownload d) async {
+    final server = _servers[d.id]!;
+    final part = _serverPart(d);
+    if (await (server as NetworkTransfers).remoteFileSize(part) != d.received) {
+      d.parts = [];
+      d.segments = 0;
+      d.received = 0;
+      throw const HttpException('The file on the server is not complete');
+    }
+    final taken = {for (final e in await server.listDirectory(d.serverFolder!)) e.name.toLowerCase()};
+    var name = d.name;
+    for (var i = 1; taken.contains(name.toLowerCase()); i++) {
+      name = numberedName(d.name, i);
+    }
+    if (!await server.rename(part, name)) throw const HttpException('Could not name the file on the server');
+    d.name = name;
+    d.total = d.received;
+    d.status = DownloadStatus.sent;
+    d.error = null;
+  }
+
   Future<void> _finish(WebDownload d) async {
+    if (d.direct) return _finishOnServer(d);
     final target = await freePath(d.path);
     await File(d.partPath).rename(target);
     d.name = p.basename(target);

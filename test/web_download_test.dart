@@ -1,11 +1,55 @@
 import 'dart:io';
 
+import 'package:aerofiles/services/vfs/local_vfs.dart';
+import 'package:aerofiles/services/vfs/vfs_provider.dart';
+import 'package:flutter/services.dart';
+
 import 'package:aerofiles/services/web/ad_block.dart';
 import 'package:aerofiles/services/web/download_service.dart';
 import 'package:aerofiles/services/web/hls.dart';
 import 'package:aerofiles/services/web/web_links.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+/// A "server" that is really a folder of this computer.
+class _FakeServer extends LocalVfs with NetworkTransfers, RandomWrites {
+  @override
+  Future<int?> remoteFileSize(String path) async => await File(path).exists() ? File(path).length() : null;
+
+  @override
+  Future<WritableFile> openForWrite(String path, {required bool truncate}) async =>
+      _FakeFile(await File(path).open(mode: truncate ? FileMode.write : FileMode.append));
+
+  @override
+  Future<bool> rename(String path, String newName) async {
+    await File(path).rename('${File(path).parent.path}/$newName');
+    return true;
+  }
+
+  @override
+  Future<bool> readToLocalFile(String remotePath, File localFile,
+          {void Function(int, int)? onProgress, bool Function()? isCanceled}) =>
+      throw UnimplementedError();
+
+  @override
+  Future<bool> writeLocalFile(String remotePath, File localFile,
+          {void Function(int, int)? onProgress, bool Function()? isCanceled}) =>
+      throw UnimplementedError();
+}
+
+class _FakeFile implements WritableFile {
+  _FakeFile(this.file);
+  final RandomAccessFile file;
+
+  @override
+  Future<void> write(List<int> bytes, int offset) async {
+    await file.setPosition(offset);
+    await file.writeFrom(bytes);
+  }
+
+  @override
+  Future<void> close() => file.close();
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -210,6 +254,77 @@ void main() {
       expect(File(d.path).readAsBytesSync(), [1, 2, 3]);
       expect(File(d.lanePath(1)).existsSync(), isFalse);
       DownloadService.instance.connections = 4;
+    });
+
+    group('straight to a server', () {
+      late Directory remote;
+      setUp(() {
+        remote = Directory('${dir.path}/remote')..createSync();
+        // The private folder a server download is prepared in
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (call) async => dir.path,
+        );
+      });
+
+      Future<WebDownload> toServer(String path, {bool hls = false, String name = 'f.bin'}) =>
+          DownloadService.instance.add(
+            url: 'http://127.0.0.1:${server.port}$path',
+            name: name,
+            folder: dir.path,
+            hls: hls,
+            server: _FakeServer(),
+            serverFolder: remote.path,
+          );
+
+      List<String> onServer() => remote.listSync().map((e) => e.path.split('/').last).toList();
+
+      test('a large file is written in parts directly, nothing on the phone', () async {
+        DownloadService.instance.splitAbove = 1000;
+        File('${remote.path}/f.bin').writeAsStringSync('someone else');
+        final d = await toServer('/f');
+        await settle(d);
+        expect(d.status, DownloadStatus.sent, reason: d.error);
+        expect(d.direct, isTrue);
+        expect(d.parts.length, 4);
+        expect(File('${remote.path}/${d.name}').readAsBytesSync(), data);
+        expect(File('${remote.path}/f.bin').readAsStringSync(), 'someone else');
+        expect(onServer().where((n) => n.endsWith('.part')), isEmpty);
+        expect(File(d.path).existsSync(), isFalse);
+        expect(File(d.partPath).existsSync(), isFalse);
+      });
+
+      test('after a stop it sends only what the server does not have yet', () async {
+        DownloadService.instance.splitAbove = 1000;
+        final d = await toServer('/f');
+        DownloadService.instance.pause(d);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        ranges.clear();
+        d
+          ..direct = true
+          ..validator = '"v1"'
+          ..total = data.length
+          ..received = 100500
+          ..parts = [
+            [0, 99999, 100000],
+            [100000, 199999, 500],
+          ];
+        File('${remote.path}/${d.name}.${d.id}.part').writeAsBytesSync(data.sublist(0, 100500));
+        DownloadService.instance.resume(d);
+        await settle(d);
+        expect(d.status, DownloadStatus.sent, reason: d.error);
+        expect(ranges, ['bytes=100500-199999']);
+        expect(File('${remote.path}/${d.name}').readAsBytesSync(), data);
+      });
+
+      test('a small file and a stream arrive whole', () async {
+        final file = await toServer('/f');
+        final stream = await toServer('/v.m3u8', hls: true, name: 'v.ts');
+        await settle(file);
+        await settle(stream);
+        expect(File('${remote.path}/f.bin').readAsBytesSync(), data);
+        expect(File('${remote.path}/v.ts').readAsBytesSync(), [1, 2, 3]);
+      });
     });
 
     test('every quality of the video is listed with its size, best first', () async {

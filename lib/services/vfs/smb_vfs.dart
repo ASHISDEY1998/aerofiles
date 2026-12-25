@@ -13,7 +13,7 @@ import 'transfer_cursor.dart';
 import 'vfs_provider.dart';
 import 'remote_files.dart';
 
-class SmbVfs with NetworkTransfers implements VfsProvider {
+class SmbVfs with NetworkTransfers, RandomWrites implements VfsProvider {
   final NetworkConnection connection;
   final Map<String, Smb2Pool> _activePools = {};
   HttpServer? _streamServer;
@@ -451,6 +451,15 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
   }
 
   @override
+  Future<WritableFile> openForWrite(String path, {required bool truncate}) async {
+    final (share, sub) = _resolveShareAndSub(path);
+    final pool = await _getPoolForShare(share);
+    final handle = await pool.openFileWrite(sub);
+    if (truncate) await pool.ftruncateHandle(handle, 0);
+    return _SmbWritable(pool, handle);
+  }
+
+  @override
   Future<bool> writeLocalFile(
     String remotePath,
     File localFile, {
@@ -588,4 +597,17 @@ class SmbVfs with NetworkTransfers implements VfsProvider {
     }
     _activePools.clear();
   }
+}
+
+class _SmbWritable implements WritableFile {
+  _SmbWritable(this._pool, this._handle);
+  final Smb2Pool _pool;
+  final Smb2PoolHandle _handle;
+
+  @override
+  Future<void> write(List<int> bytes, int offset) =>
+      _pool.writeToHandle(_handle, bytes is Uint8List ? bytes : Uint8List.fromList(bytes), offset: offset);
+
+  @override
+  Future<void> close() => _pool.closeHandle(_handle);
 }

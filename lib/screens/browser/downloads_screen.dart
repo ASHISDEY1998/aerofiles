@@ -17,7 +17,7 @@ String sizeText(int bytes) =>
 /// How much has arrived, out of how much.
 String _amount(WebDownload d) {
   final got = sizeText(d.received);
-  if (d.status == DownloadStatus.done) return sizeText(d.total);
+  if (d.status == DownloadStatus.done || d.status == DownloadStatus.sent) return sizeText(d.total);
   if (d.total > 0) return '$got / ${sizeText(d.total)}';
   return d.estimate > 0 ? '$got / about ${sizeText(d.estimate)}' : got;
 }
@@ -30,12 +30,13 @@ String downloadStatusText(WebDownload d) => switch (d.status) {
         [
           d.speed > 0 ? '${sizeText(d.speed.round())}/s' : 'Starting',
           if (d.openConnections > 1) '${d.openConnections} parts at once',
+          if (d.direct) 'straight to server',
         ].join(' · '),
   DownloadStatus.paused => 'Paused',
   DownloadStatus.failed => d.error ?? 'Failed',
   DownloadStatus.done => 'Saved. Tap to open',
   DownloadStatus.ready => d.error ?? 'Downloaded. Choose a server folder',
-  DownloadStatus.sent => 'Handed to the transfer queue for your server',
+  DownloadStatus.sent => d.direct ? 'Saved on your server' : 'Handed to the transfer queue for your server',
 };
 
 class DownloadsScreen extends StatelessWidget {
