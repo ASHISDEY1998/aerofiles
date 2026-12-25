@@ -698,7 +698,7 @@ class DownloadService extends ChangeNotifier {
     var uri = Uri.parse(url);
     for (var hop = 0; hop < 8; hop++) {
       // Checked here so that no redirect, playlist or manifest can lead there
-      if (isBlockedForDownload(uri.toString())) throw _Failure('Downloading from this site is not allowed');
+      //if (isBlockedForDownload(uri.toString())) throw _Failure('Downloading from this site is not allowed');
       final request = await client.getUrl(uri);
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');

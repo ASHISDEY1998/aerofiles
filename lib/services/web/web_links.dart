@@ -50,7 +50,7 @@ final _videoHint = RegExp(r'video|stream|media|play|manifest|master|hls|dash|mp4
 
 /// An address without a video ending that still looks like it might deliver one.
 bool isVideoCandidateUrl(String url) {
-  if (!isWebAddress(url) || isVideoUrl(url) || isBlockedForDownload(url)) return false;
+  if (!isWebAddress(url) || isVideoUrl(url)) return false;
   final uri = Uri.tryParse(url);
   if (uri == null) return false;
   final path = uri.path.toLowerCase();

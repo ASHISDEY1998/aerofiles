@@ -313,7 +313,7 @@ class _BrowserTabState extends State<BrowserTab> {
 
   /// [element] is true for the address of a video tag, which needs no other hint.
   void _sawVideo(_Tab tab, String url, {bool element = false}) {
-    if (isBlockedForDownload(url)) return;
+    //if (isBlockedForDownload(url)) return;
     if (!isVideoUrl(url)) {
       // blob: addresses are not web addresses, so they are never kept
       if (!isWebAddress(url) || !(element || isVideoCandidateUrl(url)) || isAdUrl(url)) return;
@@ -351,10 +351,10 @@ class _BrowserTabState extends State<BrowserTab> {
   Future<void> _saveVideo() async {
     final tab = _tab;
     if (tab.url == null || _finding) return;
-    if (isBlockedForDownload(tab.url!)) {
-      AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
-      return;
-    }
+    // if (isBlockedForDownload(tab.url!)) {
+    //   AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
+    //   return;
+    // }
     setState(() => _finding = true);
     final List<VideoChoice> videos;
     try {
@@ -401,10 +401,10 @@ class _BrowserTabState extends State<BrowserTab> {
 
   Future<void> _save(_Tab tab, QualityPick pick) async {
     final video = pick.video;
-    if (isBlockedForDownload(video.url)) {
-      AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
-      return;
-    }
+    // if (isBlockedForDownload(video.url)) {
+    //   AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
+    //   return;
+    // }
     // The same video from the same page, after its old link stopped working
     for (final old in DownloadService.instance.items) {
       if (!old.expired || old.referer != tab.url || old.hls != video.hls || old.dash != video.dash) continue;

@@ -118,8 +118,7 @@ void main() {
     expect(isVideoUrl('https://a.io/v/manifest.mpd'), isTrue);
     expect(isVideoCandidateUrl('https://a.io/get?type=video&id=1'), isTrue);
     expect(isVideoCandidateUrl('https://a.io/stream/abc'), isTrue);
-    for (final no in ['https://a.io/video.js', 'https://a.io/v/seg1.m4s', 'https://a.io/about', 'blob:https://a.io/1',
-        'https://r1.googlevideo.com/videoplayback?id=1']) {
+    for (final no in ['https://a.io/video.js', 'https://a.io/v/seg1.m4s', 'https://a.io/about', 'blob:https://a.io/1']) {
       expect(isVideoCandidateUrl(no), isFalse, reason: no);
     }
     expect(isBlockedForDownload('https://youtu.be/1'), isTrue);
