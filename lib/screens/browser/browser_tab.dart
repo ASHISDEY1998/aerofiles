@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -18,7 +17,6 @@ import '../../widgets/aero_dialog.dart';
 import '../../widgets/aero_toast.dart';
 import 'browser_settings_screen.dart';
 import 'browser_start_page.dart';
-import 'downloads_panel.dart';
 import 'downloads_screen.dart';
 import 'save_download_sheet.dart';
 
@@ -56,7 +54,7 @@ class _BrowserTabState extends State<BrowserTab> {
   int _index = 0;
   final _address = TextEditingController();
   final _addressFocus = FocusNode();
-  bool _panelOpen = false;
+  bool _finding = false;
 
   /// Where the round download button sits, from the bottom right corner.
   Offset _button = const Offset(16, 24);
@@ -221,43 +219,52 @@ class _BrowserTabState extends State<BrowserTab> {
     }
   }
 
-  /// The round button was tapped.
+  /// The round button was tapped: finds the one video of the page and saves it.
   Future<void> _saveVideo() async {
     final tab = _tab;
-    if (tab.url == null) return;
+    if (tab.url == null || _finding) return;
     if (isBlockedForDownload(tab.url!)) {
       AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
       return;
     }
-    await _scan(tab);
-    if (!mounted) return;
-    final videos = tab.videos.toList().reversed.toList();
-    if (videos.isEmpty) {
-      AeroToast.show(
-        context,
-        message: 'No video found yet. Start it playing, then tap again',
-        tone: AeroToastTone.info,
+    setState(() => _finding = true);
+    try {
+      await _scan(tab);
+      if (tab.videos.isEmpty) {
+        if (mounted) {
+          AeroToast.show(
+            context,
+            message: 'No video found yet. Start it playing, then tap again',
+            tone: AeroToastTone.info,
+          );
+        }
+        return;
+      }
+      final video = await DownloadService.instance.pickVideo(
+        tab.videos.toList(),
+        referer: tab.url,
+        userAgent: tab.userAgent,
       );
-      return;
+      if (!mounted) return;
+      if (video == null) {
+        AeroToast.show(context, message: 'Could not reach the video', tone: AeroToastTone.error);
+        return;
+      }
+      final name = _videoName(tab, video.url);
+      if (DownloadService.instance.items.any((d) => d.url == video.url && d.status != DownloadStatus.done)) {
+        AeroToast.show(context, message: 'Already in Downloads', tone: AeroToastTone.info);
+        return;
+      }
+      await _save(tab, video.url, name, hls: video.hls, size: video.size);
+    } on HlsError catch (e) {
+      if (mounted) AeroToast.show(context, message: e.message, tone: AeroToastTone.warning);
+    } finally {
+      if (mounted) setState(() => _finding = false);
     }
-    final url = videos.length == 1
-        ? videos.first
-        : await _pick('Videos on this page', [
-            for (final url in videos)
-              (
-                fileNameFor(url),
-                '${isHlsUrl(url) ? 'Stream' : 'File'} · ${Uri.parse(url).host}',
-                CupertinoIcons.film,
-                url,
-              ),
-          ]);
-    if (url == null || !mounted) return;
-    if (isHlsUrl(url)) return _downloadStream(tab, url);
-    await _save(tab, url, _videoName(tab, url));
   }
 
   /// Saves straight to the download folder, or asks first if the user wants that.
-  Future<void> _save(_Tab tab, String url, String name, {bool hls = false}) async {
+  Future<void> _save(_Tab tab, String url, String name, {bool hls = false, int size = -1}) async {
     if (isBlockedForDownload(url)) {
       AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
       return;
@@ -271,6 +278,7 @@ class _BrowserTabState extends State<BrowserTab> {
         referer: tab.url,
         userAgent: tab.userAgent,
         hls: hls,
+        estimate: hls ? size : -1,
       );
     } else {
       try {
@@ -281,6 +289,7 @@ class _BrowserTabState extends State<BrowserTab> {
           referer: tab.url,
           userAgent: tab.userAgent,
           hls: hls,
+          estimate: hls ? size : -1,
         );
         started = true;
       } catch (_) {
@@ -293,42 +302,9 @@ class _BrowserTabState extends State<BrowserTab> {
         }
       }
     }
-    if (started && mounted) setState(() => _panelOpen = true);
-  }
-
-  /// Offers the qualities of a stream before saving it.
-  Future<void> _downloadStream(_Tab tab, String url) async {
-    var target = url;
-    try {
-      final client = HttpClient();
-      final request = await client.getUrl(Uri.parse(url));
-      if (tab.userAgent != null) request.headers.set(HttpHeaders.userAgentHeader, tab.userAgent!);
-      if (tab.url != null) request.headers.set(HttpHeaders.refererHeader, tab.url!);
-      final cookies = await DownloadService.instance.cookiesFor?.call(url);
-      if (cookies != null && cookies.isNotEmpty) request.headers.set(HttpHeaders.cookieHeader, cookies);
-      final response = await request.close().timeout(const Duration(seconds: 20));
-      final text = await response.transform(utf8.decoder).join().timeout(const Duration(seconds: 20));
-      client.close();
-      if (!mounted) return;
-      final all = hlsVariants(text, url);
-      if (all.isEmpty) {
-        hlsMedia(text, url); // Says now if it cannot be saved
-      } else {
-        final usable = all.where((v) => !v.separateAudio).toList();
-        if (usable.isEmpty) throw HlsError('This stream keeps sound and picture apart, which is not supported yet');
-        final picked = await _pick('Quality', [for (final v in usable) (v.label, null, null, v)]);
-        if (picked == null || !mounted) return;
-        target = picked.url;
-      }
-    } on HlsError catch (e) {
-      if (mounted) AeroToast.show(context, message: e.message, tone: AeroToastTone.warning);
-      return;
-    } catch (_) {
-      if (mounted) AeroToast.show(context, message: 'Could not read this stream', tone: AeroToastTone.error);
-      return;
-    }
-    if (!mounted) return;
-    await _save(tab, target, _videoName(tab, url), hls: true);
+    if (!started || !mounted) return;
+    final shown = size > 0 ? ' · ${hls ? 'about ' : ''}${sizeText(size)}' : '';
+    AeroToast.show(context, message: 'Downloading ${safeFileName(name)}$shown');
   }
 
   Widget _webView(_Tab tab) {
@@ -413,9 +389,7 @@ class _BrowserTabState extends State<BrowserTab> {
             name: fileNameFor(url, disposition: request.contentDisposition, mimeType: request.mimeType),
             referer: tab.url,
             userAgent: request.userAgent ?? tab.userAgent,
-          ).then((started) {
-            if (started && mounted) setState(() => _panelOpen = true);
-          }),
+          ),
         );
         return null;
       },
@@ -481,7 +455,6 @@ class _BrowserTabState extends State<BrowserTab> {
   }
 
   void _openDownloads() {
-    setState(() => _panelOpen = false);
     Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const DownloadsScreen()));
   }
 
@@ -606,7 +579,7 @@ class _BrowserTabState extends State<BrowserTab> {
         final active = DownloadService.instance.items.where((d) => d.isActive).toList();
         return IconButton(
           tooltip: 'Downloads',
-          onPressed: () => setState(() => _panelOpen = !_panelOpen),
+          onPressed: _openDownloads,
           icon: Stack(
             alignment: Alignment.center,
             children: [
@@ -650,11 +623,18 @@ class _BrowserTabState extends State<BrowserTab> {
               child: SizedBox(
                 width: size,
                 height: size,
-                child: Icon(
-                  CupertinoIcons.arrow_down,
-                  size: 26,
-                  color: found ? Colors.white : (dark ? AppleColors.textSecondary : AppleColors.textSecondaryLight),
-                ),
+                child: _finding
+                    ? const Padding(
+                        padding: EdgeInsets.all(16),
+                        child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
+                      )
+                    : Icon(
+                        CupertinoIcons.arrow_down,
+                        size: 26,
+                        color: found
+                            ? Colors.white
+                            : (dark ? AppleColors.textSecondary : AppleColors.textSecondaryLight),
+                      ),
               ),
             ),
           ),
@@ -670,13 +650,11 @@ class _BrowserTabState extends State<BrowserTab> {
     final dark = theme.brightness == Brightness.dark;
     final typing = _addressFocus.hasFocus;
     return PopScope(
-      // Back closes the panel, then walks the page history, then returns to the start page
-      canPop: !widget.isActive || (tab.url == null && !_panelOpen),
+      // Back walks the page history, then returns to the start page
+      canPop: !widget.isActive || tab.url == null,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_panelOpen) {
-          setState(() => _panelOpen = false);
-        } else if (tab.canGoBack) {
+        if (tab.canGoBack) {
           tab.web?.goBack();
         } else {
           _home();
@@ -745,16 +723,6 @@ class _BrowserTabState extends State<BrowserTab> {
                           child: Offstage(offstage: t != tab, child: _webView(t)),
                         ),
                       if (tab.url != null) _videoButton(tab, box.biggest, dark),
-                      if (_panelOpen)
-                        Positioned(
-                          top: 8,
-                          right: 8,
-                          width: (box.maxWidth - 16).clamp(0.0, 340.0),
-                          child: DownloadsPanel(
-                            onClose: () => setState(() => _panelOpen = false),
-                            onSeeAll: _openDownloads,
-                          ),
-                        ),
                     ],
                   ),
                 ),

@@ -82,6 +82,11 @@ void main() {
         if (path == '/page.mp4') {
           response.headers.contentType = ContentType.html;
           response.write('<html>expired</html>');
+        } else if (path == '/master.m3u8') {
+          response.write(
+            '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nlow.m3u8\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=1000000\nhigh.m3u8\n',
+          );
         } else if (path.endsWith('.m3u8')) {
           response.write('#EXTM3U\n#EXTINF:1,\na.ts\n#EXTINF:1,\nb.ts\n#EXT-X-ENDLIST\n');
         } else if (path.endsWith('.ts')) {
@@ -184,6 +189,38 @@ void main() {
       await settle(d);
       expect(d.status, DownloadStatus.done, reason: d.error);
       expect(File(d.path).readAsBytesSync(), data);
+    });
+
+    test('of everything a video page asks for, only the best quality is picked', () async {
+      final base = 'http://127.0.0.1:${server.port}';
+      final video = await DownloadService.instance.pickVideo([
+        '$base/low.m3u8',
+        '$base/master.m3u8',
+        '$base/high.m3u8',
+        '$base/f',
+      ]);
+      expect(video!.url, '$base/high.m3u8');
+      expect(video.hls, isTrue);
+      expect(video.size, 1000000 ~/ 8 * 2); // bitrate over two seconds
+    });
+
+    test('among plain files the largest wins and pages are ignored', () async {
+      final base = 'http://127.0.0.1:${server.port}';
+      final video = await DownloadService.instance.pickVideo(['$base/page.mp4', '$base/f']);
+      expect(video!.url, '$base/f');
+      expect(video.size, data.length);
+    });
+
+    test('a download cut off by the app closing carries on; a paused one stays paused', () {
+      Map<String, dynamic> saved(String status) => {
+        'id': '1',
+        'url': 'https://a.io/v.mp4',
+        'name': 'v.mp4',
+        'folder': '/x',
+        'status': status,
+      };
+      expect(WebDownload.fromJson(saved('running')).status, DownloadStatus.queued);
+      expect(WebDownload.fromJson(saved('paused')).status, DownloadStatus.paused);
     });
 
     test('a web page sent instead of the video is not saved as the video', () async {

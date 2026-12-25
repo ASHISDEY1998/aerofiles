@@ -17,6 +17,7 @@ import '../transfer_manager_service.dart';
 import '../vfs/local_vfs.dart';
 import '../vfs/vfs_provider.dart';
 import 'hls.dart';
+import 'web_links.dart' show isHlsUrl;
 
 enum DownloadStatus { queued, running, paused, failed, done, ready, sent }
 
@@ -30,6 +31,7 @@ class WebDownload {
     this.userAgent,
     this.hls = false,
     this.forServer = false,
+    this.estimate = -1,
     this.status = DownloadStatus.queued,
   });
 
@@ -43,6 +45,9 @@ class WebDownload {
   final String? userAgent;
   final bool hls;
   final bool forServer;
+
+  /// Roughly how big a stream will be, or -1. A stream does not say its size.
+  final int estimate;
   DownloadStatus status;
   int received = 0;
   int total = -1;
@@ -83,6 +88,7 @@ class WebDownload {
     'userAgent': userAgent,
     'hls': hls,
     'forServer': forServer,
+    'estimate': estimate,
     'status': status.name,
     'received': received,
     'total': total,
@@ -96,8 +102,8 @@ class WebDownload {
 
   static WebDownload fromJson(Map<String, dynamic> j) {
     var status = DownloadStatus.values.asNameMap()[j['status']] ?? DownloadStatus.paused;
-    // The app was closed while it ran: it waits for a tap
-    if (status == DownloadStatus.running || status == DownloadStatus.queued) status = DownloadStatus.paused;
+    // The app was closed while it ran: it carries on by itself. One the user paused stays paused
+    if (status == DownloadStatus.running) status = DownloadStatus.queued;
     return WebDownload(
         id: j['id'] as String,
         url: j['url'] as String,
@@ -107,6 +113,7 @@ class WebDownload {
         userAgent: j['userAgent'] as String?,
         hls: j['hls'] == true,
         forServer: j['forServer'] == true,
+        estimate: j['estimate'] as int? ?? -1,
         status: status,
       )
       ..received = j['received'] as int? ?? 0
@@ -128,6 +135,15 @@ class _Failure implements Exception {
   final String message;
 }
 
+/// What [DownloadService.pickVideo] settled on. [size] is -1 if unknown, and a guess for a stream.
+class VideoChoice {
+  VideoChoice(this.url, {this.hls = false, this.size = -1, this.seconds = 0});
+  final String url;
+  final bool hls;
+  final int size;
+  final double seconds;
+}
+
 /// Downloads from the web: a few at once, with pause, resume and retry.
 class DownloadService extends ChangeNotifier {
   DownloadService._();
@@ -143,6 +159,12 @@ class DownloadService extends ChangeNotifier {
   /// Smaller files are not worth splitting.
   @visibleForTesting
   int splitAbove = 8 * 1024 * 1024;
+
+  /// Drops in a row, with nothing received, before giving up (about five minutes).
+  static const maxFailures = 15;
+
+  @visibleForTesting
+  Duration retryStep = const Duration(seconds: 3);
 
   /// The browser's cookies for an address; set at app start.
   Future<String?> Function(String url)? cookiesFor;
@@ -172,6 +194,7 @@ class DownloadService extends ChangeNotifier {
       LogService.instance.warn('DOWNLOAD', 'Could not read the download list: $e');
     }
     notifyListeners();
+    _pump();
   }
 
   Future<void> _save() async {
@@ -188,6 +211,7 @@ class DownloadService extends ChangeNotifier {
     String? referer,
     String? userAgent,
     bool hls = false,
+    int estimate = -1,
     VfsProvider? server,
     String? serverFolder,
   }) async {
@@ -209,11 +233,13 @@ class DownloadService extends ChangeNotifier {
       userAgent: userAgent,
       hls: hls,
       forServer: server != null,
+      estimate: estimate,
     );
     if (server != null) _servers[id] = (server, serverFolder!);
     items.insert(0, d);
     _changed();
     _pump();
+    unawaited(BackgroundTransferService.askBatteryUnrestrictedOnce().catchError((_) {}));
     return d;
   }
 
@@ -317,7 +343,9 @@ class DownloadService extends ChangeNotifier {
     d._speedAt = DateTime.now();
     d.speed = 0;
 
-    for (var attempt = 1; current(); attempt++) {
+    var failures = 0;
+    var reached = d.received;
+    while (current()) {
       try {
         if (d.hls) {
           await _fetchStream(d, client, current);
@@ -336,7 +364,6 @@ class DownloadService extends ChangeNotifier {
         d.parts = [];
         d.received = 0;
         d.validator = null;
-        attempt--;
       } on _Failure catch (e) {
         if (current()) _fail(d, e.message);
       } on HlsError catch (e) {
@@ -345,11 +372,19 @@ class DownloadService extends ChangeNotifier {
         if (current()) _fail(d, 'Could not write the file: ${e.osError?.message ?? e.message}');
       } catch (e) {
         if (!current()) return;
-        LogService.instance.warn('DOWNLOAD', '${d.name}, attempt $attempt: $e');
-        if (attempt >= 4) {
+        // A long download on mobile data drops many times; only drops without progress add up
+        if (d.received > reached) failures = 0;
+        reached = d.received;
+        failures++;
+        LogService.instance.warn('DOWNLOAD', '${d.name}, failure $failures: $e');
+        if (failures >= maxFailures) {
           _fail(d, 'The connection was lost. Tap resume to try again');
         } else {
-          await Future<void>.delayed(Duration(seconds: attempt * 2));
+          d.error = 'Reconnecting';
+          d.speed = 0;
+          notifyListeners();
+          await Future<void>.delayed(retryStep * (failures > 10 ? 10 : failures));
+          if (current()) d.error = null;
         }
       }
     }
@@ -510,6 +545,96 @@ class DownloadService extends ChangeNotifier {
       await out.close();
     }
     if (failure != null) throw failure!;
+  }
+
+  /// The one video to save out of everything a page asked for: playlists of each quality, the
+  /// sound, previews and ads. Null if none of them can be reached.
+  Future<VideoChoice?> pickVideo(List<String> urls, {String? referer, String? userAgent}) async {
+    final client = HttpClient()
+      ..autoUncompress = false
+      ..connectionTimeout = const Duration(seconds: 10);
+    final probe = WebDownload(id: '', url: '', name: '', folder: '', referer: referer, userAgent: userAgent);
+    final masters = <String, List<HlsVariant>>{};
+    final playlists = <String, String>{};
+    final children = <String>{}; // Listed by a master, so not a video of their own
+    HlsError? refused;
+
+    Future<String> read(String url) async => playlists[url] ??= await _text(client, probe, url);
+    Future<void> look(String url) async {
+      try {
+        final text = await read(url);
+        final variants = hlsVariants(text, url);
+        if (variants.isEmpty) return;
+        masters[url] = variants;
+        children.addAll(variants.map((v) => v.url));
+        for (final m in RegExp(r'#EXT-X-MEDIA:.*URI="([^"]+)"').allMatches(text)) {
+          children.add(Uri.parse(url).resolve(m.group(1)!).toString());
+        }
+      } catch (_) {}
+    }
+
+    Future<VideoChoice?> stream(String url, {int bandwidth = 0}) async {
+      try {
+        final text = await read(url);
+        hlsMedia(text, url);
+        final seconds = RegExp(
+          r'#EXTINF:([\d.]+)',
+        ).allMatches(text).fold(0.0, (sum, m) => sum + (double.tryParse(m.group(1)!) ?? 0));
+        final size = bandwidth > 0 ? (bandwidth / 8 * seconds).round() : -1;
+        return VideoChoice(url, hls: true, size: size, seconds: seconds);
+      } on HlsError catch (e) {
+        refused = e;
+      } catch (_) {}
+      return null;
+    }
+
+    Future<VideoChoice?> file(String url) async {
+      try {
+        final response = await _open(client, probe, url, {HttpHeaders.rangeHeader: 'bytes=0-0'});
+        final code = response.statusCode;
+        final range = response.headers.value(HttpHeaders.contentRangeHeader) ?? '';
+        final size = code == HttpStatus.partialContent
+            ? int.tryParse(range.split('/').last) ?? -1
+            : response.contentLength;
+        final page = response.headers.contentType?.mimeType == 'text/html';
+        response.listen(null).cancel().ignore();
+        if (page || (code != HttpStatus.ok && code != HttpStatus.partialContent)) return null;
+        return VideoChoice(url, size: size);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    try {
+      await Future.wait(urls.where(isHlsUrl).map(look));
+      final streams = <VideoChoice>[];
+      for (final variants in masters.values) {
+        final usable = variants.where((v) => !v.separateAudio);
+        if (usable.isEmpty) {
+          refused = HlsError('This stream keeps sound and picture apart, which is not supported yet');
+          continue;
+        }
+        final best = await stream(usable.first.url, bandwidth: usable.first.bandwidth);
+        if (best != null) streams.add(best);
+      }
+      final fromMaster = streams.isNotEmpty;
+      for (final url in urls.where((u) => isHlsUrl(u) && !masters.containsKey(u) && !children.contains(u))) {
+        final found = await stream(url);
+        if (found != null && !fromMaster) streams.add(found);
+      }
+      final files = (await Future.wait(urls.where((u) => !isHlsUrl(u)).map(file))).nonNulls.toList();
+      // Ads and previews are short and small: the longest stream and the largest file are the video
+      streams.sort((a, b) => b.seconds.compareTo(a.seconds));
+      files.sort((a, b) => b.size.compareTo(a.size));
+      if (files.isNotEmpty && (streams.isEmpty || (!fromMaster && files.first.size > 20 * 1024 * 1024))) {
+        return files.first;
+      }
+      if (streams.isNotEmpty) return streams.first;
+      if (refused != null) throw refused!;
+      return null;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   Future<String> _text(HttpClient client, WebDownload d, String url) async {

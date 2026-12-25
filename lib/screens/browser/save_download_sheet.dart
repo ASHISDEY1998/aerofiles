@@ -30,6 +30,7 @@ Future<bool> askAndDownload(
   String? referer,
   String? userAgent,
   bool hls = false,
+  int estimate = -1,
 }) async {
   if (isBlockedForDownload(url) || (referer != null && isBlockedForDownload(referer))) {
     AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
@@ -98,6 +99,7 @@ Future<bool> askAndDownload(
       referer: referer,
       userAgent: userAgent,
       hls: hls,
+      estimate: estimate,
       server: local ? null : vfs,
       serverFolder: local ? null : folder,
     );

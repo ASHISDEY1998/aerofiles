@@ -5,18 +5,24 @@ import 'package:open_filex/open_filex.dart';
 import '../../services/web/download_service.dart';
 import 'save_download_sheet.dart';
 
-String _size(int bytes) =>
+String sizeText(int bytes) =>
     bytes < 1048576 ? '${(bytes / 1024).toStringAsFixed(0)} KB' : '${(bytes / 1048576).toStringAsFixed(1)} MB';
+
+String _amount(WebDownload d) {
+  final got = sizeText(d.received);
+  if (d.total > 0) return '$got of ${sizeText(d.total)}';
+  return d.estimate > 0 ? '$got of about ${sizeText(d.estimate)}' : got;
+}
 
 /// One line about where a download stands.
 String downloadStatusText(WebDownload d) {
-  final speed = d.speed > 0 ? ' · ${_size(d.speed.round())}/s' : '';
+  final speed = d.speed > 0 ? ' · ${sizeText(d.speed.round())}/s' : '';
   return switch (d.status) {
     DownloadStatus.queued => 'Waiting',
-    DownloadStatus.running => (d.total > 0 ? '${_size(d.received)} of ${_size(d.total)}' : _size(d.received)) + speed,
-    DownloadStatus.paused => 'Paused · ${_size(d.received)}',
+    DownloadStatus.running => d.error ?? _amount(d) + speed,
+    DownloadStatus.paused => 'Paused · ${sizeText(d.received)}',
     DownloadStatus.failed => d.error ?? 'Failed',
-    DownloadStatus.done => 'Saved · ${_size(d.total)}',
+    DownloadStatus.done => 'Saved · ${sizeText(d.total)}',
     DownloadStatus.ready => d.error ?? 'Downloaded. Choose a server folder',
     DownloadStatus.sent => 'Handed to the transfer queue for your server',
   };

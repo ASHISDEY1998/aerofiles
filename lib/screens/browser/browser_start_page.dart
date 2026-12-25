@@ -41,7 +41,7 @@ class _BrowserStartPageState extends State<BrowserStartPage> {
     setState(() {
       _sites = sites;
       _bookmarks = bookmarks;
-      _recent = recent.take(5).toList();
+      _recent = recent.take(8).toList();
     });
   }
 
@@ -51,27 +51,63 @@ class _BrowserStartPageState extends State<BrowserStartPage> {
     return name.isEmpty ? host : name[0].toUpperCase() + name.substring(1);
   }
 
+  static String _label(String url, String title) => title.isEmpty ? _siteName(Uri.tryParse(url)?.host ?? url) : title;
+
   Widget _heading(String text) => Padding(
     padding: const EdgeInsets.only(top: 28, bottom: 12),
     child: Text(text, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
   );
 
-  Widget _rows(List<(String, String)> entries, IconData icon, Color fill) => Material(
-    color: fill,
-    borderRadius: BorderRadius.circular(16),
-    clipBehavior: Clip.antiAlias,
-    child: Column(
+  /// Small square tiles, four to a row: the site's icon, or its first letter.
+  Widget _tiles(List<(String, String)> entries, Color card) => LayoutBuilder(
+    builder: (context, box) => Wrap(
+      runSpacing: 16,
       children: [
-        for (final (url, title) in entries)
-          ListTile(
-            leading: Icon(icon, size: 20),
-            title: Text(title.isEmpty ? url : title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(Uri.tryParse(url)?.host ?? url, maxLines: 1, overflow: TextOverflow.ellipsis),
-            onTap: () => widget.onOpen(url),
+        for (final (url, label) in entries)
+          SizedBox(
+            width: box.maxWidth / 4,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => widget.onOpen(url),
+              child: Column(
+                children: [
+                  Container(
+                    width: 56,
+                    height: 56,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(color: card, borderRadius: BorderRadius.circular(14)),
+                    child: _icon(url),
+                  ),
+                  const SizedBox(height: 6),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+            ),
           ),
       ],
     ),
   );
+
+  Widget _icon(String url) {
+    final uri = Uri.tryParse(url);
+    final host = uri?.host ?? '';
+    final letter = Text(
+      host.isEmpty ? '?' : _siteName(host)[0],
+      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600, color: AppleColors.systemBlue),
+    );
+    if (uri == null || host.isEmpty) return letter;
+    // Asked of the site itself, so no one else learns which sites are on this page
+    return Image.network(
+      '${uri.scheme}://$host/favicon.ico',
+      width: 28,
+      height: 28,
+      cacheWidth: 84,
+      errorBuilder: (_, _, _) => letter,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -118,46 +154,16 @@ class _BrowserStartPageState extends State<BrowserStartPage> {
             ),
             if (_sites.isNotEmpty) ...[
               _heading('Most visited'),
-              GridView.count(
-                crossAxisCount: 4,
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                childAspectRatio: 0.9,
-                children: [
-                  for (final host in _sites)
-                    InkWell(
-                      borderRadius: BorderRadius.circular(16),
-                      onTap: () => widget.onOpen('https://$host'),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          CircleAvatar(
-                            radius: 26,
-                            backgroundColor: card,
-                            child: Text(
-                              _siteName(host)[0],
-                              style: const TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.w600,
-                                color: AppleColors.systemBlue,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            _siteName(host),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
+              _tiles([for (final host in _sites) ('https://$host', _siteName(host))], card),
             ],
-            if (_bookmarks.isNotEmpty) ...[_heading('Bookmarks'), _rows(_bookmarks, CupertinoIcons.bookmark, card)],
-            if (_recent.isNotEmpty) ...[_heading('Recently opened'), _rows(_recent, CupertinoIcons.clock, card)],
+            if (_bookmarks.isNotEmpty) ...[
+              _heading('Bookmarks'),
+              _tiles([for (final (url, title) in _bookmarks.take(8)) (url, _label(url, title))], card),
+            ],
+            if (_recent.isNotEmpty) ...[
+              _heading('Recently opened'),
+              _tiles([for (final (url, title) in _recent) (url, _label(url, title))], card),
+            ],
             const SizedBox(height: 24),
             Text(
               'Play a video and the round button turns blue. YouTube and protected video cannot be saved.',
