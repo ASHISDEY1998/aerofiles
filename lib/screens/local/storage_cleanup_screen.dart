@@ -4,7 +4,6 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
-import '../../models/storage_info.dart';
 import '../../services/file_review_service.dart';
 import '../../services/recycle_bin_service.dart';
 import '../../services/storage_cleanup_service.dart';
@@ -15,6 +14,7 @@ import '../../services/whatsapp_sent_service.dart';
 import '../../widgets/aero_dialog.dart';
 import 'file_review_screen.dart';
 import 'whatsapp_sent_screen.dart';
+import '../../models/file_size.dart';
 
 /// The storage cleaner: cache and temp files to remove in one go, and the user's own files to
 /// look through. Pops with true if anything was cleaned.
@@ -106,7 +106,7 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
         title: Text('Delete $count ${count == 1 ? 'file' : 'files'}?'),
         content: Text(
           '${categories.map((c) => _details[c]!.$1).join('\n')}\n\n'
-          'This frees ${StorageInfo.formatBytes(scan.bytesIn(categories))}. These files are deleted '
+          'This frees ${formatBytes(scan.bytesIn(categories), gbDecimals: 1)}. These files are deleted '
           'permanently and do not go to the Recycle Bin.',
         ),
         actions: [
@@ -130,7 +130,7 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
     await _load();
     if (!mounted) return;
     setState(() => _busy = false);
-    final freed = 'Freed ${StorageInfo.formatBytes(result.freedBytes)}';
+    final freed = 'Freed ${formatBytes(result.freedBytes, gbDecimals: 1)}';
     AeroToast.show(
       context,
       message: result.failedCount == 0
@@ -209,7 +209,7 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
                       style: const TextStyle(color: AppleColors.textSecondary, fontSize: 11),
                     ),
                     trailing: Text(
-                      StorageInfo.formatBytes(files[i].size),
+                      formatBytes(files[i].size, gbDecimals: 1),
                       style: const TextStyle(color: AppleColors.textSecondary, fontSize: 12),
                     ),
                   ),
@@ -280,7 +280,7 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  StorageInfo.formatBytes(_scan!.bytesOf(category)),
+                  formatBytes(_scan!.bytesOf(category), gbDecimals: 1),
                   style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                 ),
                 Checkbox(
@@ -315,7 +315,7 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
                       ? 'None'
                       : category == ReviewCategory.emptyFolders
                           ? '${items.length}'
-                          : StorageInfo.formatBytes(items.fold(0, (sum, n) => sum + n.size)),
+                          : formatBytes(items.fold(0, (sum, n) => sum + n.size), gbDecimals: 1),
                   style: items.isEmpty
                       ? const TextStyle(color: AppleColors.textSecondary, fontSize: 13)
                       : const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
@@ -365,7 +365,7 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
                       : Text(
                           _toClean.isEmpty
                               ? 'Nothing to Clean'
-                              : 'Clean ${StorageInfo.formatBytes(scan.bytesIn(_toClean))}',
+                              : 'Clean ${formatBytes(scan.bytesIn(_toClean), gbDecimals: 1)}',
                           style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
                         ),
                 ),
@@ -393,7 +393,7 @@ class _StorageCleanupScreenState extends State<StorageCleanupScreen> {
                       children: [
                         if (_whatsAppBytes != null)
                           Text(
-                            StorageInfo.formatBytes(_whatsAppBytes!),
+                            formatBytes(_whatsAppBytes!, gbDecimals: 1),
                             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                           ),
                         const SizedBox(width: 8),

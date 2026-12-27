@@ -17,6 +17,7 @@ import '../../widgets/aero_selection_bar.dart';
 import '../../widgets/file_info_sheet.dart';
 import 'vault_pin_dialog.dart';
 import 'vault_recovery_dialogs.dart';
+import '../../models/file_size.dart';
 
 class SafeVaultScreen extends StatefulWidget {
   const SafeVaultScreen({super.key});
@@ -390,13 +391,6 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
     );
   }
 
-  String _formatSize(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
-  }
-
   String _formatDate(DateTime date) {
     final now = DateTime.now();
     final diff = now.difference(date);
@@ -712,7 +706,7 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
                         Row(
                           children: [
                             Text(
-                              _formatSize(item.size),
+                              formatBytes(item.size),
                               style: const TextStyle(
                                 color: AppleColors.textSecondary,
                                 fontSize: 12,
@@ -763,7 +757,7 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
       context,
       title: single?.displayName ?? '${items.length} files',
       rows: [
-        InfoRow('Size', _formatSize(items.fold<int>(0, (sum, e) => sum + e.size))),
+        InfoRow('Size', formatBytes(items.fold<int>(0, (sum, e) => sum + e.size))),
         if (single != null) InfoRow('Added', formatInfoDate(single.dateAdded)),
         if (single != null && !single.isLocked) InfoRow('Original', single.originalPath, copyable: true),
       ],
@@ -811,5 +805,4 @@ class _SafeVaultScreenState extends State<SafeVaultScreen> {
       ),
     );
   }
-
 }

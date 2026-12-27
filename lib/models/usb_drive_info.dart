@@ -1,3 +1,5 @@
+import 'file_size.dart';
+
 class UsbDriveInfo {
   final String path;
   final String name;
@@ -39,23 +41,14 @@ class UsbDriveInfo {
     'usedBytes': usedBytes,
   };
 
-  String get formattedTotal => _formatBytes(totalBytes);
-  String get formattedFree => _formatBytes(freeBytes);
-  String get formattedUsed => _formatBytes(usedBytes);
+  String get formattedTotal => formatBytes(totalBytes, gbDecimals: 1);
+  String get formattedFree => formatBytes(freeBytes, gbDecimals: 1);
+  String get formattedUsed => formatBytes(usedBytes, gbDecimals: 1);
 
   String get subtitle {
     if (totalBytes > 0) {
       return '$formattedFree free of $formattedTotal • External USB Storage';
     }
     return 'External USB Storage • Tap to browse';
-  }
-
-  static String _formatBytes(int bytes) {
-    if (bytes <= 0) return '0 B';
-    const suffixes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    var i = (bytes > 0) ? (bytes.toString().length - 1) ~/ 3 : 0;
-    if (i >= suffixes.length) i = suffixes.length - 1;
-    final value = bytes / (1 << (i * 10));
-    return '${value.toStringAsFixed(1)} ${suffixes[i]}';
   }
 }

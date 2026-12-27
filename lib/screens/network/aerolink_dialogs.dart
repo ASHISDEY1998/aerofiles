@@ -9,6 +9,7 @@ import '../../services/vfs/local_vfs.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/aero_dialog.dart';
+import '../../models/file_size.dart';
 
 class AeroLinkPairDialog extends StatefulWidget {
   final AeroLinkDevice device;
@@ -819,13 +820,6 @@ class _AeroLinkStoragePickerModalState extends State<AeroLinkStoragePickerModal>
     }
   }
 
-  String _formatSize(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
-  }
-
   IconData _getFileIcon(String ext) {
     switch (ext.toLowerCase()) {
       case '.mp4':
@@ -1019,7 +1013,7 @@ class _AeroLinkStoragePickerModalState extends State<AeroLinkStoragePickerModal>
                                       enabled: widget.mode == AeroLinkPickerMode.file,
                                       leading: Icon(icon, color: AppleColors.systemGreen, size: 22),
                                       title: Text(name, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
-                                      subtitle: Text(_formatSize(size), style: const TextStyle(fontSize: 11, color: AppleColors.textSecondary)),
+                                      subtitle: Text(formatBytes(size), style: const TextStyle(fontSize: 11, color: AppleColors.textSecondary)),
                                       trailing: widget.mode == AeroLinkPickerMode.file
                                           ? CupertinoButton(
                                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),

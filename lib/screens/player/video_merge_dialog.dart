@@ -7,6 +7,7 @@ import '../../theme/apple_theme.dart';
 import '../../widgets/aero_toast.dart';
 import '../../widgets/aero_dialog.dart';
 import 'video_render_progress_dialog.dart';
+import '../../models/file_size.dart';
 
 class VideoMergeDialog extends StatefulWidget {
   final List<VfsNode> orderedVideos;
@@ -89,13 +90,6 @@ class _VideoMergeDialogState extends State<VideoMergeDialog> {
     }
   }
 
-  String _formatBytes(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
-  }
-
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -154,7 +148,7 @@ class _VideoMergeDialogState extends State<VideoMergeDialog> {
                           ),
                         ),
                         Text(
-                          'Will merge in selected order • ${_formatBytes(totalBytes)}',
+                          'Will merge in selected order • ${formatBytes(totalBytes)}',
                           style: TextStyle(
                             color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
                             fontSize: 12,
@@ -237,7 +231,7 @@ class _VideoMergeDialogState extends State<VideoMergeDialog> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                _formatBytes(video.size),
+                                formatBytes(video.size),
                                 style: TextStyle(
                                   color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
                                   fontSize: 11,

@@ -2,10 +2,10 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
-import '../../models/storage_info.dart';
 import '../../services/folder_tools_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/apple_card.dart';
+import '../../models/file_size.dart';
 
 /// Which folders and files in a folder take the most space, as a chart and a list. Folders open
 /// one level down.
@@ -122,7 +122,7 @@ class _FolderSizeScreenState extends State<FolderSizeScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          StorageInfo.formatBytes(total),
+                          formatBytes(total, gbDecimals: 1),
                           style: TextStyle(color: primary, fontSize: 22, fontWeight: FontWeight.bold),
                         ),
                         const SizedBox(height: 2),
@@ -189,7 +189,7 @@ class _FolderSizeScreenState extends State<FolderSizeScreen> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      Text(StorageInfo.formatBytes(e.bytes), style: TextStyle(color: primary, fontSize: 14, fontWeight: FontWeight.w600)),
+                      Text(formatBytes(e.bytes, gbDecimals: 1), style: TextStyle(color: primary, fontSize: 14, fontWeight: FontWeight.w600)),
                     ],
                   ),
                   const SizedBox(height: 6),

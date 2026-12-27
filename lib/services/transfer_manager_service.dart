@@ -16,6 +16,7 @@ import 'vfs/sftp_vfs.dart';
 import 'vfs/smb_vfs.dart';
 import 'vfs/vfs_provider.dart';
 import 'vfs/webdav_vfs.dart';
+import '../models/file_size.dart';
 
 enum TransferStatus {
   pending,
@@ -93,27 +94,14 @@ class TransferTask {
     return (transferredBytes / totalBytes).clamp(0.0, 1.0);
   }
 
-  String get formattedTotalSize => _formatBytes(totalBytes);
-  String get formattedTransferred => _formatBytes(transferredBytes);
+  String get formattedTotalSize => formatBytes(totalBytes);
+  String get formattedTransferred => formatBytes(transferredBytes);
 
   String get formattedSpeed {
     if (status != TransferStatus.transferring || speedBytesPerSec <= 0) {
       return '';
     }
-    return '${_formatBytes(speedBytesPerSec.toInt())}/s';
-  }
-
-  static String _formatBytes(int bytes) {
-    if (bytes <= 0) return '0 B';
-    if (bytes < 1024) return '$bytes B';
-    const suffixes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    var i = 0;
-    double count = bytes.toDouble();
-    while (count >= 1024 && i < suffixes.length - 1) {
-      count /= 1024;
-      i++;
-    }
-    return '${count.toStringAsFixed(count >= 10 ? 1 : 2)} ${suffixes[i]}';
+    return '${formatBytes(speedBytesPerSec.toInt())}/s';
   }
 }
 

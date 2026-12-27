@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 
-import '../../models/storage_info.dart';
 import '../../models/vfs_node.dart';
 import '../../services/file_review_service.dart';
 import '../../services/recycle_bin_service.dart';
@@ -16,6 +15,7 @@ import '../../widgets/aero_toast.dart';
 import '../../widgets/file_info_sheet.dart';
 import '../../widgets/file_thumb.dart';
 import '../viewer/file_opener.dart';
+import '../../models/file_size.dart';
 
 /// Title, description, icon and color of each kind of file to review.
 const reviewDetails = {
@@ -161,7 +161,7 @@ class _FileReviewScreenState extends State<FileReviewScreen> {
       builder: (ctx) => AeroDialog(
         title: Text('Delete $count ${count == 1 ? 'file' : 'files'}?'),
         content: Text(
-          '${StorageInfo.formatBytes(_bytes(files))} in total.'
+          '${formatBytes(_bytes(files), gbDecimals: 1)} in total.'
           '${widget.category == ReviewCategory.whatsAppReceived ? ' You will no longer be able to open them in your WhatsApp chats.' : ''}'
           '\n\nItems in the Recycle Bin still use space until you empty it.',
         ),
@@ -199,7 +199,7 @@ class _FileReviewScreenState extends State<FileReviewScreen> {
       context,
       message: [
         permanently
-            ? 'Freed ${StorageInfo.formatBytes(_bytes(files.where((n) => removed.contains(n.path))))}'
+            ? 'Freed ${formatBytes(_bytes(files.where((n) => removed.contains(n.path))), gbDecimals: 1)}'
             : '${removed.length} moved to Recycle Bin',
         if (failed > 0) '$failed could not be deleted',
       ].join('. '),
@@ -246,7 +246,7 @@ class _FileReviewScreenState extends State<FileReviewScreen> {
                   Text(
                     _isFolders
                         ? 'Empty folder'
-                        : '${StorageInfo.formatBytes(node.size)} • ${DateFormat('d MMM yyyy').format(node.modified)}',
+                        : '${formatBytes(node.size, gbDecimals: 1)} • ${DateFormat('d MMM yyyy').format(node.modified)}',
                     style: TextStyle(color: secondary, fontSize: 12),
                   ),
                   Text(
@@ -305,7 +305,7 @@ class _FileReviewScreenState extends State<FileReviewScreen> {
                       : Text(
                           _isFolders
                               ? 'Delete ${selected.length}'
-                              : 'Delete ${selected.length} (${StorageInfo.formatBytes(_bytes(selected))})',
+                              : 'Delete ${selected.length} (${formatBytes(_bytes(selected), gbDecimals: 1)})',
                           style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
                         ),
                 ),
@@ -321,7 +321,7 @@ class _FileReviewScreenState extends State<FileReviewScreen> {
                     child: Text(
                       _isFolders
                           ? '${_items.length} folders'
-                          : '${_items.length} files • ${StorageInfo.formatBytes(_bytes(_items))} • Tap to open, hold for info',
+                          : '${_items.length} files • ${formatBytes(_bytes(_items), gbDecimals: 1)} • Tap to open, hold for info',
                       style: const TextStyle(color: AppleColors.textSecondary, fontSize: 12),
                     ),
                   ),

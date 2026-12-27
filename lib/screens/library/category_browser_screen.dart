@@ -39,6 +39,7 @@ import '../../services/quick_access_service.dart';
 import '../common/batch_rename_screen.dart';
 import '../local/directory_browser_screen.dart';
 import '../viewer/file_opener.dart';
+import '../../models/file_size.dart';
 
 enum CategorySort { newToOld, oldToNew, nameAsc, nameDesc, sizeDesc, sizeAsc }
 enum CategoryViewMode { folders, allFiles, recent, favorites }
@@ -190,13 +191,6 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       return;
     }
     setState(() => _currentItems = List.of(LibraryFiles.apply(change, widget.title, _currentItems)));
-  }
-
-  String _formatBytes(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 
   List<MediaFolderGroup> get _folderGroups {
@@ -1009,7 +1003,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
     showActionMenu(
       context,
       title: node.name,
-      message: '${_formatBytes(node.size)} • ${p.dirname(node.path)}',
+      message: '${formatBytes(node.size)} • ${p.dirname(node.path)}',
       actions: _actionsFor([node]),
     );
   }
@@ -1197,7 +1191,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '${folder.items.length} items • ${_formatBytes(folder.totalBytes)}',
+                    '${folder.items.length} items • ${formatBytes(folder.totalBytes)}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1265,7 +1259,7 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${folder.items.length} items • ${_formatBytes(folder.totalBytes)}',
+                  '${folder.items.length} items • ${formatBytes(folder.totalBytes)}',
                   style: TextStyle(
                     fontSize: 12,
                     color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
@@ -1732,5 +1726,4 @@ class _CategoryBrowserScreenState extends State<CategoryBrowserScreen> {
       ),
     );
   }
-
 }

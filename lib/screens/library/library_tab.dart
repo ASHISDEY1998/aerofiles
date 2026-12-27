@@ -15,6 +15,7 @@ import '../../theme/apple_theme.dart';
 import '../../widgets/apple_card.dart';
 import '../../widgets/settings_nav_button.dart';
 import 'category_browser_screen.dart';
+import '../../models/file_size.dart';
 
 class LibraryScanResult {
   final Map<FileCategory, List<VfsNode>> categorized;
@@ -257,12 +258,7 @@ class _LibraryTabState extends State<LibraryTab> {
     for (final i in items) {
       totalBytes += i.size;
     }
-    if (totalBytes < 1024 * 1024) {
-      return '${(totalBytes / 1024).toStringAsFixed(1)} KB';
-    } else if (totalBytes < 1024 * 1024 * 1024) {
-      return '${(totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    }
-    return '${(totalBytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    return formatBytes(totalBytes);
   }
 
   List<_LibraryCategorySpec> _categorySpecs() {

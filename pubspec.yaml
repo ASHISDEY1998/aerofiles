@@ -83,7 +83,6 @@ dependency_overrides:
 
 flutter_launcher_icons:
   android: "launcher_icon"
-  ios: true
   image_path: "assets/app_icon.png"
   min_sdk_android: 21
   adaptive_icon_background: "#FFFFFF"
@@ -102,7 +101,6 @@ flutter:
 
   assets:
     - assets/icons/
-    - assets/app_icon.png
 
   # To add assets to your application, add an assets section, like this:
   # assets:

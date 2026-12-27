@@ -5,12 +5,12 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
-import '../../models/storage_info.dart';
 import '../../services/image_tools_service.dart';
 import '../../services/log_service.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_dialog.dart';
 import '../../widgets/aero_toast.dart';
+import '../../models/file_size.dart';
 
 /// Crop shapes: width / height, null for any shape.
 enum _CropShape {
@@ -143,7 +143,7 @@ class _ImageToolsScreenState extends State<ImageToolsScreen> {
         context: context,
         builder: (ctx) => AeroActionSheet(
           title: Text('Saved as "${p.basename(out)}"', maxLines: 2, overflow: TextOverflow.ellipsis),
-          message: Text('${StorageInfo.formatBytes(size)} · The original photo is unchanged'),
+          message: Text('${formatBytes(size, gbDecimals: 1)} · The original photo is unchanged'),
           closeLabel: 'Done',
           actions: [
             AeroSheetAction(

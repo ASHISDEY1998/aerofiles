@@ -2,7 +2,6 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../models/storage_info.dart';
 import '../../services/feedback_service.dart';
 import '../../models/vfs_node.dart';
 import '../../services/file_operation_service.dart';
@@ -13,6 +12,7 @@ import '../../widgets/aero_toast.dart';
 import '../../widgets/file_tile.dart';
 import '../../widgets/media_quick_preview_modal.dart';
 import '../../widgets/aero_dialog.dart';
+import '../../models/file_size.dart';
 
 /// Select and delete media sent from WhatsApp, grouped by type. Pops with true if items changed.
 class WhatsAppSentScreen extends StatefulWidget {
@@ -119,7 +119,7 @@ class _WhatsAppSentScreenState extends State<WhatsAppSentScreen> {
       builder: (ctx) => AeroDialog(
         title: Text('Delete ${items.length} sent ${items.length == 1 ? 'item' : 'items'}?'),
         content: Text(
-          '${StorageInfo.formatBytes(_bytes(items))} in total. You will no longer be able to open '
+          '${formatBytes(_bytes(items), gbDecimals: 1)} in total. You will no longer be able to open '
           'them in your WhatsApp chats. People you sent them to keep their copies.\n\n'
           'Items in the Recycle Bin still use space until you empty it.',
         ),
@@ -159,8 +159,8 @@ class _WhatsAppSentScreenState extends State<WhatsAppSentScreen> {
     if (!mounted) return;
     setState(() => _deleted = null);
 
-    final freed = StorageInfo.formatBytes(
-        _bytes(items.where((n) => removed.contains(n.path)).toList()));
+    final freed = formatBytes(
+        _bytes(items.where((n) => removed.contains(n.path)).toList()), gbDecimals: 1);
     final failed = items.length - removed.length;
     AeroToast.show(
       context,
@@ -260,7 +260,7 @@ class _WhatsAppSentScreenState extends State<WhatsAppSentScreen> {
                   child: Text(
                     _busy
                         ? 'Deleting $_deleted of $_deleteTotal...'
-                        : 'Delete ${selected.length} (${StorageInfo.formatBytes(_bytes(selected))})',
+                        : 'Delete ${selected.length} (${formatBytes(_bytes(selected), gbDecimals: 1)})',
                     style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
                   ),
                 ),
@@ -294,7 +294,7 @@ class _WhatsAppSentScreenState extends State<WhatsAppSentScreen> {
                     ),
                   ),
                   Text(
-                    '${StorageInfo.formatBytes(_bytes(_current))} • Tap to select, hold to preview',
+                    '${formatBytes(_bytes(_current), gbDecimals: 1)} • Tap to select, hold to preview',
                     style: const TextStyle(color: AppleColors.textSecondary, fontSize: 12),
                   ),
                   const SizedBox(height: 6),

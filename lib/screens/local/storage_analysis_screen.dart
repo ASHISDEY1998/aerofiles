@@ -11,6 +11,7 @@ import '../../widgets/apple_card.dart';
 import '../../widgets/storage_donut_chart.dart';
 import '../../widgets/aero_dialog.dart';
 import 'storage_cleanup_screen.dart';
+import '../../models/file_size.dart';
 
 class StorageAnalysisScreen extends StatefulWidget {
   final String rootPath;
@@ -66,7 +67,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
     final bytes = _cleanableBytes;
     if (bytes == null) return 'Checking cache and temp files...';
     if (bytes == 0) return 'Large files, old downloads, APKs and WhatsApp media';
-    return '${StorageInfo.formatBytes(bytes)} of cache and temp files can be removed';
+    return '${formatBytes(bytes, gbDecimals: 1)} of cache and temp files can be removed';
   }
 
   int get _totalWastedDuplicateBytes {
@@ -108,7 +109,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
     AeroToast.show(
       context,
       message: [
-        '$removed duplicate ${removed == 1 ? 'copy' : 'copies'} (${StorageInfo.formatBytes(freed)}) moved to Recycle Bin',
+        '$removed duplicate ${removed == 1 ? 'copy' : 'copies'} (${formatBytes(freed, gbDecimals: 1)}) moved to Recycle Bin',
         if (kept > 0) '$kept kept because ${kept == 1 ? 'it is' : 'they are'} not identical or could not be moved',
       ].join(', '),
       tone: removed > 0 ? AeroToastTone.trash : AeroToastTone.warning,
@@ -130,7 +131,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
       builder: (ctx) => AeroDialog(
         title: const Text('Clean All Duplicates?'),
         content: Text(
-          'This will keep the first original copy of each file and move all ${_info!.duplicateGroups.fold<int>(0, (sum, g) => sum + g.files.length - 1)} duplicate copies to the Recycle Bin (${StorageInfo.formatBytes(_totalWastedDuplicateBytes)}). You can undo this action.',
+          'This will keep the first original copy of each file and move all ${_info!.duplicateGroups.fold<int>(0, (sum, g) => sum + g.files.length - 1)} duplicate copies to the Recycle Bin (${formatBytes(_totalWastedDuplicateBytes, gbDecimals: 1)}). You can undo this action.',
         ),
         actions: [
           AeroDialogAction(
@@ -214,7 +215,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
             ),
           ),
           Text(
-            StorageInfo.formatBytes(bytes),
+            formatBytes(bytes, gbDecimals: 1),
             style: TextStyle(
               color: isDark ? AppleColors.textSecondary : AppleColors.textSecondaryLight,
               fontSize: 13,
@@ -391,7 +392,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${_info!.duplicateGroups.length} duplicate groups wasting ${StorageInfo.formatBytes(_totalWastedDuplicateBytes)}',
+                        '${_info!.duplicateGroups.length} duplicate groups wasting ${formatBytes(_totalWastedDuplicateBytes, gbDecimals: 1)}',
                         style: const TextStyle(color: AppleColors.textSecondary, fontSize: 12),
                       ),
                     ],
@@ -509,7 +510,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Wasted Space: ${StorageInfo.formatBytes(_totalWastedDuplicateBytes)}',
+                      'Wasted Space: ${formatBytes(_totalWastedDuplicateBytes, gbDecimals: 1)}',
                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppleColors.systemIndigo),
                     ),
                     const SizedBox(height: 2),
@@ -570,7 +571,7 @@ class _StorageAnalysisScreenState extends State<StorageAnalysisScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '${group.files.length} copies • Each ${StorageInfo.formatBytes(group.fileSize)} • Wasting ${StorageInfo.formatBytes(group.totalWastedBytes)}',
+                    '${group.files.length} copies • Each ${formatBytes(group.fileSize, gbDecimals: 1)} • Wasting ${formatBytes(group.totalWastedBytes, gbDecimals: 1)}',
                     style: const TextStyle(color: AppleColors.textSecondary, fontSize: 12),
                   ),
                   const Divider(height: 16),

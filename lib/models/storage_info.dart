@@ -1,4 +1,5 @@
 import 'vfs_node.dart';
+import 'file_size.dart';
 
 class DuplicateGroup {
   final int fileSize;
@@ -67,17 +68,7 @@ class StorageInfo {
     return (usedBytes / totalBytes).clamp(0.0, 1.0);
   }
 
-  static String formatBytes(int bytes) {
-    if (bytes <= 0) return '0 B';
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    }
-    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
-  }
-
-  String get formattedUsed => formatBytes(usedBytes);
-  String get formattedTotal => formatBytes(totalBytes);
-  String get formattedFree => formatBytes(freeBytes);
+  String get formattedUsed => formatBytes(usedBytes, gbDecimals: 1);
+  String get formattedTotal => formatBytes(totalBytes, gbDecimals: 1);
+  String get formattedFree => formatBytes(freeBytes, gbDecimals: 1);
 }

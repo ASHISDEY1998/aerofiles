@@ -10,6 +10,7 @@ import '../../services/vfs/local_vfs.dart';
 import '../../services/vfs/vfs_provider.dart';
 import '../../theme/apple_theme.dart';
 import 'destination_picker_screen.dart';
+import '../../models/file_size.dart';
 
 class ArchiveUnpackOutcome {
   final bool success;
@@ -277,14 +278,6 @@ class _ArchiveUnpackSheetState extends State<ArchiveUnpackSheet> {
         await tempDownloadDir?.delete(recursive: true);
       } catch (_) {}
     }
-  }
-
-  String _formatBytes(int bytes) {
-    if (bytes <= 0) return '0 B';
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 
   String get _friendlyDestPath {
@@ -597,7 +590,7 @@ class _ArchiveUnpackSheetState extends State<ArchiveUnpackSheet> {
                                 child: Text(
                                   '${inspect.fileCount} ${inspect.fileCount == 1 ? 'file' : 'files'}'
                                   '${inspect.folderCount > 0 ? ' • ${inspect.folderCount} folders' : ''}'
-                                  ' • ${_formatBytes(inspect.totalUncompressedBytes)} uncompressed',
+                                  ' • ${formatBytes(inspect.totalUncompressedBytes)} uncompressed',
                                   style: TextStyle(
                                     color: textSecondary,
                                     fontSize: 11,
@@ -636,7 +629,7 @@ class _ArchiveUnpackSheetState extends State<ArchiveUnpackSheet> {
                                         ),
                                         if (!e.isDirectory)
                                           Text(
-                                            _formatBytes(e.size),
+                                            formatBytes(e.size),
                                             style: TextStyle(
                                               color: textSecondary,
                                               fontSize: 11,
