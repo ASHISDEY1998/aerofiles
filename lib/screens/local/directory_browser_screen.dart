@@ -3,6 +3,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import '../../widgets/active_page.dart';
 import '../../services/folder_tools_service.dart';
 import '../../services/offline_service.dart';
 import '../player/image_tools_screen.dart';
@@ -1560,12 +1561,15 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
     // In the split view both panes share one page: the system back closes it, and each pane's own
     // back arrow goes up in that pane
     final inSplit = widget.onClose != null;
+    // A page kept alive behind another one (tablet sidebar) is still told about back
+    final onScreen = ActivePage.of(context);
     return PopScope(
-      canPop: inSplit || (isAtRoot && !_isSelectionMode),
+      canPop: !onScreen || inSplit || (isAtRoot && !_isSelectionMode),
       onPopInvokedWithResult: (didPop, result) {
-        if (didPop || inSplit) return;
+        if (didPop || inSplit || !onScreen) return;
         final canExit = _navigateUp();
-        if (canExit && mounted) {
+        // At the home screen there is nothing to close: popping it left a black screen
+        if (canExit && mounted && Navigator.of(context).canPop()) {
           Navigator.of(context).pop();
         }
       },

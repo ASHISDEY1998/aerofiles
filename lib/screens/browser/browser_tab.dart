@@ -11,6 +11,7 @@ import '../../services/web/ad_block.dart';
 import '../../services/web/browser_store.dart';
 import '../../services/web/download_service.dart';
 import '../../services/web/hls.dart';
+import '../../services/web/page_files.dart';
 import '../../services/web/web_links.dart';
 import '../../theme/apple_theme.dart';
 import '../../widgets/aero_dialog.dart';
@@ -22,8 +23,67 @@ import 'quality_sheet.dart';
 import 'save_download_sheet.dart';
 
 class _Tab {
-  _Tab([this.url, this.private = false]);
-  final key = UniqueKey();
+  _Tab([this.url, this.private = false, this.opener]);
+
+  /// Changes when the page's view has to be built anew.
+  Key key = UniqueKey();
+
+  /// The tab a link opened this one from; back returns to it.
+  final _Tab? opener;
+
+  /// Pages before the ones the view knows of: from the last run, or from a view since dropped.
+  List<String> older = [];
+
+  /// Pages behind the current one in the view's own history.
+  List<String> recent = [];
+
+  List<String> get past {
+    final all = [...older, ...recent];
+    return all.length > 10 ? all.sublist(all.length - 10) : all;
+  }
+
+  /// The page's process died, or the app did while loading it. It waits to be asked for.
+  bool stopped = false;
+  bool interrupted = false;
+  int used = 0;
+  bool loading = false;
+
+  /// The address on its way; [url] still names the page before until it arrives.
+  String? heading;
+
+  /// Set for a window the page itself opened, which stays linked to that page.
+  int? windowId;
+
+  /// The page that opened this window and the link tapped on it, until its address is judged.
+  (String, String?)? popupFrom;
+
+  /// When each address in [videos] and [candidates] was seen.
+  final Map<String, DateTime> seen = {};
+
+  /// Drops what was found more than a few seconds ago: it belongs to the page before.
+  void forgetOldVideos() {
+    final cutoff = DateTime.now().subtract(const Duration(seconds: 3));
+    bool old(String url) => (seen[url] ?? cutoff).isBefore(cutoff);
+    videos.removeWhere(old);
+    candidates.removeWhere(old);
+  }
+
+  /// Gives up the live page to free memory, keeping what is needed to open it again.
+  void release() {
+    older = past;
+    recent = [];
+    web = null;
+    windowId = null;
+    popupFrom = null;
+    loading = false;
+    shown = false;
+    progress = 1;
+    canGoBack = false;
+    canGoForward = false;
+    videos.clear();
+    candidates.clear();
+    key = UniqueKey();
+  }
 
   /// No history, no visit count, no cache, and not brought back after the app closes.
   final bool private;
@@ -62,8 +122,25 @@ class BrowserTab extends StatefulWidget {
   State<BrowserTab> createState() => _BrowserTabState();
 }
 
-class _BrowserTabState extends State<BrowserTab> {
+class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
   static const _maxTabs = 8;
+
+  /// Pages kept loaded; each one costs a lot of memory.
+  static const _maxLive = 3;
+  int _clock = 0;
+
+  /// A video in the page fills the screen.
+  bool _fullscreen = false;
+  Timer? _settled;
+  Timer? _trimLater;
+
+  /// Counts searches for videos, so a stopped one is ignored when it answers.
+  int _searchRun = 0;
+
+  /// Sites with a certificate the user chose to open anyway, until the app closes.
+  final Set<String> _trusted = {};
+
+  static const _native = MethodChannel('com.aerofiles.app/storage');
 
   final List<_Tab> _tabs = [_Tab()];
   int _index = 0;
@@ -82,6 +159,8 @@ class _BrowserTabState extends State<BrowserTab> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    BrowserStore.cleared.addListener(_cleared);
     DownloadService.instance.load();
     BrowserStore.loadSettings().then((_) {
       if (mounted) setState(() {});
@@ -97,12 +176,22 @@ class _BrowserTabState extends State<BrowserTab> {
   /// Brings back the tabs that were open.
   Future<void> _restore() async {
     final (saved, current) = await BrowserStore.openTabs();
+    final pasts = await BrowserStore.tabPasts();
+    final crashedOn = await BrowserStore.opening();
+    await BrowserStore.setOpening(null);
     if (!mounted || saved.isEmpty || _tabs.length > 1 || _tab.url != null) return;
     setState(() {
       _tabs
         ..clear()
-        ..addAll([for (final (url, title) in saved.take(_maxTabs)) _Tab(url.isEmpty ? null : url)..title = title]);
+        ..addAll([
+          for (final (i, (url, title)) in saved.take(_maxTabs).indexed)
+            _Tab(url.isEmpty ? null : url)
+              ..title = title
+              ..older = i < pasts.length ? pasts[i] : [],
+        ]);
       _index = current.clamp(0, _tabs.length - 1);
+      // The app went down while a page was loading: that page waits to be asked for
+      _tab.stopped = _tab.interrupted = crashedOn != null && _tab.url != null;
       _showAddress();
     });
   }
@@ -110,7 +199,55 @@ class _BrowserTabState extends State<BrowserTab> {
   void _remember() {
     final kept = _tabs.where((t) => !t.private).toList();
     final current = kept.indexOf(_tab);
-    BrowserStore.saveTabs([for (final t in kept) (t.url ?? '', t.title)], current < 0 ? 0 : current);
+    BrowserStore.saveTabs(
+      [for (final t in kept) (t.url == null || t.url == 'about:blank' ? '' : t.url!, t.title)],
+      current < 0 ? 0 : current,
+    );
+    BrowserStore.saveTabPasts([for (final t in kept) t.past]);
+  }
+
+  /// Keeps only the [keep] most recently used pages loaded.
+  void _trim([int keep = _maxLive]) {
+    // A page and the window it opened talk to each other: neither is dropped
+    bool linked(_Tab t) => t.windowId != null || _tabs.any((w) => w.windowId != null && w.opener == t);
+    final others = _tabs.where((t) => t.shown && t != _tab && !linked(t)).toList()
+      ..sort((a, b) => b.used - a.used);
+    for (final tab in others.skip(keep - 1)) {
+      tab.release();
+    }
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    // Android also says this every time the app is left, which must not cost the pages
+    _trimLater?.cancel();
+    _trimLater = Timer(const Duration(seconds: 2), () {
+      final state = WidgetsBinding.instance.lifecycleState;
+      if (mounted && (state == null || state == AppLifecycleState.resumed)) setState(() => _trim(2));
+    });
+  }
+
+  /// Browsing data was cleared: the open pages go with it.
+  void _cleared() {
+    if (!mounted) return;
+    setState(() {
+      _tabs
+        ..clear()
+        ..add(_Tab());
+      _index = 0;
+      _searching = false;
+      _fullscreen = false;
+      _trusted.clear();
+      _showAddress();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.paused) return;
+    _quiet();
+    // Leaving the app is not a crash
+    BrowserStore.setOpening(null);
   }
 
   @override
@@ -128,6 +265,10 @@ class _BrowserTabState extends State<BrowserTab> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _settled?.cancel();
+    _trimLater?.cancel();
+    BrowserStore.cleared.removeListener(_cleared);
     BrowserTab.openRequest.removeListener(_openShared);
     _address.dispose();
     _addressFocus.dispose();
@@ -167,7 +308,7 @@ class _BrowserTabState extends State<BrowserTab> {
     ),
   );
 
-  void _newTab([String? url, bool private = false]) {
+  void _newTab([String? url, bool private = false, _Tab? opener]) {
     if (_tab.url == null && url != null && _tab.private == private) return _go(url);
     if (_tabs.length >= _maxTabs) {
       AeroToast.show(context, message: 'Close a tab first ($_maxTabs are open)', tone: AeroToastTone.warning);
@@ -176,8 +317,10 @@ class _BrowserTabState extends State<BrowserTab> {
     _quiet();
     _stopSearching();
     setState(() {
-      _tabs.add(_Tab(url, private));
+      _tabs.add(_Tab(url, private, opener));
       _index = _tabs.length - 1;
+      _tab.used = ++_clock;
+      _trim();
       _showAddress();
     });
     _remember();
@@ -188,6 +331,9 @@ class _BrowserTabState extends State<BrowserTab> {
     _stopSearching();
     setState(() {
       _index = i;
+      _fullscreen = false;
+      _tab.used = ++_clock;
+      _trim();
       _showAddress();
     });
     _remember();
@@ -213,19 +359,62 @@ class _BrowserTabState extends State<BrowserTab> {
     final tab = _tab;
     setState(() {
       tab.url = url;
+      tab.stopped = false;
+      // An address the user typed is never a pop-up
+      tab.popupFrom = null;
       _showAddress();
     });
     tab.web?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
     _remember();
   }
 
-  void _home() {
+  /// [keep] the pages before, so that back returns to them.
+  void _home({bool keep = false}) {
     _stopSearching();
     setState(() {
-      _tabs[_index] = _Tab(null, _tab.private);
+      final old = _tab;
+      _tabs[_index] = _Tab(null, old.private)
+        ..older = keep ? [...old.past, ?old.url] : [];
       _showAddress();
     });
     _remember();
+  }
+
+  /// Back, from the gesture or the arrow: one step, the way a browser takes it.
+  Future<void> _back() async {
+    final tab = _tab;
+    if (_fullscreen) {
+      await tab.web?.evaluateJavascript(source: 'document.exitFullscreen()');
+      return;
+    }
+    if (_addressFocus.hasFocus) return _addressFocus.unfocus();
+    if (_searching) return _stopSearching();
+    // Asked now, not remembered: a remembered answer can be a page old
+    final web = tab.web;
+    if (web != null && await web.canGoBack()) {
+      await web.goBack();
+      return;
+    }
+    if (!mounted || tab != _tab) return;
+    if (tab.older.isNotEmpty) {
+      setState(() {
+        final older = tab.older;
+        tab.release();
+        tab.url = older.removeLast();
+        tab.older = older;
+        tab.stopped = false;
+        _showAddress();
+      });
+      _remember();
+      return;
+    }
+    final opener = tab.opener;
+    if (opener != null && _tabs.contains(opener)) {
+      _close(_index);
+      _select(_tabs.indexOf(opener));
+      return;
+    }
+    _home();
   }
 
   void _stopSearching() {
@@ -245,6 +434,8 @@ class _BrowserTabState extends State<BrowserTab> {
     allowFileAccess: false,
     allowContentAccess: false,
     mediaPlaybackRequiresUserGesture: true,
+    // Unhandled, a page's process dying closes the whole app
+    useOnRenderProcessGone: true,
     transparentBackground: false,
     // Not "incognito": on Android that throws away every cookie, signing the user out everywhere
     cacheEnabled: !tab.private,
@@ -286,9 +477,9 @@ class _BrowserTabState extends State<BrowserTab> {
     if (choice == null || !mounted) return;
     switch (choice) {
       case 'open':
-        _newTab(main, tab.private);
+        _newTab(main, tab.private, tab);
       case 'private':
-        _newTab(main, true);
+        _newTab(main, true, tab);
       case 'copy':
         await Clipboard.setData(ClipboardData(text: main!));
         if (mounted) AeroToast.show(context, message: 'Link copied');
@@ -301,7 +492,18 @@ class _BrowserTabState extends State<BrowserTab> {
   Future<void> _navigated(_Tab tab, String url) async {
     final back = await tab.web?.canGoBack() ?? false;
     final forward = await tab.web?.canGoForward() ?? false;
+    final history = await tab.web?.getCopyBackForwardList();
     if (!mounted) return;
+    // A page that swaps its content without loading anew: its videos are no longer this one's
+    String bare(String? address) => (address ?? '').split('#').first;
+    if (!tab.loading && bare(tab.url) != bare(url)) tab.forgetOldVideos();
+    final at = history?.currentIndex;
+    if (at != null) {
+      tab.recent = [
+        for (final item in history!.list?.take(at) ?? const <WebHistoryItem>[])
+          if (item.url != null && isWebAddress(item.url.toString())) item.url.toString(),
+      ];
+    }
     setState(() {
       tab.url = url;
       tab.canGoBack = back;
@@ -317,9 +519,11 @@ class _BrowserTabState extends State<BrowserTab> {
     if (!isVideoUrl(url)) {
       // blob: addresses are not web addresses, so they are never kept
       if (!isWebAddress(url) || !(element || isVideoCandidateUrl(url)) || isAdUrl(url)) return;
+      tab.seen[url] = DateTime.now();
       if (tab.candidates.add(url) && tab.candidates.length > 20) tab.candidates.remove(tab.candidates.first);
       return;
     }
+    tab.seen[url] = DateTime.now();
     if (tab.videos.length >= 30 || !tab.videos.add(url)) return;
     if (mounted) setState(() {});
   }
@@ -350,12 +554,21 @@ class _BrowserTabState extends State<BrowserTab> {
   /// The round button was tapped: shows the qualities of the page's video.
   Future<void> _saveVideo() async {
     final tab = _tab;
-    if (tab.url == null || _finding) return;
-    if (isBlockedForDownload(tab.url!)) {
+    if (_finding) {
+      _searchRun++;
+      setState(() => _finding = false);
+      AeroToast.show(context, message: 'Search stopped');
+      return;
+    }
+    final page = tab.url;
+    if (page == null) return;
+    final title = tab.title;
+    if (isBlockedForDownload(page)) {
       AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
       return;
     }
     setState(() => _finding = true);
+    final run = ++_searchRun;
     final List<VideoChoice> videos;
     try {
       final labels = await _scan(tab);
@@ -371,17 +584,21 @@ class _BrowserTabState extends State<BrowserTab> {
       }
       videos = await DownloadService.instance.findVideos(
         [...tab.videos, ...tab.candidates],
-        referer: tab.url,
+        referer: page,
         userAgent: tab.userAgent,
         labels: labels,
       );
     } on HlsError catch (e) {
-      if (mounted) AeroToast.show(context, message: e.message, tone: AeroToastTone.warning);
+      if (mounted && run == _searchRun) AeroToast.show(context, message: e.message, tone: AeroToastTone.warning);
       return;
     } finally {
-      if (mounted) setState(() => _finding = false);
+      if (mounted && run == _searchRun) setState(() => _finding = false);
     }
-    if (!mounted) return;
+    if (!mounted || run != _searchRun) return;
+    if (tab != _tab || tab.url != page) {
+      AeroToast.show(context, message: 'The page changed. Tap download again');
+      return;
+    }
     if (videos.isEmpty) {
       AeroToast.show(context, message: tab.videos.isEmpty ? 'No video found on this page' : 'Could not reach the video', tone: AeroToastTone.error);
       return;
@@ -393,13 +610,13 @@ class _BrowserTabState extends State<BrowserTab> {
       showDragHandle: true,
       builder: (_) => QualitySheet(
         videos: videos,
-        name: videoName(tab.title, videos.first.url, stream: videos.first.hls, ending: videos.first.ending),
+        name: videoName(title, videos.first.url, stream: videos.first.hls, ending: videos.first.ending),
       ),
     );
-    if (pick != null && mounted) await _save(tab, pick);
+    if (pick != null && mounted) await _save(tab, pick, page);
   }
 
-  Future<void> _save(_Tab tab, QualityPick pick) async {
+  Future<void> _save(_Tab tab, QualityPick pick, String page) async {
     final video = pick.video;
     if (isBlockedForDownload(video.url)) {
       AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
@@ -407,7 +624,7 @@ class _BrowserTabState extends State<BrowserTab> {
     }
     // The same video from the same page, after its old link stopped working
     for (final old in DownloadService.instance.items) {
-      if (!old.expired || old.referer != tab.url || old.hls != video.hls || old.dash != video.dash) continue;
+      if (!old.expired || old.referer != page || old.hls != video.hls || old.dash != video.dash) continue;
       final same = video.hls
           ? old.estimate > 0 && (old.estimate - video.size).abs() <= old.estimate * 0.02
           : old.total == video.size;
@@ -425,7 +642,7 @@ class _BrowserTabState extends State<BrowserTab> {
         context,
         url: video.url,
         name: pick.name,
-        referer: tab.url,
+        referer: page,
         userAgent: tab.userAgent,
         hls: video.hls,
         dash: video.dash,
@@ -441,7 +658,7 @@ class _BrowserTabState extends State<BrowserTab> {
         folder: BrowserStore.downloadFolder,
         serverId: BrowserStore.downloadServer?.id,
         serverFolder: BrowserStore.downloadServer?.path,
-        referer: tab.url,
+        referer: page,
         userAgent: tab.userAgent,
         hls: video.hls,
         dash: video.dash,
@@ -461,16 +678,241 @@ class _BrowserTabState extends State<BrowserTab> {
     }
   }
 
+  /// What stands in for a page whose process died.
+  Widget _stoppedPage(_Tab tab) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(CupertinoIcons.exclamationmark_triangle, size: 40),
+          const SizedBox(height: 16),
+          Text(
+            tab.interrupted ? 'This page was not reloaded' : 'This page stopped working',
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            tab.interrupted ? 'It was still loading when AeroFiles closed.' : 'It may have used too much memory.',
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 20),
+          FilledButton(onPressed: () => setState(() => tab.stopped = tab.interrupted = false),
+            child: const Text('Reload'),),
+        ],
+      ),
+    ),
+  );
+
+  /// A window the page opens becomes a tab that stays linked to it, as sign-in and payment
+  /// windows need.
+  void _openWindow(_Tab opener, int windowId, String? url, String? link) {
+    _quiet();
+    _stopSearching();
+    setState(() {
+      _tabs.add(
+        _Tab(url ?? 'about:blank', opener.private, opener)
+          ..windowId = windowId
+          ..popupFrom = (opener.url ?? url ?? '', link),
+      );
+      _index = _tabs.length - 1;
+      _tab.used = ++_clock;
+      _showAddress();
+    });
+  }
+
+  /// Closes [tab] and goes back to the tab that opened it.
+  void _closeWindow(_Tab tab) {
+    final at = _tabs.indexOf(tab);
+    if (at < 0) return;
+    final opener = tab.opener;
+    _close(at);
+    if (opener != null && _tabs.contains(opener)) _select(_tabs.indexOf(opener));
+  }
+
+  /// Judges where a new window is heading; false when it was closed as a pop-up.
+  bool _judgeWindow(_Tab tab, String target) {
+    final from = tab.popupFrom;
+    if (from == null || !isWebAddress(target)) return true;
+    tab.popupFrom = null;
+    if (!BrowserStore.blockAds || (!isAdUrl(target) && popupAllowed(from.$1, target, from.$2))) return true;
+    final opener = tab.opener;
+    _closeWindow(tab);
+    AeroToast.show(
+      context,
+      message: 'Pop-up blocked',
+      actionLabel: isAdUrl(target) ? null : 'Open',
+      onAction: () => _newTab(target, tab.private, opener),
+    );
+    return false;
+  }
+
+  /// Email, phone, message and map links go to the app for them.
+  Future<void> _openElsewhere(String url) async {
+    var opened = false;
+    try {
+      opened = await _native.invokeMethod<bool>('openLink', {'url': url}) ?? false;
+    } catch (_) {}
+    if (!opened && mounted) {
+      AeroToast.show(context, message: 'No app on this device opens that link', tone: AeroToastTone.warning);
+    }
+  }
+
+  /// A file the page built itself, such as an export or a receipt. Videos are not taken this way.
+  Future<void> _savePageFile(_Tab tab, InAppWebViewController web, DownloadStartRequest request) async {
+    final url = request.url.toString();
+    final type = request.mimeType?.split(';').first.trim().toLowerCase() ?? '';
+    if (type.startsWith('video/') || isBlockedForDownload(tab.url ?? '')) {
+      AeroToast.show(context, message: 'This file cannot be saved', tone: AeroToastTone.warning);
+      return;
+    }
+    var name = request.suggestedFilename ?? '';
+    if (name.isEmpty) name = fileNameFor('', disposition: request.contentDisposition, mimeType: type);
+    final yes = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (dialog) => AeroDialog(
+        title: const Text('Save this file?'),
+        content: Text(
+          name.toLowerCase().endsWith('.apk')
+              ? '$name is an app installer. Only save it if you trust this site.'
+              : name,
+        ),
+        actions: [
+          AeroDialogAction(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          AeroDialogAction(onPressed: () => Navigator.pop(dialog, true), child: const Text('Save')),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    try {
+      var data = url;
+      if (url.startsWith('blob:')) {
+        final result = await web.callAsyncJavaScript(
+          functionBody: readPageFile,
+          arguments: {'url': url, 'max': maxPageFile},
+        );
+        data = (result?.value as Map?)?['data'] as String? ?? '';
+      }
+      final bytes = dataUrlBytes(data);
+      if (bytes == null) throw const FormatException('unreadable or too large');
+      final saved = await savePageFile(bytes, BrowserStore.downloadFolder, name);
+      if (mounted) AeroToast.show(context, message: 'Saved $saved to your download folder');
+    } catch (_) {
+      if (mounted) {
+        AeroToast.show(context, message: 'Could not save this file (50 MB at most)', tone: AeroToastTone.error);
+      }
+    }
+  }
+
+  /// The browser-style name and password prompt of routers and home servers.
+  Future<HttpAuthResponse> _askPassword(_Tab tab, URLAuthenticationChallenge challenge) async {
+    final cancel = HttpAuthResponse(action: HttpAuthResponseAction.CANCEL);
+    final host = challenge.protectionSpace.host;
+    // Only for the page itself, not for something it pulls in from elsewhere
+    if (!mounted || host != Uri.tryParse(tab.heading ?? tab.url ?? '')?.host) return cancel;
+    final user = TextEditingController();
+    final password = TextEditingController();
+    final yes = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (dialog) => AeroDialog(
+        title: Text('Sign in to $host'),
+        content: Column(
+          children: [
+            const SizedBox(height: 8),
+            CupertinoTextField(controller: user, placeholder: 'User name', autocorrect: false),
+            const SizedBox(height: 8),
+            CupertinoTextField(controller: password, placeholder: 'Password', obscureText: true),
+          ],
+        ),
+        actions: [
+          AeroDialogAction(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          AeroDialogAction(onPressed: () => Navigator.pop(dialog, true), child: const Text('Sign in')),
+        ],
+      ),
+    );
+    if (yes != true) return cancel;
+    return HttpAuthResponse(action: HttpAuthResponseAction.PROCEED, username: user.text, password: password.text);
+  }
+
+  /// A certificate Android does not trust: refused unless the user chooses to go on.
+  Future<ServerTrustAuthResponse> _askCertificate(_Tab tab, URLAuthenticationChallenge challenge) async {
+    final host = challenge.protectionSpace.host;
+    final proceed = ServerTrustAuthResponse(action: ServerTrustAuthResponseAction.PROCEED);
+    final cancel = ServerTrustAuthResponse(action: ServerTrustAuthResponseAction.CANCEL);
+    if (_trusted.contains(host)) return proceed;
+    if (!mounted || host != Uri.tryParse(tab.heading ?? tab.url ?? '')?.host) return cancel;
+    final yes = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (dialog) => AeroDialog(
+        title: const Text('This connection is not private'),
+        content: Text(
+          '$host has a certificate that cannot be checked. Others on the network could read what you '
+          'send. Go on only if this is your own router or server.',
+        ),
+        actions: [
+          AeroDialogAction(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          AeroDialogAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Go on'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true) return cancel;
+    _trusted.add(host);
+    return proceed;
+  }
+
+  /// The address of the link under the last tap, or null if it was not on a link.
+  Future<String?> _tappedLink(InAppWebViewController web) async {
+    final hit = await web.getHitTestResult();
+    if (hit?.type == InAppWebViewHitTestResultType.SRC_ANCHOR_TYPE) return hit?.extra;
+    if (hit?.type == InAppWebViewHitTestResultType.SRC_IMAGE_ANCHOR_TYPE) {
+      return (await web.requestFocusNodeHref())?.url?.toString();
+    }
+    return null;
+  }
+
   Widget _webView(_Tab tab) {
-    if (tab == _tab) tab.shown = true;
+    if (tab == _tab) {
+      tab.shown = true;
+      if (tab.used == 0) tab.used = ++_clock;
+    }
     if (!tab.shown) return const SizedBox.shrink();
     if (tab.url == null) {
       return BrowserStartPage(onOpen: _go, onSearch: _addressFocus.requestFocus);
     }
+    if (tab.stopped) return _stoppedPage(tab);
     return InAppWebView(
       key: tab.key,
-      initialUrlRequest: URLRequest(url: WebUri(tab.url!)),
+      windowId: tab.windowId,
+      initialUrlRequest: tab.windowId == null ? URLRequest(url: WebUri(tab.url!)) : null,
+      onCloseWindow: (web) => _closeWindow(tab),
+      onReceivedHttpAuthRequest: (web, challenge) => _askPassword(tab, challenge),
+      onReceivedServerTrustAuthRequest: (web, challenge) => _askCertificate(tab, challenge),
       initialSettings: _settings(tab),
+      initialUserScripts: BrowserStore.blockAds
+          ? UnmodifiableListView([
+              UserScript(
+                source: hideAdsScript,
+                injectionTime: UserScriptInjectionTime.AT_DOCUMENT_END,
+                forMainFrameOnly: false,
+              ),
+            ])
+          : null,
+      onRenderProcessGone: (web, detail) {
+        if (!mounted) return;
+        setState(() {
+          tab.release();
+          tab.stopped = true;
+          _fullscreen = false;
+          _searching = false;
+        });
+        BrowserStore.setOpening(null);
+      },
+      onEnterFullscreen: (web) => setState(() => _fullscreen = true),
+      onExitFullscreen: (web) => setState(() => _fullscreen = false),
       findInteractionController: tab.find,
       onLongPressHitTestResult: (web, hit) => _held(tab, web, hit),
       onWebViewCreated: (web) async {
@@ -480,21 +922,41 @@ class _BrowserTabState extends State<BrowserTab> {
       shouldOverrideUrlLoading: (web, action) async {
         final scheme = action.request.url?.scheme ?? '';
         final target = action.request.url?.toString() ?? '';
+        if (!_judgeWindow(tab, target)) return NavigationActionPolicy.CANCEL;
         if (BrowserStore.blockAds && isAdUrl(target)) return NavigationActionPolicy.CANCEL;
+        if (const ['mailto', 'tel', 'sms', 'geo'].contains(scheme)) {
+          // Only when tapped: a page may not start these by itself
+          if (action.hasGesture ?? false) unawaited(_openElsewhere(target));
+          return NavigationActionPolicy.CANCEL;
+        }
+        if (const ['intent', 'market'].contains(scheme) && (action.hasGesture ?? false)) {
+          AeroToast.show(context, message: 'The browser does not open other apps', tone: AeroToastTone.info);
+        }
         // No jumping into other apps
         return const ['http', 'https', 'about', 'blob', 'data'].contains(scheme)
             ? NavigationActionPolicy.ALLOW
             : NavigationActionPolicy.CANCEL;
       },
       onCreateWindow: (web, request) async {
-        final url = request.request.url?.toString() ?? '';
-        // Only windows the user asked for with a tap; other pop-ups are dropped
-        if ((request.hasGesture ?? false) && isWebAddress(url) && !(BrowserStore.blockAds && isAdUrl(url))) {
-          _newTab(url, tab.private);
+        // Only windows the user asked for with a tap
+        if (!(request.hasGesture ?? false)) return false;
+        if (_tabs.length >= _maxTabs) {
+          AeroToast.show(context, message: 'Close a tab first ($_maxTabs are open)', tone: AeroToastTone.warning);
+          return false;
         }
-        return false;
+        final link = await _tappedLink(web);
+        if (!mounted) return false;
+        final url = request.request.url?.toString() ?? '';
+        if (BrowserStore.blockAds && isAdUrl(url)) return false;
+        _openWindow(tab, request.windowId, isWebAddress(url) ? url : null, link);
+        return true;
       },
       onLoadStart: (web, url) {
+        if (url != null && !_judgeWindow(tab, url.toString())) return;
+        tab.loading = true;
+        tab.heading = url?.toString();
+        _settled?.cancel();
+        if (url != null && !tab.private) BrowserStore.setOpening(url.toString());
         setState(() {
           tab.videos.clear();
           tab.candidates.clear();
@@ -502,15 +964,22 @@ class _BrowserTabState extends State<BrowserTab> {
         });
       },
       onLoadStop: (web, url) {
+        tab.loading = false;
         setState(() => tab.progress = 1);
+        // A heavy page can still take the app down just after it has loaded
+        _settled?.cancel();
+        _settled = Timer(const Duration(seconds: 10), () => BrowserStore.setOpening(null));
         if (url != null && !tab.private) BrowserStore.countVisit(url.toString());
         _scan(tab);
       },
       onProgressChanged: (web, progress) => setState(() => tab.progress = progress / 100),
-      onTitleChanged: (web, title) {
+      onTitleChanged: (web, title) async {
         tab.title = title ?? '';
-        if (tab.url == null || tab.title.isEmpty || tab.private) return;
-        BrowserStore.addHistory(tab.url!, tab.title);
+        if (tab.title.isEmpty || tab.private) return;
+        // Asked of the page: the remembered address can still be the one before
+        final url = (await web.getUrl())?.toString();
+        if (url == null || !isWebAddress(url) || !mounted) return;
+        BrowserStore.addHistory(url, title ?? '');
         _remember();
       },
       onUpdateVisitedHistory: (web, url, isReload) {
@@ -527,6 +996,10 @@ class _BrowserTabState extends State<BrowserTab> {
       },
       onDownloadStarting: (web, request) async {
         final url = request.url.toString();
+        if (url.startsWith('blob:') || url.startsWith('data:')) {
+          unawaited(_savePageFile(tab, web, request));
+          return null;
+        }
         if (!isWebAddress(url)) {
           AeroToast.show(context, message: 'This file cannot be saved', tone: AeroToastTone.warning);
           return null;
@@ -646,7 +1119,7 @@ class _BrowserTabState extends State<BrowserTab> {
       case 'reload':
         tab.web?.reload();
       case 'home':
-        _home();
+        _home(keep: true);
       case 'new':
         _newTab();
       case 'private':
@@ -678,8 +1151,17 @@ class _BrowserTabState extends State<BrowserTab> {
         }
         await askAndDownload(context, url: link, name: fileNameFor(link), userAgent: tab.userAgent);
       case 'settings':
+        final blocking = BrowserStore.blockAds;
         await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const BrowserSettingsScreen()));
-        if (mounted) setState(() {});
+        if (!mounted) return;
+        // Open pages are built anew, so that the change holds for them too
+        setState(() {
+          if (blocking != BrowserStore.blockAds) {
+            for (final t in _tabs.where((t) => t.shown)) {
+              t.release();
+            }
+          }
+        });
     }
   }
 
@@ -860,17 +1342,11 @@ class _BrowserTabState extends State<BrowserTab> {
     final dark = theme.brightness == Brightness.dark;
     final typing = _addressFocus.hasFocus;
     return PopScope(
-      // Back walks the page history, then returns to the start page
-      canPop: !widget.isActive || (tab.url == null && !_searching),
+      // Back walks the page history, then the tab the page came from, then the start page
+      canPop: !widget.isActive || (tab.url == null && tab.older.isEmpty && !_searching && !typing),
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        if (_searching) {
-          _stopSearching();
-        } else if (tab.canGoBack) {
-          tab.web?.goBack();
-        } else {
-          _home();
-        }
+        if (didPop || !widget.isActive) return;
+        _back();
       },
       child: Scaffold(
         backgroundColor: theme.scaffoldBackgroundColor,
@@ -886,11 +1362,11 @@ class _BrowserTabState extends State<BrowserTab> {
                 child: Row(
                   children: [
                     // Nothing to go back to on the start page: the address gets the room
-                    if (!typing && tab.url != null)
+                    if (!typing && (tab.url != null || tab.older.isNotEmpty))
                       IconButton(
                         tooltip: 'Back',
                         icon: const Icon(CupertinoIcons.arrow_left, size: 22),
-                        onPressed: () => tab.canGoBack ? tab.web?.goBack() : _home(),
+                        onPressed: _back,
                       )
                     else
                       const SizedBox(width: 8),

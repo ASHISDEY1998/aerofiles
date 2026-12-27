@@ -59,6 +59,9 @@ class _FakeFile implements WritableFile {
   Future<void> close() => file.close();
 }
 
+/// The sound pieces the test server was asked for.
+final asked = <String>[];
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -258,6 +261,21 @@ void main() {
             '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",DEFAULT=YES,URI="sound.m3u8"\n'
             '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720,AUDIO="a"\nhigh.m3u8\n',
           );
+        } else if (path == '/flaky.m3u8') {
+          response.write(
+            '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",DEFAULT=YES,URI="flakysound.m3u8"\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720,AUDIO="a"\nhigh.m3u8\n',
+          );
+        } else if (path == '/flakysound.m3u8') {
+          response.write('#EXTM3U\n#EXTINF:1,\nfirst.sound\n#EXTINF:1,\nsecond.sound\n#EXT-X-ENDLIST\n');
+        } else if (path.endsWith('.sound')) {
+          asked.add(path);
+          // The second piece is refused once, as when the connection drops
+          if (path == '/second.sound' && asked.where((p) => p == path).length == 1) {
+            response.statusCode = HttpStatus.serviceUnavailable;
+          } else {
+            response.add([path == '/first.sound' ? 7 : 8]);
+          }
         } else if (path == '/gone') {
           response.statusCode = HttpStatus.forbidden;
         } else if (path.endsWith('.m3u8')) {
@@ -500,6 +518,29 @@ void main() {
       ]);
       expect(File(d.path).readAsBytesSync(), [9]);
       expect(dir.listSync().where((e) => e.path.contains('.part')), isEmpty);
+    });
+
+    test('sound that drops carries on where it was, and pausing all stops every download', () async {
+      asked.clear();
+      final base = 'http://127.0.0.1:${server.port}';
+      final video = (await DownloadService.instance.findVideos(['$base/flaky.m3u8'])).single;
+      var sound = <int>[];
+      DownloadService.instance.toMp4 = (inputs, output) async {
+        sound = File(inputs.last).readAsBytesSync();
+        File(output).writeAsBytesSync([9]);
+        return true;
+      };
+      final d = await DownloadService.instance
+          .add(url: video.url, name: 'film.mp4', folder: dir.path, hls: true, audioUrl: video.audio);
+      await settle(d);
+      DownloadService.instance.toMp4 = null;
+      expect(d.status, DownloadStatus.done, reason: d.error);
+      expect(sound, [7, 8]);
+      expect(asked.where((p) => p == '/first.sound'), hasLength(1));
+
+      final more = [for (var i = 0; i < 5; i++) await add('/quiet', name: 'f$i.bin')];
+      DownloadService.instance.pauseAll();
+      expect(more.where((d) => d.isActive), isEmpty);
     });
 
     test('an expired link is replaced and the download carries on', () async {

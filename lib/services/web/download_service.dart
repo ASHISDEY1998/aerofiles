@@ -84,6 +84,11 @@ class WebDownload {
   /// The sound of a stream that keeps it apart from the picture, fetched after it and joined.
   String? audioUrl;
 
+  /// How much of that sound is here: pieces, bytes, and how many pieces it has.
+  int soundDone = 0;
+  int soundBytes = 0;
+  int soundCount = 0;
+
   /// The site refused the address it gave: a new one is needed from the page.
   bool expired = false;
 
@@ -143,6 +148,7 @@ class WebDownload {
     'lanes': lanes,
     'direct': direct,
     'audioUrl': audioUrl,
+    'sound': [soundDone, soundBytes, soundCount],
     'expired': expired,
     'relinked': relinked,
     'estimate': estimate,
@@ -186,6 +192,9 @@ class WebDownload {
       ..lanes = [for (final lane in j['lanes'] as List? ?? const []) List<int>.from(lane as List)]
       ..direct = j['direct'] == true
       ..audioUrl = j['audioUrl'] as String?
+      ..soundDone = (j['sound'] as List?)?[0] as int? ?? 0
+      ..soundBytes = (j['sound'] as List?)?[1] as int? ?? 0
+      ..soundCount = (j['sound'] as List?)?[2] as int? ?? 0
       ..expired = j['expired'] == true
       ..relinked = j['relinked'] == true
       ..noSplit = j['noSplit'] == true;
@@ -447,6 +456,14 @@ class DownloadService extends ChangeNotifier {
     }
   }
 
+  /// Stops everything that is waiting or running, for when the browser is switched off.
+  void pauseAll() {
+    // Waiting ones first, so that stopping one does not start the next
+    for (final d in [...items.where((d) => d.status == DownloadStatus.queued), ...items]) {
+      pause(d);
+    }
+  }
+
   void resume(WebDownload d) {
     if (d.status != DownloadStatus.paused && d.status != DownloadStatus.failed) return;
     d.status = DownloadStatus.queued;
@@ -605,7 +622,7 @@ class DownloadService extends ChangeNotifier {
     d.speed = 0;
 
     var failures = 0;
-    var reached = d.received;
+    var reached = d.received + d.soundBytes;
     while (current()) {
       try {
         final target = await _target(d);
@@ -648,8 +665,8 @@ class DownloadService extends ChangeNotifier {
       } catch (e) {
         if (!current()) return;
         // A long download on mobile data drops many times; only drops without progress add up
-        if (d.received > reached) failures = 0;
-        reached = d.received;
+        if (d.received + d.soundBytes > reached) failures = 0;
+        reached = d.received + d.soundBytes;
         failures++;
         LogService.instance.warn('DOWNLOAD', '${d.name}, failure $failures: $e');
         if (failures >= maxFailures) {
@@ -1195,6 +1212,13 @@ class DownloadService extends ChangeNotifier {
     }
     if (!current()) return;
 
+    // Joining needs room for one more part: each is deleted once it has been added
+    var largest = 0;
+    for (var i = 1; i < d.lanes.length; i++) {
+      if (d.lanes[i][3] > largest && await File(d.lanePath(i)).exists()) largest = d.lanes[i][3];
+    }
+    if (largest > 0) await _needSpace(d, largest);
+
     // Join them. Each step can be repeated, in case the app closes halfway
     final joined = File(d.partPath);
     var offset = 0;
@@ -1225,25 +1249,45 @@ class DownloadService extends ChangeNotifier {
     }
   }
 
-  /// The sound of a stream, into its own file beside the picture.
+  /// The sound of a stream, into its own file beside the picture. It carries on where it was.
   Future<void> _fetchSound(WebDownload d, HttpClient client, bool Function() current) async {
     final media = await _media(client, d, d.audioUrl!);
-    final out = await File('${d.partPath}.audio').open(mode: FileMode.write);
+    final file = File('${d.partPath}.audio');
+    final count = media.segments.length;
+    if (d.soundCount != count || !await file.exists() || await file.length() < d.soundBytes) {
+      d.soundCount = count;
+      d.soundDone = 0;
+      d.soundBytes = 0;
+    }
+    final out = await file.open(mode: FileMode.append);
     final running = <Future<List<int>>>[];
-    var next = 0;
+    var next = d.soundDone;
 
     try {
-      for (var done = 0; done < media.segments.length; done++) {
-        while (running.length < connections && next < media.segments.length) {
+      await out.truncate(d.soundBytes);
+      await out.setPosition(d.soundBytes);
+      while (d.soundDone < count) {
+        while (running.length < connections && next < count) {
           running.add(_piece(client, d, media, next++)..ignore());
         }
         final bytes = await running.removeAt(0);
         if (!current()) return;
         await out.writeFrom(bytes);
+        d.soundDone++;
+        d.soundBytes += bytes.length;
+        _tick(d);
       }
     } finally {
       await out.close();
     }
+  }
+
+  /// Fails while what has arrived is still intact, so that resume can finish once there is room.
+  Future<void> _needSpace(WebDownload d, int bytes) async {
+    final free = await ArchiveService.freeBytes(d.folder);
+    if (free == null || bytes <= free - _keepFree) return;
+    final short = ((bytes - (free - _keepFree)) / 1048576).ceil();
+    throw _Failure('Not enough space to finish. Free about $short MB, then tap resume');
   }
 
   /// Makes the MP4 out of the downloaded stream (and its sound). Returns the file to keep.
@@ -1255,6 +1299,8 @@ class DownloadService extends ChangeNotifier {
     final output = '${d.partPath}.mp4';
     var made = false;
     if (convert != null) {
+      // The MP4 is a second copy beside what it is made from
+      await _needSpace(d, await File(d.partPath).length() + (apart ? await sound.length() : 0));
       d.error = apart ? 'Joining sound and picture' : 'Making an MP4';
       d.converting = true;
       notifyListeners();
