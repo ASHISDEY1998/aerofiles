@@ -48,6 +48,13 @@ class TransferTask {
   /// Moved by the server itself: there is no original left to delete.
   bool _movedOnServer = false;
   bool _checkedBefore = false;
+
+  /// Set when something is already at [destPath]: the new copy is written beside it under this
+  /// path and takes its place only when complete.
+  String? _newPath;
+
+  /// Where the bytes are written.
+  String get writePath => _newPath ?? destPath;
   double speedBytesPerSec;
 
   /// Where this file comes from and goes to; transfers queued later may use other servers.
@@ -188,6 +195,7 @@ class TransferManagerService {
       for (final t in tasks.value)
         if (t.isActive) '${t.sourcePath}|${p.dirname(t.destPath)}',
     };
+    final alias = SameFolderCheck(targetDirPath, sourceVfs, targetVfs);
     for (final node in items) {
       if (!queued.add('${node.path}|$targetDirPath')) {
         LogService.instance.warn('TRANSFER_MGR', 'Skipping "${node.name}": already on its way to $targetDirPath');
@@ -199,7 +207,8 @@ class TransferManagerService {
         LogService.instance.warn('TRANSFER_MGR', 'Skipping "${node.name}": it is already in $targetDirPath');
         continue;
       }
-      final destName = await _targetName(node, targetDirPath, sourceVfs, targetVfs, isMove, claimed);
+      final destName =
+          await _targetName(node, targetDirPath, sourceVfs, targetVfs, isMove, claimed, await alias.holds(node));
       if (destName == null) continue;
       claimed[p.join(targetDirPath, destName).toLowerCase()] = node.path;
       if (node.isDirectory && sourceVfs is LocalVfs) {
@@ -279,9 +288,13 @@ class TransferManagerService {
     VfsProvider targetVfs,
     bool isMove,
     Map<String, String> claimed,
+    bool itself,
   ) async {
     final destPath = p.join(targetDirPath, node.name);
     if (sourceVfs is LocalVfs && targetVfs is LocalVfs && await isSameEntity(node.path, destPath)) {
+      if (isMove) return null;
+    } else if (itself) {
+      // The "other" server folder is its own: writing this name there would write over the file
       if (isMove) return null;
     } else {
       final claimedBy = claimed[destPath.toLowerCase()];
@@ -513,9 +526,14 @@ class TransferManagerService {
 
         try {
           final networkVfs = [source, target].whereType<NetworkTransfers>().firstOrNull;
-          if (networkVfs != null && !current._checkedBefore) {
+          if (!current._checkedBefore) {
             final before = await _sizeAt(target, current.destPath);
-            current._sameSizeBefore = before != null && before == current.totalBytes;
+            // Writing straight over it would lose it if the copy then stops halfway
+            if (before != null && !current.isDirectory) {
+              current._newPath =
+                  p.join(p.dirname(current.destPath), 'aerofiles-${DateTime.now().microsecondsSinceEpoch}.part');
+            }
+            current._sameSizeBefore = current._newPath == null && before != null && before == current.totalBytes;
             current._checkedBefore = true;
           }
 
@@ -526,6 +544,7 @@ class TransferManagerService {
             if (arrived != null && arrived == current.totalBytes) {
               LogService.instance.warn('TRANSFER_MGR', '"${current.name}" was already moved to ${current.destPath}');
               current._allSent = true;
+              current._newPath = null; // Nothing to write
             } else {
               current.errorMessage = 'The file is no longer in its folder. It may have been moved or deleted';
               gone = true;
@@ -533,7 +552,8 @@ class TransferManagerService {
           }
 
           // After an interruption at the very end the file may already be there
-          var success = current._allSent && await _hasArrived(current, target);
+          // Moved by the server already, only the swap with the old file is left
+          var success = current._movedOnServer || (current._allSent && await _hasArrived(current, target));
           if (!success && !gone) {
             current._allSent = false;
             success = await _executeTransfer(
@@ -561,12 +581,26 @@ class TransferManagerService {
               current.status == TransferStatus.transferring) {
             // A move deletes the original next, so make sure nothing is missing
             final sent = await _sizeAt(source, current.sourcePath);
-            final arrived = await _sizeAt(target, current.destPath);
+            final arrived = await _sizeAt(target, current.writePath);
             if (sent != null && arrived != null && sent != arrived) {
               success = false;
               current._allSent = false;
               current.errorMessage = 'The copy is incomplete${current.isMove ? '. The original was kept' : ''}';
             }
+          }
+
+          if (success &&
+              current._newPath != null &&
+              !_cancelCurrentBatch &&
+              current.status == TransferStatus.transferring &&
+              !await _takePlace(target, current)) {
+            success = false;
+            current._allSent = false;
+            current.errorMessage = 'Could not replace the old file, which was kept. '
+                'The new copy is beside it as ${p.basename(current.writePath)}';
+          } else if (_cancelCurrentBatch || current.status == TransferStatus.canceled) {
+            current.status = TransferStatus.canceled;
+            await _dropNewCopy(target, current);
           }
 
           if (_cancelCurrentBatch || current.status == TransferStatus.canceled) {
@@ -612,6 +646,8 @@ class TransferManagerService {
             _resetConnections(current);
           } else {
             current.status = TransferStatus.failed;
+            // A copy that could not be swapped in is kept: the message names it
+            if (current.errorMessage == null) await _dropNewCopy(target, current);
             current.errorMessage ??= _describeError(error);
             LogService.instance.error('TRANSFER_MGR', 'Failed "${current.name}": $error');
           }
@@ -693,6 +729,49 @@ class TransferManagerService {
     );
   }
 
+  /// Puts the complete new copy where the old file is. The old one goes only after that worked.
+  Future<bool> _takePlace(VfsProvider vfs, TransferTask task) async {
+    final newPath = task._newPath!;
+    final name = p.basename(task.destPath);
+    try {
+      if (vfs is LocalVfs) {
+        await File(newPath).rename(task.destPath); // Replaces in one step
+        await RecycleBinService.notifyMediaScanner(task.destPath);
+      } else {
+        final aside = 'aerofiles-${DateTime.now().microsecondsSinceEpoch}.old';
+        if (!await vfs.rename(task.destPath, aside)) return false;
+        final asidePath = p.join(p.dirname(task.destPath), aside);
+        if (!await vfs.rename(newPath, name)) {
+          await vfs.rename(asidePath, name);
+          return false;
+        }
+        if (!await vfs.delete(asidePath, moveToTrash: false)) {
+          LogService.instance.warn('TRANSFER_MGR', 'The replaced file is still there as $aside');
+        }
+      }
+      task._newPath = null;
+      return true;
+    } catch (e) {
+      LogService.instance.warn('TRANSFER_MGR', 'Could not replace "$name": $e');
+      return false;
+    }
+  }
+
+  /// Removes an unfinished new copy. One the server moved there is the only copy, and stays.
+  Future<void> _dropNewCopy(VfsProvider vfs, TransferTask task) async {
+    final path = task._newPath;
+    if (path == null || task._movedOnServer) return;
+    try {
+      if (vfs is LocalVfs) {
+        if (await File(path).exists()) await File(path).delete();
+      } else {
+        await vfs.delete(path, moveToTrash: false);
+      }
+    } catch (e) {
+      LogService.instance.warn('TRANSFER_MGR', 'Could not remove the unfinished $path: $e');
+    }
+  }
+
   Future<int?> _sizeAt(VfsProvider vfs, String path) async {
     try {
       if (vfs is NetworkTransfers) {
@@ -711,7 +790,7 @@ class TransferManagerService {
     for (var attempt = 0; attempt < 3; attempt++) {
       if (attempt > 0) await Future<void>.delayed(const Duration(seconds: 2));
       if (_cancelCurrentBatch || task.status == TransferStatus.canceled) return false;
-      if (await _sizeAt(target, task.destPath) == task.totalBytes) return true;
+      if (await _sizeAt(target, task.writePath) == task.totalBytes) return true;
     }
     return false;
   }
@@ -891,8 +970,8 @@ class TransferManagerService {
     // On one server: the server moves or copies it itself, without passing it through the phone
     if (isSameServer(sourceVfs, targetVfs)) {
       final done = task.isMove
-          ? await sourceVfs.move(task.sourcePath, task.destPath)
-          : await sourceVfs.copy(task.sourcePath, task.destPath);
+          ? await sourceVfs.move(task.sourcePath, task.writePath)
+          : await sourceVfs.copy(task.sourcePath, task.writePath);
       if (done) {
         task._movedOnServer = task.isMove;
         _onChunkTransferred(task, task.totalBytes, task.totalBytes);
@@ -921,7 +1000,7 @@ class TransferManagerService {
         return false;
       }
       final ok = await (targetVfs as NetworkTransfers)
-          .writeLocalFile(task.destPath, localFile, onProgress: onProgress, isCanceled: isCanceled);
+          .writeLocalFile(task.writePath, localFile, onProgress: onProgress, isCanceled: isCanceled);
       if (!ok) return false;
       return _verifySize(task, targetVfs as NetworkTransfers, await localFile.length());
     }
@@ -929,14 +1008,14 @@ class TransferManagerService {
     // Network -> phone
     if (sourceVfs is NetworkTransfers && targetVfs is LocalVfs) {
       return await (sourceVfs as NetworkTransfers)
-          .readToLocalFile(task.sourcePath, File(task.destPath), onProgress: onProgress, isCanceled: isCanceled);
+          .readToLocalFile(task.sourcePath, File(task.writePath), onProgress: onProgress, isCanceled: isCanceled);
     }
 
     // Phone -> phone
     if (sourceVfs is LocalVfs && targetVfs is LocalVfs) {
       final ok = await targetVfs.copy(
         task.sourcePath,
-        task.destPath,
+        task.writePath,
         onProgress: (pct) {
           if (isCanceled()) throw Exception('Transfer canceled by user');
           final sent = (pct * task.totalBytes).toInt();
@@ -961,7 +1040,7 @@ class TransferManagerService {
   Future<bool> _verifySize(TransferTask task, NetworkTransfers target, int expected) async {
     if (!SettingsService.instance.verifyCopies || task.isDirectory) return true;
     try {
-      final actual = await target.remoteFileSize(task.destPath).timeout(const Duration(seconds: 20));
+      final actual = await target.remoteFileSize(task.writePath).timeout(const Duration(seconds: 20));
       if (actual != null && actual != expected) {
         task.errorMessage = 'The copy did not finish correctly (expected $expected bytes, found $actual). Please try again.';
         return false;
@@ -996,7 +1075,7 @@ class TransferManagerService {
       }
       final size = await temp.length();
       final written = await target.writeLocalFile(
-        task.destPath,
+        task.writePath,
         temp,
         onProgress: (sent, all) => _onChunkTransferred(task, size ~/ 2 + sent ~/ 2, total),
         isCanceled: isCanceled,
@@ -1105,6 +1184,7 @@ class TransferManagerService {
   void cancelTask(String id) {
     for (final t in tasks.value) {
       if (t.id == id) {
+        if (t.status != TransferStatus.transferring && t.targetVfs != null) unawaited(_dropNewCopy(t.targetVfs!, t));
         t.status = TransferStatus.canceled;
         t.progressTick.value++;
         break;
@@ -1125,6 +1205,7 @@ class TransferManagerService {
       if (t.status == TransferStatus.pending ||
           t.status == TransferStatus.transferring ||
           t.status == TransferStatus.paused) {
+        if (t.status != TransferStatus.transferring && t.targetVfs != null) unawaited(_dropNewCopy(t.targetVfs!, t));
         t.status = TransferStatus.canceled;
         t.progressTick.value++;
       }
@@ -1143,6 +1224,49 @@ class TransferManagerService {
     _updateProgressMetrics();
     if (tasks.value.isEmpty) {
       isTransferring.value = false;
+    }
+  }
+}
+
+/// Two saved entries can reach one folder, such as a server saved once by its home address and
+/// once by its Tailscale address. Copying "from one to the other" there writes a file over
+/// itself, and a move would then delete it.
+class SameFolderCheck {
+  SameFolderCheck(this.targetDir, this.source, this.target);
+  final String targetDir;
+  final VfsProvider source;
+  final VfsProvider target;
+
+  Set<String>? _inTarget;
+  final Map<String, bool> _same = {};
+
+  /// Whether [node] already is in [targetDir], although the two look like different servers.
+  Future<bool> holds(VfsNode node) async {
+    if (source is! NetworkTransfers || target is! NetworkTransfers) return false;
+    if (TransferManagerService.isSameServer(source, target)) return false; // Compared by path
+    try {
+      _inTarget ??= {for (final e in await target.listDirectory(targetDir)) e.name.toLowerCase()};
+    } catch (_) {
+      return false; // Nothing can be written there either
+    }
+    if (!_inTarget!.contains(node.name.toLowerCase())) return false;
+    final path = node.path.replaceAll(RegExp(r'/+$'), '');
+    var parent = p.posix.dirname(path);
+    if (parent == '.') parent = '';
+    return _same[parent] ??= await _shows(parent);
+  }
+
+  /// A folder made in the target shows up in [parent] only if both are one folder.
+  Future<bool> _shows(String parent) async {
+    final marker = 'aerofiles-check-${DateTime.now().microsecondsSinceEpoch}';
+    if (!await target.createDirectory(targetDir, marker)) return false;
+    try {
+      return (await source.listDirectory(parent)).any((e) => e.name == marker);
+    } catch (e) {
+      LogService.instance.warn('TRANSFER_MGR', 'Could not compare $parent with $targetDir: $e');
+      return true; // Unsure: keeping the original is the safe side
+    } finally {
+      await target.delete(p.posix.join(targetDir, marker), moveToTrash: false);
     }
   }
 }

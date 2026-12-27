@@ -1314,6 +1314,13 @@ class DownloadService extends ChangeNotifier {
       } finally {
         d.converting = false;
       }
+      // Removed while it was being made: nothing of it may stay behind
+      if (!items.contains(d)) {
+        for (final path in [output, d.partPath, sound.path]) {
+          if (await File(path).exists()) await File(path).delete();
+        }
+        throw _Failure('Removed');
+      }
       d.error = null;
     }
     if (made && await File(output).exists()) {

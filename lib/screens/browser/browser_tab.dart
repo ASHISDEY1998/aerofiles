@@ -140,6 +140,9 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
   /// Sites with a certificate the user chose to open anyway, until the app closes.
   final Set<String> _trusted = {};
 
+  /// Sites whose pop-ups the user allowed, until the app closes.
+  final Set<String> _popupSites = {};
+
   static const _native = MethodChannel('com.aerofiles.app/storage');
 
   final List<_Tab> _tabs = [_Tab()];
@@ -208,8 +211,9 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
 
   /// Keeps only the [keep] most recently used pages loaded.
   void _trim([int keep = _maxLive]) {
-    // A page and the window it opened talk to each other: neither is dropped
-    bool linked(_Tab t) => t.windowId != null || _tabs.any((w) => w.windowId != null && w.opener == t);
+    // A sign-in window and the page that opened it talk to each other: while one of the two is
+    // on screen the other is kept. Any other window can be loaded again like a normal page
+    bool linked(_Tab t) => (t.windowId != null && t.opener == _tab) || (_tab.windowId != null && t == _tab.opener);
     final others = _tabs.where((t) => t.shown && t != _tab && !linked(t)).toList()
       ..sort((a, b) => b.used - a.used);
     for (final tab in others.skip(keep - 1)) {
@@ -238,6 +242,7 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
       _searching = false;
       _fullscreen = false;
       _trusted.clear();
+      _popupSites.clear();
       _showAddress();
     });
   }
@@ -495,8 +500,7 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
     final history = await tab.web?.getCopyBackForwardList();
     if (!mounted) return;
     // A page that swaps its content without loading anew: its videos are no longer this one's
-    String bare(String? address) => (address ?? '').split('#').first;
-    if (!tab.loading && bare(tab.url) != bare(url)) tab.forgetOldVideos();
+    if (!tab.loading && !sameVideoPage(tab.url ?? '', url)) tab.forgetOldVideos();
     final at = history?.currentIndex;
     if (at != null) {
       tab.recent = [
@@ -726,8 +730,9 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
     final at = _tabs.indexOf(tab);
     if (at < 0) return;
     final opener = tab.opener;
+    final onScreen = tab == _tab;
     _close(at);
-    if (opener != null && _tabs.contains(opener)) _select(_tabs.indexOf(opener));
+    if (onScreen && opener != null && _tabs.contains(opener)) _select(_tabs.indexOf(opener));
   }
 
   /// Judges where a new window is heading; false when it was closed as a pop-up.
@@ -735,14 +740,19 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
     final from = tab.popupFrom;
     if (from == null || !isWebAddress(target)) return true;
     tab.popupFrom = null;
-    if (!BrowserStore.blockAds || (!isAdUrl(target) && popupAllowed(from.$1, target, from.$2))) return true;
-    final opener = tab.opener;
+    final site = Uri.tryParse(from.$1)?.host ?? '';
+    final ad = isAdUrl(target);
+    if (!BrowserStore.blockAds || (!ad && (_popupSites.contains(site) || popupAllowed(from.$1, target, from.$2)))) {
+      return true;
+    }
     _closeWindow(tab);
+    // Allowed and tapped again, rather than reopened from here: a payment page is often sent the
+    // order along with the address, which opening the address alone would lose
     AeroToast.show(
       context,
-      message: 'Pop-up blocked',
-      actionLabel: isAdUrl(target) ? null : 'Open',
-      onAction: () => _newTab(target, tab.private, opener),
+      message: ad || site.isEmpty ? 'Pop-up blocked' : 'Pop-up blocked. Allow, then tap again',
+      actionLabel: ad || site.isEmpty ? null : 'Allow',
+      onAction: () => _popupSites.add(site),
     );
     return false;
   }
@@ -768,6 +778,27 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
     }
     var name = request.suggestedFilename ?? '';
     if (name.isEmpty) name = fileNameFor('', disposition: request.contentDisposition, mimeType: type);
+    void failed() {
+      if (mounted) {
+        AeroToast.show(context, message: 'Could not save this file (50 MB at most)', tone: AeroToastTone.error);
+      }
+    }
+
+    // Read at once: a page may throw the file away a moment after offering it
+    Uint8List? bytes;
+    try {
+      var data = url;
+      if (url.startsWith('blob:')) {
+        final result = await web.callAsyncJavaScript(
+          functionBody: readPageFile,
+          arguments: {'url': url, 'max': maxPageFile},
+        );
+        data = (result?.value as Map?)?['data'] as String? ?? '';
+      }
+      bytes = dataUrlBytes(data);
+    } catch (_) {}
+    if (bytes == null) return failed();
+    if (!mounted) return;
     final yes = await showCupertinoDialog<bool>(
       context: context,
       builder: (dialog) => AeroDialog(
@@ -785,22 +816,10 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
     );
     if (yes != true) return;
     try {
-      var data = url;
-      if (url.startsWith('blob:')) {
-        final result = await web.callAsyncJavaScript(
-          functionBody: readPageFile,
-          arguments: {'url': url, 'max': maxPageFile},
-        );
-        data = (result?.value as Map?)?['data'] as String? ?? '';
-      }
-      final bytes = dataUrlBytes(data);
-      if (bytes == null) throw const FormatException('unreadable or too large');
       final saved = await savePageFile(bytes, BrowserStore.downloadFolder, name);
       if (mounted) AeroToast.show(context, message: 'Saved $saved to your download folder');
     } catch (_) {
-      if (mounted) {
-        AeroToast.show(context, message: 'Could not save this file (50 MB at most)', tone: AeroToastTone.error);
-      }
+      failed();
     }
   }
 
@@ -839,7 +858,11 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
     final host = challenge.protectionSpace.host;
     final proceed = ServerTrustAuthResponse(action: ServerTrustAuthResponseAction.PROCEED);
     final cancel = ServerTrustAuthResponse(action: ServerTrustAuthResponseAction.CANCEL);
-    if (_trusted.contains(host)) return proceed;
+    // The very certificate that was accepted: a different one is asked about again
+    final shown = challenge.protectionSpace.sslCertificate;
+    final certificate = '$host|${shown?.issuedTo?.DName}|${shown?.issuedBy?.DName}|'
+        '${shown?.validNotBeforeDate}|${shown?.validNotAfterDate}|${shown?.x509Certificate?.encoded}';
+    if (_trusted.contains(certificate)) return proceed;
     if (!mounted || host != Uri.tryParse(tab.heading ?? tab.url ?? '')?.host) return cancel;
     final yes = await showCupertinoDialog<bool>(
       context: context,
@@ -860,7 +883,7 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
       ),
     );
     if (yes != true) return cancel;
-    _trusted.add(host);
+    _trusted.add(certificate);
     return proceed;
   }
 
@@ -948,6 +971,11 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
         if (!mounted) return false;
         final url = request.request.url?.toString() ?? '';
         if (BrowserStore.blockAds && isAdUrl(url)) return false;
+        // A link meant for a new tab is just that: it needs no tie to this page
+        if (link != null && url == link && isWebAddress(url)) {
+          _newTab(url, tab.private, tab);
+          return false;
+        }
         _openWindow(tab, request.windowId, isWebAddress(url) ? url : null, link);
         return true;
       },

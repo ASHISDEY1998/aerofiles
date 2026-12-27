@@ -700,6 +700,11 @@ class MainActivity : FlutterFragmentActivity() {
                             runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }.isSuccess
                     )
                 }
+                "setBlockedHosts" -> {
+                    com.pichillilorenzo.flutter_inappwebview_android.webview.WebViewChannelDelegate.blockedHosts =
+                        (call.argument<List<String>>("hosts") ?: emptyList()).toHashSet()
+                    result.success(null)
+                }
                 "isMetered" -> result.success(MediaJoin.isMetered(applicationContext))
                 "updateWidgets" -> {
                     HomeWidgets.update(applicationContext, call.argument<String>("favorites"), call.argument<String>("servers"))

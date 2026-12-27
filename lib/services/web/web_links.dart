@@ -138,3 +138,23 @@ String _decode(String s) {
     return s;
   }
 }
+
+/// Whether two addresses show the same video: pages add the play position and tracking to the
+/// address while the video runs, which is not a new page.
+bool sameVideoPage(String a, String b) {
+  String key(String address) {
+    final uri = Uri.tryParse(address);
+    if (uri == null) return address;
+    final query = [
+      for (final e in uri.queryParametersAll.entries)
+        if (!const ['t', 'time', 'start', 'si', 'ref', 'feature', 'autoplay'].contains(e.key) &&
+            !e.key.startsWith('utm_'))
+          '${e.key}=${e.value.join(',')}',
+    ]..sort();
+    // A fragment that is a path is how some sites name their pages
+    final page = uri.fragment.startsWith('/') || uri.fragment.startsWith('!') ? uri.fragment : '';
+    return '${uri.host}${uri.path}?${query.join('&')}#$page';
+  }
+
+  return key(a) == key(b);
+}

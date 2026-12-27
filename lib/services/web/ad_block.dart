@@ -80,6 +80,9 @@ bool popupAllowed(String page, String target, String? tappedLink) =>
       return to == host || to.endsWith('.$host');
     });
 
+/// For the part of the browser that stops requests itself.
+List<String> get adHosts => _adSites.toList();
+
 bool isAdUrl(String url) {
   var host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
   // The host itself, then each parent domain

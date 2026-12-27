@@ -1128,6 +1128,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
       items: clip,
       targetDirPath: _currentPath,
       targetVfs: widget.vfs,
+      sourceVfs: FileOperationService.instance.clipboardSourceVfs,
       isMove: isCut,
     );
 
@@ -1213,6 +1214,7 @@ class _DirectoryBrowserScreenState extends State<DirectoryBrowserScreen> {
         items: selected,
         targetDirPath: targetPath,
         targetVfs: targetVfs,
+        sourceVfs: widget.vfs,
         isMove: isMove,
       );
 

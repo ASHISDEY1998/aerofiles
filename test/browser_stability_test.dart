@@ -6,6 +6,7 @@ import 'package:aerofiles/services/vfs/local_vfs.dart';
 import 'package:aerofiles/services/web/ad_block.dart';
 import 'package:aerofiles/services/web/browser_store.dart';
 import 'package:aerofiles/services/web/page_files.dart';
+import 'package:aerofiles/services/web/web_links.dart';
 import 'package:aerofiles/widgets/active_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -37,6 +38,14 @@ void main() {
     final second = await savePageFile(bytes, dir.path, '../note.txt');
     expect(dir.listSync(), hasLength(2));
     expect(File('${dir.path}/$second').readAsStringSync(), 'hi');
+  });
+
+  test('play position and tracking in an address do not make it a new page', () {
+    const page = 'https://v.example/watch?id=5';
+    expect(sameVideoPage(page, '$page&t=90&utm_source=x'), isTrue);
+    expect(sameVideoPage(page, '$page#comments'), isTrue);
+    expect(sameVideoPage(page, 'https://v.example/watch?id=6'), isFalse);
+    expect(sameVideoPage('https://v.example/#/film/1', 'https://v.example/#/film/2'), isFalse);
   });
 
   test('ad addresses are recognised, ordinary ones are not', () {

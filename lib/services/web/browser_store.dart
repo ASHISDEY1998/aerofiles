@@ -6,6 +6,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../vfs/local_vfs.dart';
+import 'ad_block.dart';
 import 'download_service.dart';
 
 /// Bookmarks and history of the browser, and its cookies for the downloader.
@@ -39,6 +40,13 @@ class BrowserStore {
     downloadServer = server == null || server.length != 3 ? null : (id: server[0], path: server[1], name: server[2]);
     DownloadService.instance.wifiOnly = prefs.getBool('web_wifi_only') ?? false;
     DownloadService.instance.connections = prefs.getInt('web_connections') ?? 4;
+    await _blockHosts();
+  }
+
+  static Future<void> _blockHosts() async {
+    try {
+      await _native.invokeMethod('setBlockedHosts', {'hosts': blockAds ? adHosts : const <String>[]});
+    } catch (_) {} // The page is then filtered by the app alone
   }
 
   static Future<void> setWifiOnly(bool only) async {
@@ -86,6 +94,7 @@ class BrowserStore {
   static Future<void> setBlockAds(bool block) async {
     blockAds = block;
     await (await SharedPreferences.getInstance()).setBool('web_block_ads', block);
+    await _blockHosts();
   }
 
   static Future<void> setDownloadFolder(String path) async {

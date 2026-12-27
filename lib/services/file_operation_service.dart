@@ -50,6 +50,7 @@ class FileOperationService {
     required String targetDirPath,
     required VfsProvider targetVfs,
     required bool isMove,
+    VfsProvider? sourceVfs,
   }) async {
     if (items.isEmpty) return items;
 
@@ -59,6 +60,11 @@ class FileOperationService {
         if (!item.isRemote && await isSameEntity(item.path, p.join(targetDirPath, item.name))) {
           alreadyThere.add(item);
         }
+      }
+    } else if (sourceVfs != null) {
+      final alias = SameFolderCheck(targetDirPath, sourceVfs, targetVfs);
+      for (final item in items) {
+        if (await alias.holds(item)) alreadyThere.add(item);
       }
     }
     if (isMove && alreadyThere.isNotEmpty) {

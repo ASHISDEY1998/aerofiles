@@ -1269,8 +1269,25 @@ public class WebViewChannelDelegate extends ChannelDelegateImpl {
     }
   }
 
+  /** AeroFiles: hosts whose files are never loaded, their subdomains included. */
+  public static volatile java.util.Set<String> blockedHosts = java.util.Collections.emptySet();
+
+  private static boolean isBlockedHost(String host) {
+    if (host == null) return false;
+    host = host.toLowerCase(java.util.Locale.ROOT);
+    while (host.indexOf('.') >= 0) {
+      if (blockedHosts.contains(host)) return true;
+      host = host.substring(host.indexOf('.') + 1);
+    }
+    return false;
+  }
+
   @Nullable
   public WebResourceResponseExt shouldInterceptRequest(WebResourceRequestExt request) throws InterruptedException {
+    // AeroFiles: ads are answered here, so that they are stopped however busy the app is
+    if (!request.isForMainFrame() && isBlockedHost(android.net.Uri.parse(request.getUrl()).getHost())) {
+      return new WebResourceResponseExt("text/plain", null, null, null, null, new byte[0]);
+    }
     MethodChannel channel = getChannel();
     if (channel == null) return null;
     final SyncShouldInterceptRequestCallback callback = new SyncShouldInterceptRequestCallback();
