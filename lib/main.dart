@@ -62,7 +62,7 @@ void main() async {
   BrowserStore.connectDownloads();
   await BrowserStore.loadSettings();
   // Downloads the app was closed on carry on without opening the browser
-  unawaited(DownloadService.instance.load());
+  if (SettingsService.instance.browserEnabled) unawaited(DownloadService.instance.load());
 
   BackgroundTransferService.init(
     onOpenTransfers: () {

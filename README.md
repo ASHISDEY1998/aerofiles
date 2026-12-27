@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-arm64-v8a.apk">
-    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v3.0.1_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v3.0.2_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
   </a>
 </p>
 
@@ -27,7 +27,7 @@
 
 ---
 
-## 📲 Direct Downloads (v3.0.1 / Build 129)
+## 📲 Direct Downloads (v3.0.2 / Build 131)
 
 Download the official release for your device:
 
@@ -70,6 +70,13 @@ Download the official release for your device:
 </p>
 
 ---
+
+## 🆕 What's New in v3.0.2
+
+* **Stability:** fixes a blank screen after swiping back on tablets, a crashing web page closing the app, and freezes after a page loaded.
+* **Web browser:** back returns to the previous page, sign-in and payment windows work, more ads and pop-ups are blocked, and email and phone links open their app.
+* **Downloads:** files a page creates itself can be saved, stream sound carries on after a dropped connection, and you're asked before an unfinished download is deleted.
+* **Tablet:** the sidebar collapses to icons.
 
 ## 🆕 What's New in v3.0.1
 

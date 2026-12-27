@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,6 +14,9 @@ class BrowserStore {
   static const _historyKey = 'web_history';
   static const _historyLimit = 200;
   static const _visitsKey = 'web_visits';
+
+  /// Moves on each time browsing data is cleared.
+  static final ValueNotifier<int> cleared = ValueNotifier(0);
 
   static String searchEngine = 'Brave';
   static bool blockAds = true;
@@ -51,6 +55,28 @@ class BrowserStore {
 
   static Future<(List<(String, String)>, int)> openTabs() async =>
       (await _read('web_tabs'), (await SharedPreferences.getInstance()).getInt('web_tab_current') ?? 0);
+
+  /// For each saved tab, the pages before the one it shows.
+  static Future<void> saveTabPasts(List<List<String>> pasts) async =>
+      (await SharedPreferences.getInstance()).setString('web_tab_past', jsonEncode(pasts));
+
+  static Future<List<List<String>>> tabPasts() async {
+    try {
+      final saved = (await SharedPreferences.getInstance()).getString('web_tab_past') ?? '[]';
+      return [for (final past in jsonDecode(saved) as List) List<String>.from(past as List)];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// The page being loaded right now. If it is still there at the next start, loading it took
+  /// the app down, and it must not be loaded again by itself.
+  static Future<void> setOpening(String? url) async {
+    final prefs = await SharedPreferences.getInstance();
+    url == null ? await prefs.remove('web_opening') : await prefs.setString('web_opening', url);
+  }
+
+  static Future<String?> opening() async => (await SharedPreferences.getInstance()).getString('web_opening');
 
   static Future<void> setSearchEngine(String name) async {
     searchEngine = name;
@@ -172,8 +198,11 @@ class BrowserStore {
     await prefs.remove(_historyKey);
     await prefs.remove(_visitsKey);
     await prefs.remove('web_tabs');
+    await prefs.remove('web_tab_past');
+    await prefs.remove('web_opening');
     await CookieManager.instance().deleteAllCookies();
     await WebStorageManager.instance().deleteAllData();
     await InAppWebViewController.clearAllCache();
+    cleared.value++;
   }
 }

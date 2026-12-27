@@ -138,6 +138,29 @@ class _DownloadRow extends StatelessWidget {
     );
   }
 
+  /// Removing a finished one only forgets it; anything else throws data away, so it asks.
+  Future<void> _remove(BuildContext context) async {
+    if (d.status != DownloadStatus.done && d.status != DownloadStatus.sent) {
+      final yes = await showCupertinoDialog<bool>(
+        context: context,
+        builder: (dialog) => AeroDialog(
+          title: const Text('Delete this download?'),
+          content: Text('${d.name} is not finished. What has arrived is deleted.'),
+          actions: [
+            AeroDialogAction(onPressed: () => Navigator.pop(dialog, false), child: const Text('Keep')),
+            AeroDialogAction(
+              isDestructiveAction: true,
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+      if (yes != true) return;
+    }
+    await DownloadService.instance.remove(d);
+  }
+
   @override
   Widget build(BuildContext context) {
     final service = DownloadService.instance;
@@ -183,7 +206,7 @@ class _DownloadRow extends StatelessWidget {
                 IconButton(
                   tooltip: 'Remove from list',
                   icon: const Icon(CupertinoIcons.xmark, size: 18),
-                  onPressed: () => service.remove(d),
+                  onPressed: () => _remove(context),
                 ),
                 if (d.isActive)
                   IconButton(tooltip: 'Pause', icon: const Icon(CupertinoIcons.pause), onPressed: () => service.pause(d))

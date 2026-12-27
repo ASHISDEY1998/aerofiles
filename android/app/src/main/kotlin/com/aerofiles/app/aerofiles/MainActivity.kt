@@ -692,6 +692,14 @@ class MainActivity : FlutterFragmentActivity() {
                         MediaJoin.toMp4(applicationContext, inputs, output) { ok -> result.success(ok) }
                     }
                 }
+                "openLink" -> {
+                    // Only links that start another app's own screen, never file or app intents
+                    val uri = android.net.Uri.parse(call.argument<String>("url") ?: "")
+                    result.success(
+                        uri.scheme in listOf("mailto", "tel", "sms", "geo") &&
+                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }.isSuccess
+                    )
+                }
                 "isMetered" -> result.success(MediaJoin.isMetered(applicationContext))
                 "updateWidgets" -> {
                     HomeWidgets.update(applicationContext, call.argument<String>("favorites"), call.argument<String>("servers"))

@@ -6,6 +6,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/vfs_node.dart';
 import 'browser/browser_tab.dart';
 import '../services/app_update_service.dart';
@@ -16,9 +17,11 @@ import '../services/security/safe_vault_service.dart';
 import '../services/settings_service.dart';
 import '../services/security/biometric_service.dart';
 import '../services/usb_service.dart';
+import '../services/web/download_service.dart';
 import '../services/web/web_links.dart';
 import '../services/vfs/local_vfs.dart';
 import '../theme/apple_theme.dart';
+import '../widgets/active_page.dart';
 import '../widgets/aero_toast.dart';
 import 'library/library_tab.dart';
 import 'local/directory_browser_screen.dart';
@@ -49,12 +52,26 @@ class _HomeShellState extends State<HomeShell> {
   /// The browser is built when it is first opened, so it costs nothing until then.
   bool _browserOpened = false;
 
+  /// Keeps the open web pages when turning the tablet swaps the layout.
+  final _browserKey = GlobalKey();
+
+  static const _sidebarKey = 'sidebar_collapsed';
+  bool _sidebarCollapsed = false;
+
+  Future<void> _toggleSidebar() async {
+    setState(() => _sidebarCollapsed = !_sidebarCollapsed);
+    await (await SharedPreferences.getInstance()).setBool(_sidebarKey, _sidebarCollapsed);
+  }
+
   @override
   void initState() {
     super.initState();
     _browser = SettingsService.instance.browserEnabled;
     SettingsService.instance.addListener(_settingsChanged);
     _initApp();
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted) setState(() => _sidebarCollapsed = prefs.getBool(_sidebarKey) ?? false);
+    });
   }
 
   @override
@@ -72,6 +89,8 @@ class _HomeShellState extends State<HomeShell> {
     setState(() {
       _browser = on;
       if (on) return;
+      // Its downloads stop too: there would be no page left to see or stop them on
+      DownloadService.instance.load().then((_) => DownloadService.instance.pauseAll());
       // Turned off: the pages are dropped, and nobody is left on a tab that is gone
       _browserOpened = false;
       if (_currentIndex == 3) _currentIndex = 0;
@@ -272,7 +291,8 @@ class _HomeShellState extends State<HomeShell> {
 
   Widget _buildTabletSidebar(bool isDark) {
     return Container(
-      width: 270,
+      // Collapsed, a camera cutout on this side is added so the icons keep their room
+      width: _sidebarCollapsed ? 72 + MediaQuery.paddingOf(context).left : 270,
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF101010) : AppleColors.lightCard,
         border: Border(
@@ -287,9 +307,19 @@ class _HomeShellState extends State<HomeShell> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (_sidebarCollapsed)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 14, 12, 10),
+                child: IconButton(
+                  tooltip: _sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar',
+                  icon: const Icon(CupertinoIcons.sidebar_left),
+                  onPressed: _toggleSidebar,
+                ),
+              )
+            else
             // App Branding Header
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 16, 16),
+              padding: const EdgeInsets.fromLTRB(16, 20, 8, 16),
               child: Row(
                 children: [
                   Container(
@@ -342,6 +372,12 @@ class _HomeShellState extends State<HomeShell> {
                       ),
                     ],
                   ),
+                  const Spacer(),
+                  IconButton(
+                    tooltip: _sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar',
+                    icon: const Icon(CupertinoIcons.sidebar_left),
+                    onPressed: _toggleSidebar,
+                  ),
                 ],
               ),
             ),
@@ -355,7 +391,7 @@ class _HomeShellState extends State<HomeShell> {
             // Navigation Sections
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding: EdgeInsets.symmetric(horizontal: _sidebarCollapsed ? 8 : 10, vertical: 4),
                 children: [
                   _buildSidebarSectionHeader('LOCATIONS', isDark),
                   _buildSidebarItem(
@@ -430,6 +466,7 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Widget _buildSidebarSectionHeader(String title, bool isDark) {
+    if (_sidebarCollapsed) return const SizedBox(height: 4);
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
       child: Text(
@@ -452,7 +489,12 @@ class _HomeShellState extends State<HomeShell> {
     required bool isDark,
   }) {
     final isSelected = _tabletNavIndex == index;
-    return Padding(
+    final glyph = Icon(
+      icon,
+      size: _sidebarCollapsed ? 22 : 19,
+      color: isSelected ? (isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight) : iconColor,
+    );
+    final item = Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Material(
         color: Colors.transparent,
@@ -462,6 +504,7 @@ class _HomeShellState extends State<HomeShell> {
           onTap: () {
             setState(() {
               _tabletNavIndex = index;
+              _currentIndex = const {3: 1, 4: 2, 7: 3}[index] ?? 0;
               if (index == 7) _browserOpened = true;
             });
           },
@@ -473,13 +516,9 @@ class _HomeShellState extends State<HomeShell> {
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Row(
+            child: _sidebarCollapsed ? Center(child: glyph) : Row(
               children: [
-                Icon(
-                  icon,
-                  size: 19,
-                  color: isSelected ? (isDark ? AppleColors.systemBlue : AppleColors.systemBlueLight) : iconColor,
-                ),
+                glyph,
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
@@ -508,6 +547,7 @@ class _HomeShellState extends State<HomeShell> {
         ),
       ),
     );
+    return _sidebarCollapsed ? Tooltip(message: label, child: item) : item;
   }
 
   @override
@@ -538,7 +578,7 @@ class _HomeShellState extends State<HomeShell> {
         NetworkTab(localVfs: _localVfs, isActive: _tabletNavIndex == 4),
         StorageAnalysisScreen(rootPath: _localVfs.rootPath),
         const SettingsScreen(),
-        _browserOpened ? BrowserTab(isActive: _tabletNavIndex == 7) : const SizedBox.shrink(),
+        _browserOpened ? BrowserTab(key: _browserKey, isActive: _tabletNavIndex == 7) : const SizedBox.shrink(),
       ];
 
       return Scaffold(
@@ -561,14 +601,16 @@ class _HomeShellState extends State<HomeShell> {
       LocalTab(localVfs: _localVfs, recycleBinService: _recycleBinService, onOpenServer: _openServer),
       LibraryTab(localVfs: _localVfs),
       NetworkTab(localVfs: _localVfs, isActive: _currentIndex == 2),
-      _browserOpened ? BrowserTab(isActive: _currentIndex == 3) : const SizedBox.shrink(),
+      _browserOpened ? BrowserTab(key: _browserKey, isActive: _currentIndex == 3) : const SizedBox.shrink(),
     ];
 
     return Scaffold(
       backgroundColor: isDark ? AppleColors.pureBlack : AppleColors.lightBackground,
       body: IndexedStack(
         index: _currentIndex,
-        children: pages,
+        children: [
+          for (var i = 0; i < pages.length; i++) ActivePage(active: i == _currentIndex, child: pages[i]),
+        ],
       ),
       bottomNavigationBar: Container(
         decoration: BoxDecoration(
@@ -590,6 +632,7 @@ class _HomeShellState extends State<HomeShell> {
           type: BottomNavigationBarType.fixed,
           onTap: (index) => setState(() {
             _currentIndex = index;
+            _tabletNavIndex = const [0, 3, 4, 7][index];
             if (index == 3) _browserOpened = true;
           }),
           items: [
@@ -666,7 +709,10 @@ class _FadeIndexedStackState extends State<FadeIndexedStack> with SingleTickerPr
       opacity: CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic),
       child: IndexedStack(
         index: widget.index,
-        children: widget.children,
+        children: [
+          for (var i = 0; i < widget.children.length; i++)
+            ActivePage(active: i == widget.index, child: widget.children[i]),
+        ],
       ),
     );
   }
