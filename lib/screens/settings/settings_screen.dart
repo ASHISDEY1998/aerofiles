@@ -956,7 +956,22 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                             setState(() {});
                           },
                         ),
-                        showDivider: _logService.isLoggingEnabled || _logService.entryCount > 0,
+                        showDivider: true,
+                        isDark: isDark,
+                      ),
+                      _buildRowItem(
+                        icon: _buildSquircleIcon(CupertinoIcons.arrow_down_doc_fill, AppleColors.systemTeal),
+                        title: 'Save Log to Download Folder',
+                        subtitle: 'AeroFiles-log.txt, readable even if the app stops opening',
+                        trailing: CupertinoSwitch(
+                          value: _logService.copiesToDownloads && _logService.isLoggingEnabled,
+                          activeTrackColor: AppleColors.systemBlue,
+                          onChanged: (val) async {
+                            await _logService.setCopyToDownloads(val);
+                            setState(() {});
+                          },
+                        ),
+                        showDivider: true,
                         isDark: isDark,
                       ),
                       if (_logService.isLoggingEnabled || _logService.entryCount > 0) ...[

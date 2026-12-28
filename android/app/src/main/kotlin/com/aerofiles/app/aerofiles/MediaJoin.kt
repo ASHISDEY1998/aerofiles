@@ -11,6 +11,7 @@ import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.InAppMuxer
 import androidx.media3.transformer.Transformer
 import java.io.File
 
@@ -26,6 +27,9 @@ object MediaJoin {
                 File(output).delete()
                 val items = inputs.map { EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(File(it)))).build() }
                 val transformer = Transformer.Builder(context)
+                    // Media3's own MP4 writer. The phone's native one (MPEG4Writer) closed the
+                    // whole app on some downloaded streams
+                    .setMuxerFactory(InAppMuxer.Factory.Builder().build())
                     .setLooper(Looper.getMainLooper())
                     .addListener(object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) = done(true)

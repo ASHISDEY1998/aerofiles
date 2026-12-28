@@ -498,6 +498,8 @@ void main() {
       expect(video.audio, '$base/sound.m3u8');
       var given = <List<int>>[];
       DownloadService.instance.toMp4 = (inputs, output) async {
+        // The attempt is noted on disk first, so a crash in here can't repeat for ever
+        expect(File('${inputs.first}.tries').readAsStringSync(), '1');
         given = [for (final path in inputs) File(path).readAsBytesSync()];
         File(output).writeAsBytesSync([9]);
         return true;

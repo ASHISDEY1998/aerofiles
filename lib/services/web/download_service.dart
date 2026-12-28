@@ -482,7 +482,7 @@ class DownloadService extends ChangeNotifier {
     if (unfinishedOnServer) unawaited(_removeFromServer(d, server));
     _changed();
     try {
-      for (final path in [d.partPath, '${d.partPath}.audio', '${d.partPath}.mp4', for (var i = 0; i < d.lanes.length; i++) d.lanePath(i)]) {
+      for (final path in [d.partPath, '${d.partPath}.audio', '${d.partPath}.mp4', '${d.partPath}.tries', for (var i = 0; i < d.lanes.length; i++) d.lanePath(i)]) {
         final part = File(path);
         if (await part.exists()) await part.delete();
       }
@@ -1298,7 +1298,11 @@ class DownloadService extends ChangeNotifier {
     if (!d.hls || (!apart && !await _isMpegStream(d.partPath))) return d.partPath;
     final output = '${d.partPath}.mp4';
     var made = false;
-    if (convert != null) {
+    // How often this conversion started and never came back. A crash inside Android's
+    // converter must not repeat every time the app opens and picks the download up again
+    final tries = File('${d.partPath}.tries');
+    final before = await tries.exists() ? int.tryParse(await tries.readAsString()) ?? 0 : 0;
+    if (convert != null && before < 2) {
       // The MP4 is a second copy beside what it is made from
       await _needSpace(d, await File(d.partPath).length() + (apart ? await sound.length() : 0));
       d.error = apart ? 'Joining sound and picture' : 'Making an MP4';
@@ -1306,7 +1310,14 @@ class DownloadService extends ChangeNotifier {
       notifyListeners();
       // The phone converts one at a time
       final turn = _converting.then((_) async {
-        made = await convert([d.partPath, if (apart) sound.path], output);
+        await tries.writeAsString('${before + 1}', flush: true);
+        LogService.instance.info('DOWNLOAD', 'Making an MP4: ${d.name}');
+        try {
+          made = await convert([d.partPath, if (apart) sound.path], output);
+        } finally {
+          if (await tries.exists()) await tries.delete();
+        }
+        LogService.instance.info('DOWNLOAD', 'MP4 ${made ? 'made' : 'not made'}: ${d.name}');
       });
       _converting = turn.catchError((_) {});
       try {
@@ -1323,6 +1334,7 @@ class DownloadService extends ChangeNotifier {
       }
       d.error = null;
     }
+    if (await tries.exists()) await tries.delete();
     if (made && await File(output).exists()) {
       await File(d.partPath).delete();
       if (apart) await sound.delete();

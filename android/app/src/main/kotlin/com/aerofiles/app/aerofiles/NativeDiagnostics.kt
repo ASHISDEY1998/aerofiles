@@ -50,6 +50,37 @@ object NativeDiagnostics {
         }
     }
 
+    /** Why Android closed the app the last time, when it was not the user's doing. */
+    fun lastExit(context: android.content.Context): Map<String, Any>? {
+        if (android.os.Build.VERSION.SDK_INT < 30) return null
+        return try {
+            val manager = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            val info = manager.getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull() ?: return null
+            val kind = when (info.reason) {
+                android.app.ApplicationExitInfo.REASON_CRASH -> "crash"
+                android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash"
+                android.app.ApplicationExitInfo.REASON_ANR -> "not responding"
+                android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "closed for low memory"
+                else -> return null
+            }
+            var text = "The app last closed by: $kind. ${info.description.orEmpty()}"
+            // Android 12 and later keep the native crash report; the readable words in it are
+            // the error message and the functions that were running
+            if (android.os.Build.VERSION.SDK_INT >= 31 && info.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                info.traceInputStream?.use { stream ->
+                    val words = Regex("[ -~]{6,}").findAll(String(stream.readBytes(), Charsets.ISO_8859_1))
+                        .map { it.value }
+                        .filter { it.contains("FORTIFY") || it.contains("abort", true) || it.contains("::") }
+                        .distinct().take(60).joinToString("\n  ")
+                    if (words.isNotEmpty()) text += "\n  $words"
+                }
+            }
+            mapOf("time" to info.timestamp, "text" to text)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun log(level: String, tag: String, message: String) {
         val file = logFile ?: return
         val line = "[${synchronized(timeFormat) { timeFormat.format(Date()) }}] [$level] [$tag] $message\n"

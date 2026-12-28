@@ -37,6 +37,46 @@ class LogService extends ChangeNotifier {
   static const String _prefKey = 'diagnostics_logging_enabled';
   bool _isLoggingEnabled = false;
   File? _logFile;
+
+  static const String _copyKey = 'diagnostics_copy_to_downloads';
+  bool _copyToDownloads = false;
+
+  /// A copy of the log anyone can open from the Download folder, even when the app will not start.
+  @visibleForTesting
+  File downloadCopy = File('/storage/emulated/0/Download/AeroFiles-log.txt');
+
+  bool get copiesToDownloads => _copyToDownloads;
+
+  Future<void> setCopyToDownloads(bool on) async {
+    _copyToDownloads = on;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_copyKey, on);
+    if (on && !_isLoggingEnabled) {
+      await setLoggingEnabled(true);
+    } else {
+      notifyListeners();
+    }
+    if (on) await _writeDownloadCopy();
+  }
+
+  /// Writes the whole log, with passwords hidden, so it also has what the Android side added.
+  Future<void> _writeDownloadCopy() async {
+    try {
+      await downloadCopy.writeAsString(await getLogContent(), flush: true);
+    } catch (e) {
+      debugPrint('Could not copy the log to Download: $e');
+    }
+  }
+
+  /// Notes in the log why Android closed the app, once for each time it happened.
+  Future<void> _noteLastExit(SharedPreferences prefs) async {
+    try {
+      final exit = await _nativeChannel.invokeMapMethod<String, dynamic>('lastExit');
+      if (exit == null || exit['time'] == prefs.getInt('diagnostics_last_exit')) return;
+      await prefs.setInt('diagnostics_last_exit', exit['time'] as int);
+      error('CRASH', exit['text'] as String);
+    } catch (_) {}
+  }
   final List<LogEntry> _recentEntries = [];
   int _entryCount = 0;
   final List<String> _pendingLines = [];
@@ -78,19 +118,29 @@ class LogService extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       _isLoggingEnabled = prefs.getBool(_prefKey) ?? false;
+      _copyToDownloads = prefs.getBool(_copyKey) ?? false;
 
       final docsDir = await getApplicationDocumentsDirectory();
       _logFile = File(p.join(docsDir.path, 'aerofiles_debug.log'));
 
+      // Keep the newer half of a log that has grown large
+      if (_logFile!.existsSync() && _logFile!.lengthSync() > 2 << 20) {
+        final bytes = await _logFile!.readAsBytes();
+        await _logFile!.writeAsBytes(bytes.sublist(bytes.length - (1 << 20)));
+      }
+
       if (_logFile!.existsSync()) {
-        final lines = await _logFile!.readAsLines();
+        final lines = const LineSplitter()
+            .convert(utf8.decode(await _logFile!.readAsBytes(), allowMalformed: true));
         _entryCount = lines.length;
       }
 
       if (_isLoggingEnabled) {
         info('APP', 'Logging service initialized (Session start)');
       }
+      if (_isLoggingEnabled) await _noteLastExit(prefs);
       await _syncNativeDiagnostics();
+      if (_isLoggingEnabled && _copyToDownloads) await _writeDownloadCopy();
     } catch (e) {
       debugPrint('LogService init error: $e');
     }
@@ -189,6 +239,11 @@ class LogService extends ChangeNotifier {
           if (file != null) {
             await file.writeAsString(batch, mode: FileMode.append, flush: false);
           }
+          if (_copyToDownloads) {
+            try {
+              await downloadCopy.writeAsString(batch, mode: FileMode.append, flush: false);
+            } catch (_) {}
+          }
         }
       } catch (_) {
       } finally {
@@ -217,7 +272,8 @@ class LogService extends ChangeNotifier {
 
     try {
       if (_logFile != null && await _logFile!.exists()) {
-        final content = await _logFile!.readAsString();
+        // A trimmed log may start in the middle of a letter
+        final content = utf8.decode(await _logFile!.readAsBytes(), allowMalformed: true);
         buffer.write(redact(content)); // Also what the player or an older version wrote
       } else {
         for (final entry in _recentEntries) {
@@ -303,6 +359,9 @@ class LogService extends ChangeNotifier {
       }
       _recentEntries.clear();
       _entryCount = 0;
+      try {
+        if (await downloadCopy.exists()) await downloadCopy.delete();
+      } catch (_) {}
 
       try {
         final cacheDir = await getTemporaryDirectory();

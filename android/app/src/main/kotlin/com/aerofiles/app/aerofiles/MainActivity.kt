@@ -769,6 +769,7 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("KEYSTORE", e.javaClass.simpleName, null)
                     }
                 }
+                "lastExit" -> result.success(NativeDiagnostics.lastExit(applicationContext))
                 "setNativeDiagnostics" -> {
                     NativeDiagnostics.configure(call.argument<String>("logPath"))
                     NativeDiagnostics.hookSurfaces(this)
