@@ -712,7 +712,11 @@ class MainActivity : FlutterFragmentActivity() {
                 }
                 "pdfOpen" -> {
                     val path = call.argument<String>("path") ?: ""
-                    PdfPages.run({ PdfPages.open(path) }) { r ->
+                    PdfPages.run({
+                        val note = DecodeGuard.begin(applicationContext, java.io.File(path))
+                            ?: throw IllegalStateException("This PDF closed the app twice, so it is not opened again")
+                        try { PdfPages.open(path) } finally { note.delete() }
+                    }) { r ->
                         runOnUiThread {
                             r.fold({ result.success(it) }, {
                                 // A password-protected PDF throws SecurityException
@@ -1159,6 +1163,13 @@ class MainActivity : FlutterFragmentActivity() {
                             } catch (_: Throwable) {}
                         }
 
+                        val note = DecodeGuard.begin(applicationContext, file)
+                        if (note == null) {
+                            runOnUiThread { result.success(null) }
+                            return@execute
+                        }
+
+                        try {
                         var bitmap: Bitmap? = null
                         var retriever: MediaMetadataRetriever? = null
                         var fis: java.io.FileInputStream? = null
@@ -1310,6 +1321,9 @@ class MainActivity : FlutterFragmentActivity() {
                                 tempLink?.delete()
                             } catch (_: Throwable) {}
                         }
+                        } finally {
+                            note.delete()
+                        }
                     }
                 }
                 "getImageThumbnail" -> {
@@ -1344,6 +1358,13 @@ class MainActivity : FlutterFragmentActivity() {
                             } catch (_: Throwable) {}
                         }
 
+                        val note = DecodeGuard.begin(applicationContext, file)
+                        if (note == null) {
+                            runOnUiThread { result.success(null) }
+                            return@execute
+                        }
+
+                        try {
                         var bitmap: Bitmap? = null
                         try {
                             // Android's native decoders handle HEIC/HEIF, TIFF and more,
@@ -1403,6 +1424,9 @@ class MainActivity : FlutterFragmentActivity() {
                             try { bitmap?.recycle() } catch (_: Throwable) {}
                             runOnUiThread { result.success(null) }
                         }
+                        } finally {
+                            note.delete()
+                        }
                     }
                 }
                 "openStorageSettings" -> {
@@ -1416,6 +1440,7 @@ class MainActivity : FlutterFragmentActivity() {
                 "clearThumbnailCache" -> {
                     thumbnailExecutor.execute {
                         try {
+                            DecodeGuard.folder(applicationContext).deleteRecursively()
                             val thumbDir = File(applicationContext.cacheDir, "thumbnails")
                             if (thumbDir.exists()) {
                                 thumbDir.deleteRecursively()

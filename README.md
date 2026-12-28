@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/ASHISDEY1998/aerofiles/releases/latest/download/AeroFiles-arm64-v8a.apk">
-    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v3.0.3_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/Direct_Download-AeroFiles_v3.0.4_(arm64_39MB)-0A84FF?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
   </a>
 </p>
 
@@ -27,7 +27,7 @@
 
 ---
 
-## 📲 Direct Downloads (v3.0.3 / Build 134)
+## 📲 Direct Downloads (v3.0.4 / Build 136)
 
 Download the official release for your device:
 
@@ -70,6 +70,12 @@ Download the official release for your device:
 </p>
 
 ---
+
+## 🆕 What's New in v3.0.4
+
+* **Crash fixed:** the app no longer closes, again and again, while a downloaded video is turned into an MP4. A file that crashes Android's decoder twice is skipped.
+* **Web browser:** more videos from embedded players can be found and downloaded.
+* **Logs:** an option keeps a copy of the diagnostic log in the Download folder.
 
 ## 🆕 What's New in v3.0.3
 

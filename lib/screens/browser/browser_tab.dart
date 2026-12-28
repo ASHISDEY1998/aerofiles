@@ -103,6 +103,9 @@ class _Tab {
   bool canGoForward = false;
   InAppWebViewController? web;
 
+  /// The Referer and Origin of the page's latest video request.
+  Map<String, String> sent = const {};
+
   /// Videos the page asked for, in the order seen.
   final LinkedHashSet<String> videos = LinkedHashSet();
 
@@ -518,8 +521,15 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
   }
 
   /// [element] is true for the address of a video tag, which needs no other hint.
-  void _sawVideo(_Tab tab, String url, {bool element = false}) {
+  void _sawVideo(_Tab tab, String url, {bool element = false, Map<String, String>? headers}) {
     if (isBlockedForDownload(url)) return;
+    // Who the player said it was: many video servers answer only to that
+    if (headers != null && (isVideoUrl(url) || isVideoCandidateUrl(url))) {
+      tab.sent = {
+        for (final name in const ['Referer', 'Origin'])
+          if (headers[name] != null) name: headers[name]!,
+      };
+    }
     if (!isVideoUrl(url)) {
       // blob: addresses are not web addresses, so they are never kept
       if (!isWebAddress(url) || !(element || isVideoCandidateUrl(url)) || isAdUrl(url)) return;
@@ -541,14 +551,23 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
           'const v = e.tagName === "VIDEO";'
           'const q = e.getAttribute("res") || e.getAttribute("size") || e.getAttribute("label") || '
           'e.getAttribute("data-quality") || (v && e.videoHeight ? String(e.videoHeight) : "");'
-          'const u = v ? (e.currentSrc || e.src) : e.src;'
-          'return u ? [[u, q]] : [];}))',
+          'const u = (v ? (e.currentSrc || e.src) : e.src) || e.dataset.src;'
+          'return u ? [[new URL(u, location.href).href, q, true]] : [];})'
+          // Links to video files, the address a page names for sharing, and what it has loaded
+          '.concat([...document.querySelectorAll("a[href]")].map(a => [a.href, "", false]))'
+          '.concat([...document.querySelectorAll("meta[property^=\'og:video\']")].map(m => [m.content, "", false]))'
+          '.concat(performance.getEntriesByType("resource").map(r => [r.name, "", false])))',
     );
     final labels = <String, String>{};
     if (found is! String) return labels;
     for (final entry in jsonDecode(found) as List) {
       final url = entry[0] as String;
-      _sawVideo(tab, url, element: true);
+      // A link or a loaded file counts only when it is plainly a video
+      if (entry[2] == true) {
+        _sawVideo(tab, url, element: true);
+      } else if (isVideoUrl(url) && !isAdUrl(url)) {
+        _sawVideo(tab, url);
+      }
       final height = RegExp(r'^\s*(\d{3,4})\s*p?\s*$').firstMatch(entry[1] as String);
       if (height != null) labels[url] = '${height.group(1)}p';
     }
@@ -590,6 +609,7 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
         [...tab.videos, ...tab.candidates],
         referer: page,
         userAgent: tab.userAgent,
+        sent: tab.sent,
         labels: labels,
       );
     } on HlsError catch (e) {
@@ -633,6 +653,7 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
           ? old.estimate > 0 && (old.estimate - video.size).abs() <= old.estimate * 0.02
           : old.total == video.size;
       if (!same) continue;
+      old.sent = tab.sent;
       DownloadService.instance.relink(old, video.url, audioUrl: video.audio);
       AeroToast.show(context, message: 'Carrying on ${old.name} with the new link');
       return;
@@ -652,12 +673,14 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
         dash: video.dash,
         estimate: video.hls ? video.size : -1,
         audioUrl: video.audio,
+        sent: tab.sent,
       );
       return;
     }
     try {
       await DownloadService.instance.add(
         url: video.url,
+        sent: tab.sent,
         name: safeFileName(pick.name),
         folder: BrowserStore.downloadFolder,
         serverId: BrowserStore.downloadServer?.id,
@@ -988,6 +1011,7 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
         setState(() {
           tab.videos.clear();
           tab.candidates.clear();
+          tab.sent = const {};
           tab.title = '';
         });
       },
@@ -1019,7 +1043,7 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
         if (BrowserStore.blockAds && request.isForMainFrame != true && isAdUrl(url)) {
           return WebResourceResponse(contentType: 'text/plain', data: Uint8List(0));
         }
-        _sawVideo(tab, url);
+        _sawVideo(tab, url, headers: request.headers);
         return null;
       },
       onDownloadStarting: (web, request) async {

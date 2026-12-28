@@ -29,7 +29,7 @@ bool isWebAddress(String url) => url.startsWith('http://') || url.startsWith('ht
 /// The first web address in a text another app shared, or null.
 String? linkIn(String text) => RegExp(r'https?://[^\s<>"]+').firstMatch(text)?.group(0);
 
-const _videoEndings = ['.mp4', '.m4v', '.webm', '.mkv', '.mov', '.avi', '.3gp', '.m3u8', '.mpd'];
+const _videoEndings = ['.mp4', '.m4v', '.webm', '.mkv', '.mov', '.avi', '.3gp', '.flv', '.ogv', '.mpg', '.mpeg', '.wmv', '.m3u8', '.mpd'];
 
 /// A request that is a video file or an HLS playlist (not one of its small pieces).
 bool isVideoUrl(String url) {

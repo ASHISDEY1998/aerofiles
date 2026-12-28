@@ -50,6 +50,10 @@ class WebDownload {
   final String folder;
   final String? referer;
   final String? userAgent;
+
+  /// Headers the page's player sent for this video, sent again when it is fetched.
+  Map<String, String> sent = const {};
+
   /// A stream that comes in pieces (HLS or DASH).
   final bool hls;
 
@@ -140,6 +144,7 @@ class WebDownload {
     'folder': folder,
     'referer': referer,
     'userAgent': userAgent,
+    'sent': sent,
     'hls': hls,
     'dash': dash,
     'forServer': forServer,
@@ -189,6 +194,7 @@ class WebDownload {
       ..validator = j['validator'] as String?
       ..error = j['error'] as String?
       ..parts = [for (final part in j['parts'] as List? ?? const []) List<int>.from(part as List)]
+      ..sent = Map<String, String>.from(j['sent'] as Map? ?? const {})
       ..lanes = [for (final lane in j['lanes'] as List? ?? const []) List<int>.from(lane as List)]
       ..direct = j['direct'] == true
       ..audioUrl = j['audioUrl'] as String?
@@ -400,6 +406,7 @@ class DownloadService extends ChangeNotifier {
     VfsProvider? server,
     String? serverId,
     String? serverFolder,
+    Map<String, String> sent = const {},
   }) async {
     await load();
     final id = '${DateTime.now().microsecondsSinceEpoch}';
@@ -425,7 +432,7 @@ class DownloadService extends ChangeNotifier {
       serverId: server == null || server is EncryptedFolderVfs ? serverId : server.providerId,
       serverFolder: serverFolder,
       estimate: estimate,
-    )..audioUrl = audioUrl;
+    )..sent = sent..audioUrl = audioUrl;
     if (server != null) _servers[id] = server;
     items.insert(0, d);
     _changed();
@@ -468,6 +475,11 @@ class DownloadService extends ChangeNotifier {
     if (d.status != DownloadStatus.paused && d.status != DownloadStatus.failed) return;
     d.status = DownloadStatus.queued;
     d.error = null;
+    // Tapping resume is a new try at the MP4; only retries made by the app are limited
+    try {
+      final tries = File('${d.partPath}.tries');
+      if (tries.existsSync()) tries.deleteSync();
+    } catch (_) {}
     _changed();
     _pump();
   }
@@ -726,6 +738,7 @@ class DownloadService extends ChangeNotifier {
       if (d.referer != null) request.headers.set(HttpHeaders.refererHeader, d.referer!);
       final cookies = await cookiesFor?.call(uri.toString());
       if (cookies != null && cookies.isNotEmpty) request.headers.set(HttpHeaders.cookieHeader, cookies);
+      d.sent.forEach(request.headers.set);
       extra?.forEach(request.headers.set);
       final response = await request.close().timeout(const Duration(seconds: 30));
       final location = response.headers.value(HttpHeaders.locationHeader);
@@ -893,11 +906,13 @@ class DownloadService extends ChangeNotifier {
     String? referer,
     String? userAgent,
     Map<String, String> labels = const {},
+    Map<String, String> sent = const {},
   }) async {
     final client = HttpClient()
       ..autoUncompress = false
       ..connectionTimeout = const Duration(seconds: 10);
-    final probe = WebDownload(id: '', url: '', name: '', folder: '', referer: referer, userAgent: userAgent);
+    final probe = WebDownload(id: '', url: '', name: '', folder: '', referer: referer, userAgent: userAgent)
+      ..sent = sent;
     final masters = <String, List<HlsVariant>>{};
     final playlists = <String, String>{};
     final children = <String>{}; // Listed by a master, so not a video of their own

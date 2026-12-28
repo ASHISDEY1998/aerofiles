@@ -35,6 +35,7 @@ Future<bool> askAndDownload(
   bool dash = false,
   int estimate = -1,
   String? audioUrl,
+  Map<String, String> sent = const {},
 }) async {
   if (isBlockedForDownload(url) || (referer != null && isBlockedForDownload(referer))) {
     AeroToast.show(context, message: 'Downloading from YouTube is not allowed', tone: AeroToastTone.warning);
@@ -44,7 +45,7 @@ Future<bool> askAndDownload(
   if (!hls && (isHlsUrl(url) || isDashUrl(url))) {
     VideoChoice? best;
     try {
-      best = (await DownloadService.instance.findVideos([url], referer: referer, userAgent: userAgent)).firstOrNull;
+      best = (await DownloadService.instance.findVideos([url], referer: referer, userAgent: userAgent, sent: sent)).firstOrNull;
     } on HlsError catch (e) {
       if (context.mounted) AeroToast.show(context, message: e.message, tone: AeroToastTone.warning);
       return false;
@@ -122,6 +123,7 @@ Future<bool> askAndDownload(
   try {
     await DownloadService.instance.add(
       url: url,
+      sent: sent,
       name: finalName,
       folder: local ? folder : '',
       referer: referer,
