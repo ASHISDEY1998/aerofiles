@@ -67,18 +67,34 @@ String _site(String url) {
 /// Sign-in and payment pages, which sites open in a window of their own.
 const _signInHosts = [
   'accounts.google.com', 'appleid.apple.com', 'login.microsoftonline.com', 'login.live.com',
-  'facebook.com', 'github.com', 'paypal.com', 'checkout.stripe.com', 'api.razorpay.com',
+  'facebook.com', 'github.com', 'paypal.com', 'stripe.com', 'razorpay.com', 'paytm.in', 'paytm.com',
+  'phonepe.com', 'billdesk.com', 'payu.in', 'cashfree.com', 'ccavenue.com', 'adyen.com',
+  'braintreegateway.com', 'twitter.com', 'x.com', 'linkedin.com', 'discord.com',
 ];
 
-/// Whether a tap may open [target] in a new tab straight away: the same site as the page, or
-/// the address of the link that was tapped. Anything else is how pop-under ads arrive.
+/// Whether an address looks like a sign-in or payment step, which a site cannot do without
+/// its own window.
+bool isSignInOrPayment(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || isAdUrl(url)) return false;
+  final host = uri.host.toLowerCase();
+  if (_signInHosts.any((known) => host == known || host.endsWith('.$known'))) return true;
+  if (const ['accounts', 'auth', 'login', 'sso', 'pay', 'payments', 'checkout'].contains(host.split('.').first)) {
+    return true;
+  }
+  const steps = ['oauth', 'oauth2', 'authorize', 'signin', 'sign-in', 'login', 'sso', 'checkout', 'payment', 'payments', '3ds'];
+  if (uri.pathSegments.any((part) => steps.contains(part.toLowerCase()))) return true;
+  final asked = uri.query.isEmpty ? const <String>{} : uri.queryParameters.keys.toSet();
+  return asked.contains('client_id') && (asked.contains('redirect_uri') || asked.contains('response_type'));
+}
+
+/// Whether a tap may open [target] straight away: the same site as the page, the address of
+/// the link that was tapped, or a sign-in or payment step. Anything else is how pop-under
+/// ads arrive.
 bool popupAllowed(String page, String target, String? tappedLink) =>
     _site(target) == _site(page) ||
     (tappedLink != null && _site(target) == _site(tappedLink)) ||
-    _signInHosts.any((host) {
-      final to = Uri.tryParse(target)?.host.toLowerCase() ?? '';
-      return to == host || to.endsWith('.$host');
-    });
+    isSignInOrPayment(target);
 
 /// For the part of the browser that stops requests itself.
 List<String> get adHosts => _adSites.toList();

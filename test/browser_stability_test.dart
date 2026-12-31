@@ -28,6 +28,14 @@ void main() {
     expect(popupAllowed(page, 'https://paypal.com.evil.test/', null), isFalse);
   });
 
+  test('sign-in and payment steps are told apart from other pop-ups', () {
+    expect(isSignInOrPayment('https://bank.example/oauth2/authorize?x=1'), isTrue);
+    expect(isSignInOrPayment('https://id.example/go?client_id=a&redirect_uri=b'), isTrue);
+    expect(isSignInOrPayment('https://api.razorpay.com/v1/checkout'), isTrue);
+    expect(isSignInOrPayment('https://casino.bet/promo?ref=12'), isFalse);
+    expect(isSignInOrPayment('https://popads.net/login'), isFalse);
+  });
+
   test('a file a page built is saved under a free name', () async {
     expect(dataUrlBytes('data:text/plain;base64,aGVsbG8='), utf8.encode('hello'));
     expect(dataUrlBytes('https://example.com/x'), isNull);

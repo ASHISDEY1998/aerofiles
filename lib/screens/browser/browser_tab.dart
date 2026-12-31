@@ -764,8 +764,18 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
     if (from == null || !isWebAddress(target)) return true;
     tab.popupFrom = null;
     final site = Uri.tryParse(from.$1)?.host ?? '';
+    final to = Uri.tryParse(target)?.host ?? '';
     final ad = isAdUrl(target);
-    if (!BrowserStore.blockAds || (!ad && (_popupSites.contains(site) || popupAllowed(from.$1, target, from.$2)))) {
+    // A picture that is a link: it opens in the tab it was tapped in, like any other link
+    final opener = tab.opener;
+    if (!ad && opener != null && target == from.$2 && !isSignInOrPayment(target)) {
+      _closeWindow(tab);
+      unawaited(opener.web?.loadUrl(urlRequest: URLRequest(url: WebUri(target))));
+      return false;
+    }
+    // Allowing is for this one destination, never for everything the page opens
+    final pair = '$site>$to';
+    if (!BrowserStore.blockAds || (!ad && (_popupSites.contains(pair) || popupAllowed(from.$1, target, from.$2)))) {
       return true;
     }
     _closeWindow(tab);
@@ -773,9 +783,9 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
     // order along with the address, which opening the address alone would lose
     AeroToast.show(
       context,
-      message: ad || site.isEmpty ? 'Pop-up blocked' : 'Pop-up blocked. Allow, then tap again',
-      actionLabel: ad || site.isEmpty ? null : 'Allow',
-      onAction: () => _popupSites.add(site),
+      message: ad || to.isEmpty ? 'Ad pop-up blocked' : 'Blocked pop-up to $to. Allow, then tap again',
+      actionLabel: ad || to.isEmpty ? null : 'Allow',
+      onAction: () => _popupSites.add(pair),
     );
     return false;
   }
@@ -986,17 +996,18 @@ class _BrowserTabState extends State<BrowserTab> with WidgetsBindingObserver {
       onCreateWindow: (web, request) async {
         // Only windows the user asked for with a tap
         if (!(request.hasGesture ?? false)) return false;
-        if (_tabs.length >= _maxTabs) {
-          AeroToast.show(context, message: 'Close a tab first ($_maxTabs are open)', tone: AeroToastTone.warning);
-          return false;
-        }
         final link = await _tappedLink(web);
         if (!mounted) return false;
         final url = request.request.url?.toString() ?? '';
         if (BrowserStore.blockAds && isAdUrl(url)) return false;
-        // A link meant for a new tab is just that: it needs no tie to this page
+        // A link that asks for a new window opens here, so Back returns. Holding the link
+        // still offers a new tab
         if (link != null && url == link && isWebAddress(url)) {
-          _newTab(url, tab.private, tab);
+          unawaited(web.loadUrl(urlRequest: URLRequest(url: WebUri(url))));
+          return false;
+        }
+        if (_tabs.length >= _maxTabs) {
+          AeroToast.show(context, message: 'Close a tab first ($_maxTabs are open)', tone: AeroToastTone.warning);
           return false;
         }
         _openWindow(tab, request.windowId, isWebAddress(url) ? url : null, link);
